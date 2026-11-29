@@ -869,7 +869,7 @@ function previewSound(sound) {
     const child = spawn(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', PREVIEW_SCRIPT, '-Sound', sound],
-      { stdio: 'ignore', windowsHide: true },
+      { stdio: 'ignore', windowsHide: true, env: psEnv() },
     )
     child.on('error', (e) => diag('preview spawn error: ' + e.message))
     child.on('exit', (code) => diag('preview exit code=' + code))
@@ -889,7 +889,7 @@ function listVoices() {
     try {
       const child = spawn('powershell.exe', [
         '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SPEAK_SCRIPT, '-List',
-      ], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+      ], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: psEnv() })
       let out = ''
       child.stdout?.on('data', (c) => { out += c; if (out.length > 8192) child.kill() })
       const timer = setTimeout(() => { try { child.kill() } catch { /* ignore */ } }, 4000)
@@ -922,7 +922,7 @@ function spawnExternalAudio(opts) {
     try {
       const child = spawn('powershell.exe', [
         '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
-      ], { stdio: 'ignore', windowsHide: true, env: { ...process.env, ...extra } })
+      ], { stdio: 'ignore', windowsHide: true, env: psEnv(extra) })
       child.on('error', (e) => {
         diag('external audio spawn error: ' + e.message)
         actionDiag('external audio spawn error: ' + e.message)
@@ -1276,7 +1276,7 @@ async function firstRunSetup() {
   let state = await probeNotificationState()
   // 全局总开关关着时，这个插件按定义完全不可能弹。只在"从没成功过 + 本次安装还没开过"时开一次，
   // 并在安装报告里写明——用户随时可以在 Windows 设置里关回去。
-  if (shouldAutoFixGlobal(state, { enabled, everDelivered: false, marker })) {
+  if (shouldAutoFixGlobal(state, { enabled, everDelivered: Boolean(lastDelivery && lastDelivery.ok), marker })) {
     const fix = await applyRegFix('global')
     if (fix.ok.length) steps.push('global-on')
     state = await probeNotificationState()

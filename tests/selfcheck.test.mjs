@@ -207,3 +207,36 @@ test('「发送测试通知」不许把"系统静默丢弃"说成已发送', () 
   assert.ok(src.includes('这不算发送成功'), '身份没生效时不能报成功')
   assert.ok(src.includes('Windows 是否真的显示不在插件的可控范围'), '成功时也要说清能验证到哪一步')
 })
+// ── 审查发现的两处真实缺陷（2026-11-29 由独立子代理指出）──────────────────
+test('全局开关的"从没成功过"必须用真实投递证据，不能写死 false', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(!src.includes('everDelivered: false'), '写死 false = 已经成功的用户也会被改系统设置')
+  assert.ok(src.includes('everDelivered: Boolean(lastDelivery'), '要用最近一次真实投递结果')
+})
+
+test('"已自动打开系统通知总开关"的披露不能被 install.ok 门控', () => {
+  const client = readFileSync(resolve(here, '..', 'client.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(!client.includes('install.ok && !state.installDismissed'), '验证通知失败时也得把那句披露显示出来')
+  assert.ok(client.includes('安装自检没通过'), '没通过时要如实说，而不是隐藏')
+})
+
+test('安装报告只说Report里有证据的项', () => {
+  const client = readFileSync(resolve(here, '..', 'client.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(client.includes('if (install.shortcut)'), '身份要说有据才报')
+  assert.ok(client.includes('if (install.protocolOk)'), '协议要说有据才报')
+  assert.ok(client.includes('if (install.ok)'), '测试通知要说有据才报')
+})
+
+test('每个 PowerShell 子进程都要带清理过的环境', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  const idx = []
+  const re = /spawn\(\s*'powershell\.exe'/g
+  let m
+  while ((m = re.exec(src)) !== null) idx.push(m.index)
+  assert.ok(idx.length >= 5, '至少 5 处 powershell spawn，实际 ' + idx.length)
+  for (const i of idx) {
+    const window = src.slice(i, i + 400)
+    assert.ok(/env[:,]/.test(window) || window.includes('env: psEnv'), '第 ' + i + ' 处的 spawn 没带 env')
+  }
+  assert.ok(src.includes('const env = psEnv({'), 'toast 的 env 要由 psEnv 构造')
+})

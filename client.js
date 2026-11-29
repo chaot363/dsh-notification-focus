@@ -50,11 +50,15 @@ function selfCheckNeedsRepair(sc) {
 function installSummary(install) {
   if (!install) return ''
   const steps = Array.isArray(install.steps) ? install.steps : []
-  // 变量名避开 parts：那个名字在本文件里被"禁止用首条消息拼会话名"的规则占用了
-  const bits = ['已注册通知身份', '已注册点击协议']
+  // 只报"报告里真有证据的项"：以前无条件写"已注册身份/协议"，等于替系统打包票
+  const bits = []
+  if (install.shortcut) bits.push('已注册通知身份')
+  if (install.protocolOk) bits.push('已注册点击协议')
   if (steps.indexOf('global-on') >= 0) bits.push('已自动打开系统通知总开关')
   if (install.fallback) bits.push('用了兜底脚本发送')
-  return bits.join('、') + '；并真发了一条测试通知'
+  if (install.ok) bits.push('真发了一条测试通知')
+  if (!bits.length) return '本次没有需要改动的地方'
+  return bits.join('、')
 }
 
 function selfCheckRepairMode(sc) {
@@ -682,10 +686,16 @@ window.__ModuleLoader__.load({
         !state.enabled && h('div', { className: 'dshnotify-note', style: { color: 'var(--dsw-alias-state-warn-primary,#b26a00)' } }, '通知已关闭'),
         // 自检入口：新用户装完不用等真实任务，点一下就能确认通知链路是否通
         // 安装自检报告（装的时候已经自动配好什么，只显示一次）
-        state.enabled && state.selfCheck && state.selfCheck.install && state.selfCheck.install.ok && !state.installDismissed &&
-          h('div', { className: 'dshnotify-row', style: { background: 'rgba(26,127,55,0.08)', borderRadius: 8, padding: '8px 10px' } },
+        // 安装自检报告：只要报告存在且（通过 或 真做过改动）就显示。
+        // 🔴 不能只用 install.ok 门控：首启那条验证通知失败时 ok=false，
+        // 于是"已自动打开系统通知总开关"这句披露永远不会出现 —— 那就成了静默改用户设置。
+        state.enabled && state.selfCheck && state.selfCheck.install &&
+          (state.selfCheck.install.ok || (Array.isArray(state.selfCheck.install.steps) && state.selfCheck.install.steps.length > 0)) &&
+          !state.installDismissed &&
+          h('div', { className: 'dshnotify-row', style: { background: state.selfCheck.install.ok ? 'rgba(26,127,55,0.08)' : 'rgba(255,180,0,0.10)', borderRadius: 8, padding: '8px 10px' } },
             h('div', null,
-              h('div', { className: 'dshnotify-rowtitle', style: { color: 'var(--dsw-alias-state-success-primary,#1a7f37)' } }, '✅ 安装自检已完成'),
+              h('div', { className: 'dshnotify-rowtitle', style: { color: state.selfCheck.install.ok ? 'var(--dsw-alias-state-success-primary,#1a7f37)' : '#b8860b' } },
+                state.selfCheck.install.ok ? '✅ 安装自检已完成' : '⚠️ 安装自检没通过，但下面这些已经动过了'),
               h('div', { className: 'dshnotify-rowdesc' }, installSummary(state.selfCheck.install))),
             h('button', {
               type: 'button', className: 'dshnotify-save',
