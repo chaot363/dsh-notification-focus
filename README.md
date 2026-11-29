@@ -38,7 +38,7 @@ Windows 原生通知插件，用于 DSH Desktop。它把四类事件做成清晰
 
 三种方式任选一种：
 
-1. **npm（推荐）**：`npm i -g dsh-notification-focus`，或让 DSH 的插件管理页按包名 `dsh-notification-focus` 安装。装完后插件在 DSH 的 profile 目录里：`<DSH 配置目录>\profiles\<你的 profile>\node_modules\dsh-notification-focus`（DSH 配置目录默认是 `%USERPROFILE%\.dsh`）。
+1. **让 DSH 自己装（推荐）**：在 DSH 的插件管理页按包名 `dsh-notification-focus` 安装。装完后插件在 DSH 的 profile 目录里：`<DSH 配置目录>\profiles\<你的 profile>\node_modules\dsh-notification-focus`（DSH 配置目录默认是 `%USERPROFILE%\.dsh`）。⚠️ 只跑 `npm i -g dsh-notification-focus` 不会让 DSH 加载它——全局安装只是把文件放到机器上，插件必须装进某个 profile 才会被加载。
 2. **从 GitHub Releases 下载 `dsh-notification-focus-<版本>.tgz`**，解压到你自己的目录，该目录就是 `<安装目录>`。
 3. **本地开发**：把仓库里的 `plugins/dsh-notification` 用 `link:` 挂进 profile，此时 `<安装目录>` 就是这个源码目录。
 
