@@ -110,7 +110,13 @@ C:\Users\你\.dsh\profiles\desktop\node_modules\dsh-notification-focus
 ## 常见问题
 
 **装了，但一条通知都没弹。**
-按顺序查：① 第 2 步的 `install-aumid.ps1` 跑过没有；② Windows「设置 → 系统 → 通知」里 **DSH** 是否被关闭（勿扰模式也会压掉）；③ 插件装完是否重启过 DSH；④ 你正看着那个会话——默认不打扰，想要也弹就打开「在场也提醒」。
+
+先做一个 5 秒判断：**按 `Win + A` 打开通知中心，看那条通知在不在里面。**
+
+- **在通知中心，但屏幕上没弹** → Windows 把横幅压掉了，插件其实已经发出去了。常见原因：开了勿扰 / **正在跑全屏游戏或全屏视频（Windows 会自动进勿扰）** / 通知总开关被关。
+- **通知中心里也没有** → 通知根本没被系统接受。再按顺序查：① 第 2 步的 `install-aumid.ps1` 跑过没有；② Windows「设置 → 系统 → 通知」里 **DSH** 是否被关闭；③ 插件装完是否重启过 DSH；④ 你正看着那个会话——默认不打扰，想要也弹就打开「在场也提醒」；⑤ 安全软件是否拦了 `powershell.exe`。
+
+**想一次把证据收齐**：把仓库里的 [`diagnose.ps1`](diagnose.ps1) 下载下来，用 Windows PowerShell 跑一遍（`powershell.exe -NoProfile -ExecutionPolicy Bypass -File diagnose.ps1`）。它只读系统状态，会在旁边生成一个 `dsh-notification-diag-*.txt`，里面有：通知身份是否注册、Windows 对这个应用的判定（`ToastNotifier.Setting`）、通知开关的注册表值、插件版本与安装路径、最近的通知历史，以及一条真发的测试通知。
 
 **通知弹了，但点正文、点按钮没反应。**
 第 3 步的 `install-notify-protocol.ps1` 没跑，或者跑在别的用户下。跑完不需要重启，直接再试。

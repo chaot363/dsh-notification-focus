@@ -1,0 +1,233 @@
+﻿# origin: lead/deepseek-v4.1-flash | 2026-11-29T16:20:00+08:00 | 一次性诊断：收集"历史有记录但屏幕不弹通知"所需的全部证据，输出一个 txt
+#
+# 用法（必须用 Windows PowerShell 5.1，不要用 PowerShell 7）：
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File <本文件>
+# 想跳过"发一条测试通知"这一步：
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File <本文件> -NoToast
+#
+# 它只读系统状态，唯一的写操作是：在脚本旁边生成一个 dsh-notification-diag-*.txt。
+# 不发网络请求、不读凭据、不改注册表。
+
+param([switch]$NoToast)
+
+$ErrorActionPreference = 'Continue'
+$AUMID = 'DshNotification'
+$script:Lines = New-Object System.Collections.ArrayList
+
+function Say([string]$text) { [void]$script:Lines.Add($text); Write-Host $text }
+function Section([string]$title) { Say ''; Say ('===== ' + $title + ' =====') }
+function KV([string]$k, $v) { Say (('{0,-22} {1}' -f ($k + ':'), [string]$v)) }
+
+function Get-RegValue([string]$path, [string]$name) {
+  try {
+    if (-not (Test-Path $path)) { return '(键不存在)' }
+    $item = Get-ItemProperty -Path $path -Name $name -ErrorAction Stop
+    return $item.$name
+  } catch { return '(未设置)' }
+}
+
+Section '1. 环境'
+KV '采集时间' (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')
+KV 'PowerShell' ($PSVersionTable.PSVersion.ToString())
+KV '进程位数' ([Environment]::Is64BitProcess)
+try {
+  $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+  KV '系统' ($os.Caption + ' / build ' + $os.BuildNumber)
+} catch { KV '系统' ([Environment]::OSVersion.VersionString) }
+KV '用户' ($env:USERNAME + ' @ ' + $env:COMPUTERNAME)
+KV '临时目录' $env:TEMP
+$dshProc = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'deepseek|dsh' } | Select-Object -First 1
+if ($dshProc) {
+  KV 'DSH 进程' ($dshProc.ProcessName + '  ' + $dshProc.Path)
+  try { KV 'DSH 文件版本' ($dshProc.MainModule.FileVersionInfo.FileVersion) } catch { KV 'DSH 文件版本' '(读不到)' }
+} else {
+  KV 'DSH 进程' '(没在运行？请先启动 DSH 再跑本脚本，日志部分才有意义)'
+}
+
+Section '2. 插件安装位置与版本'
+$found = @()
+$profilesRoot = Join-Path $env:USERPROFILE '.dsh\profiles'
+foreach ($profileDir in @(Get-ChildItem $profilesRoot -Directory -ErrorAction SilentlyContinue)) {
+  $nm = Join-Path $profileDir.FullName 'node_modules'
+  if (-not (Test-Path $nm)) { continue }
+  $cands = @()
+  $cands += @(Get-ChildItem $nm -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'notification' })
+  $scoped = Join-Path $nm '@local'
+  if (Test-Path $scoped) { $cands += @(Get-ChildItem $scoped -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'notification' }) }
+  foreach ($c in $cands) {
+    $pj = Join-Path $c.FullName 'package.json'
+    if (-not (Test-Path $pj)) { continue }
+    try {
+      $j = Get-Content $pj -Raw -Encoding UTF8 | ConvertFrom-Json
+      $link = ''
+      try { $link = [string]((Get-Item $c.FullName).Target) } catch { }
+      $found += [pscustomobject]@{ Name = $j.name; Version = $j.version; Path = $c.FullName; Link = $link }
+    } catch { }
+  }
+}
+if ($found.Count -eq 0) {
+  Say '没有在 %USERPROFILE%\.dsh\profiles\*\node_modules 下找到任何名字带 notification 的包。'
+  Say '→ 说明插件可能装在别处，或根本没装上（DSH 只从 profile 的 node_modules 加载）。'
+} else {
+  foreach ($f in $found) {
+    KV '插件' ($f.Name + ' @ ' + $f.Version)
+    Say ('                       ' + $f.Path + $(if ($f.Link) { '  (link -> ' + $f.Link + ')' } else { '' }))
+  }
+}
+
+Section '3. 通知身份（AUMID）'
+Say ("要找的 AUMID: " + $AUMID)
+$startMenus = @(
+  (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'),
+  (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs')
+)
+$hits = @()
+try {
+  $shell = New-Object -ComObject Shell.Application
+  foreach ($dir in $startMenus) {
+    if (-not (Test-Path $dir)) { continue }
+    Get-ChildItem $dir -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {
+      try {
+        $item = $shell.Namespace($_.DirectoryName).ParseName($_.Name)
+        $id = $item.ExtendedProperty('System.AppUserModel.ID')
+        if ($id) { $hits += [pscustomobject]@{ File = $_.FullName; AppId = $id } }
+      } catch { }
+    }
+  }
+} catch { Say ('读快捷方式失败: ' + $_.Exception.Message) }
+
+$match = $hits | Where-Object { $_.AppId -eq $AUMID }
+if ($match) {
+  foreach ($m in $match) { KV '匹配到快捷方式' ($m.File + '  ->  ' + $m.AppId) }
+  Say '✔ 通知身份已注册。'
+} else {
+  KV '匹配到快捷方式' '无'
+  Say ('✘ 开始菜单里没有任何快捷方式的 AppUserModelID 等于 ' + $AUMID + '。')
+  Say '   这就是"通知被 Windows 静默丢弃"最常见的原因：没有身份 → 横幅不显示，而且不报错。'
+  Say '   修法：运行插件目录下的 install-aumid.ps1，然后重新登录或在「设置 → 系统 → 通知」里确认出现了 DSH。'
+  if ($hits.Count -gt 0) { Say '   （顺带列出开始菜单里其它带 AppUserModelID 的快捷方式，便于看名字冲突）'; foreach ($h in $hits) { Say ('     ' + $h.AppId + '  <-  ' + $h.File) } }
+}
+
+Section '4. Windows 通知开关（注册表）'
+$push = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications'
+$notif = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings'
+$app = $notif + '\' + $AUMID
+KV '全局 ToastEnabled' (Get-RegValue $push 'ToastEnabled')
+KV 'NOC_GLOBAL_SETTING_TOASTS_ENABLED' (Get-RegValue $notif 'NOC_GLOBAL_SETTING_TOASTS_ENABLED')
+KV ($AUMID + '\Enabled') (Get-RegValue $app 'Enabled')
+KV ($AUMID + '\ShowInActionCenter') (Get-RegValue $app 'ShowInActionCenter')
+Say '（Enabled=0 表示这个应用被用户关掉了通知；ToastEnabled=0 表示全局关掉了）'
+Say ''
+Say 'Notifications\Settings 下与本插件相关的应用开关（Enabled=0 就是被关掉了）：'
+foreach ($sub in (@($AUMID) + @(Get-ChildItem $notif -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match 'deepseek|dsh' } | Select-Object -ExpandProperty PSChildName)) | Select-Object -Unique) {
+  $sp = $notif + '\' + $sub
+  if (Test-Path $sp) { KV ('  ' + $sub) ((Get-RegValue $sp 'Enabled') | ForEach-Object { 'Enabled=' + $_ }) } else { KV ('  ' + $sub) '(没有这个键 = 用系统默认，通常等于开着)' }
+}
+try {
+  $k = Get-Item $notif -ErrorAction Stop
+  foreach ($n in ($k.GetValueNames() | Sort-Object)) {
+    $v = $k.GetValue($n)
+    if ($n -match 'Enabled|Toast|NOC' -or $n -eq '') { Say ('  ' + $(if ($n) { $n } else { '(默认值)' }) + ' = ' + $v) }
+  }
+} catch { Say '  (读不到)' }
+
+Section '5. Windows 自己的判断：ToastNotifier.Setting'
+Say '这个值由系统给出，比翻设置页准：Enabled / DisabledForApplication / DisabledForUser / DisabledByGroupPolicy / DisabledByManifest'
+$notifier = $null
+try {
+  [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+  [void][Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime]
+  [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+  $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($AUMID)
+  KV 'Setting' ($notifier.Setting.ToString())
+  if ($notifier.Setting.ToString() -ne 'Enabled') {
+    Say '✘ 系统明确说：这个 AUMID 现在不许弹通知。上面的值就是原因类别。'
+  }
+} catch {
+  KV 'Setting' ('读取失败: ' + $_.Exception.Message)
+  Say 'WinRT 接口不可用通常是"用了 PowerShell 7 跑本脚本"或系统组件异常；请用 powershell.exe(5.1) 重跑。'
+}
+
+Section '6. 真发一条测试通知'
+if ($NoToast) {
+  Say '（-NoToast 指定，跳过）'
+} elseif ($null -eq $notifier) {
+  Say '（拿不到 notifier，跳过）'
+} else {
+  try {
+    $title = 'DSH 诊断测试'
+    $body = '如果你看到这条，说明通知身份和系统开关都正常。'
+    $xmlText = @"
+<toast><visual><binding template="ToastGeneric">
+<text>$title</text><text>$body</text>
+</binding></visual>
+<audio src="ms-winsoundevent:Notification.IM" /></toast>
+"@
+    $doc = New-Object Windows.Data.Xml.Dom.XmlDocument
+    $doc.LoadXml($xmlText)
+    $toast = New-Object Windows.UI.Notifications.ToastNotification -ArgumentList $doc
+    $notifier.Show($toast)
+    Say '✔ Show() 调用没有抛异常（注意：Windows 可能在调用之后仍然把通知丢掉，所以"没抛异常"不等于"你看到了"）'
+    Start-Sleep -Seconds 3
+    Say '→ 现在做两件事（这一步能把问题劈成两半）：'
+    Say '   ① 看屏幕右下角有没有出现「DSH 诊断测试」；'
+    Say '   ② 按 Win+A 打开通知中心，看这条在不在里面。'
+    Say ''
+    Say '   在通知中心、但屏幕没弹 → Windows 把横幅压掉了：开了勿扰 / 正在跑全屏游戏（Windows 会自动进勿扰）/ 通知总开关被关。插件是发出去了的。'
+    Say '   通知中心里也没有         → 通知根本没被系统接受：AUMID 没注册（没跑 install-aumid.ps1）/ 被安全软件拦了 powershell / 通知总开关关着。'
+  } catch {
+    Say ('✘ Show() 抛异常: ' + $_.Exception.Message)
+  }
+}
+
+Section '7. 插件的诊断日志（如果开过 DSH_NOTIFICATION_DIAG=1）'
+$logs = @(
+  (Join-Path $env:TEMP 'dsh-notification-host-diag.log'),
+  (Join-Path $env:TEMP 'dsh-notification-action-diag.log'),
+  (Join-Path $env:TEMP 'dsh-notification-idle-diag.log')
+)
+foreach ($log in $logs) {
+  if (Test-Path $log) {
+    KV '日志' $log
+    $tail = Get-Content $log -Tail 25 -Encoding UTF8 -ErrorAction SilentlyContinue
+    foreach ($l in $tail) { Say ('  ' + $l) }
+  } else {
+    KV '日志' ($log + '  (不存在)')
+  }
+}
+Say '（插件默认不写日志。要开：把系统环境变量 DSH_NOTIFICATION_DIAG 设为 1，然后完全重启 DSH，再点一次「发送测试通知」，日志才会出现）'
+
+Section '8. 残留的 toast 脚本'
+$left = Get-ChildItem $env:TEMP -Filter 'dsh-notification-toast-*.ps1' -ErrorAction SilentlyContinue
+KV '残留脚本数' ($left | Measure-Object).Count
+$left | Select-Object -First 5 | ForEach-Object { Say ('  ' + $_.Name + '  ' + $_.LastWriteTime) }
+
+Section '9. 最近一条通知的落点'
+$historyFile = Join-Path $env:LOCALAPPDATA 'dsh-notification\history.json'
+if (Test-Path $historyFile) {
+  KV '历史文件' $historyFile
+  try {
+    $h = Get-Content $historyFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $items = if ($h.PSObject.Properties.Name -contains 'entries') { $h.entries } elseif ($h.PSObject.Properties.Name -contains 'items') { $h.items } else { $h }
+    Say ('  条数: ' + @($items).Count)
+    @($items) | Select-Object -First 3 | ForEach-Object { Say ('  ' + $_.at + '  ' + $_.kind + '  ' + $_.title) }
+  } catch { Say '  解析失败: ' + $_.Exception.Message }
+} else {
+  KV '历史文件' ($historyFile + '  (不存在)')
+}
+
+Say ''
+Say '===== 采集完成 ====='
+
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$outDir = if ($PSScriptRoot) { $PSScriptRoot } else { $env:TEMP }
+$outFile = Join-Path $outDir ('dsh-notification-diag-' + $stamp + '.txt')
+try {
+  $script:Lines | Set-Content -Path $outFile -Encoding UTF8
+  Write-Host ''
+  Write-Host ('报告已保存到：' + $outFile) -ForegroundColor Green
+  Write-Host '把这个 txt 文件发回给我即可。'
+} catch {
+  Write-Host ('保存报告失败: ' + $_.Exception.Message) -ForegroundColor Red
+  Write-Host '请把上面窗口里的内容截图发回来。'
+}
