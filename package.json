@@ -5,7 +5,7 @@
   "description": "Focus-aware native Windows toast notifications for DSH: readable Chinese alerts for completed tasks, approvals, needs-input and errors, optional idle reminders, sound preview, TTS, local notification history and opt-in in-toast actions (reject / approve-once bound to the actual tool call).",
   "license": "MIT",
   "author": {
-    "name": "DSH-Notification contributors",
+    "name": "chaot363",
     "url": "https://github.com/chaot363"
   },
   "repository": {
