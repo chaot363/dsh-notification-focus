@@ -20,6 +20,7 @@ import {
   buildDecisionActionXml, APPROVE_OP, APPROVE_TOKEN_TTL_MS, escapeXmlAttribute,
 } from './approval-actions.js'
 import { createIdleTracker, DEFAULT_IDLE_THRESHOLD_MS } from './idle-prompt.js'
+import { parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson } from './selfcheck.js'
 
 // 诊断开关（默认关）：排障时设 DSH_NOTIFICATION_DIAG=1 重启即可开。
 const DIAGNOSTICS = process.env.DSH_NOTIFICATION_DIAG === '1'
@@ -41,6 +42,23 @@ const HISTORY_PATH = '/api/dsh-notify/history'
 const TEST_PATH = '/api/dsh-notify/test'
 const NAVIGATE_PATH = '/api/dsh-notify/navigate'
 const VOICES_PATH = '/api/dsh-notify/voices'
+// 自检 + 自动注册（2026-11-29，用户要求"别让用户自己问怎么开始用"）：
+// 装完插件什么都不会弹，是因为 Windows 只认注册过"通知身份"的应用，而且丢弃时**不报错**。
+// 以前这一步要用户手动跑 install-aumid.ps1 / install-notify-protocol.ps1，实测有用户
+// 没跑 → 历史里有记录、屏幕上什么都没有、连通知中心都没有，且完全没有线索。
+// 现在：启动时自动探、缺什么补什么，并把结论显示在设置页。
+const STATUS_PATH = '/api/dsh-notify/status'
+const REPAIR_PATH = '/api/dsh-notify/repair'
+const STATE_SCRIPT = fileURLToPath(new URL('./notify-state.ps1', import.meta.url))
+const INSTALL_AUMID_SCRIPT = fileURLToPath(new URL('./install-aumid.ps1', import.meta.url))
+const INSTALL_PROTOCOL_SCRIPT = fileURLToPath(new URL('./install-notify-protocol.ps1', import.meta.url))
+// 关掉自动注册的开关：测试期（NO_TOAST=1）一律不跑，避免测试往真机写注册表；
+// 用户也可以显式 DSH_NOTIFICATION_NO_AUTOREG=1 关掉。
+const AUTOREG = process.env.DSH_NOTIFICATION_NO_AUTOREG !== '1' && process.env.DSH_NOTIFICATION_NO_TOAST !== '1'
+// 投递结果日志**常开**（不受 DIAGNOSTICS 控制）：这是"用户说没弹"时唯一的现场证据。
+// 只记成败与 PowerShell 的 stderr 尾巴，不记通知正文。
+const DELIVERY_LOG = join(process.env.TEMP || process.cwd(), 'dsh-notification-delivery.log')
+
 // 设置页渲染异常上报：始终注册（带 requestRejection 围栏），便于只读日志定位白屏。
 const RENDER_ERROR_PATH = '/api/dsh-notify/render-error'
 const RENDER_ERROR_LOG = join(process.env.TEMP || process.cwd(), 'dsh-notification-render-error.log')
@@ -943,7 +961,9 @@ async function deliver(title, subtitle, body, opts = {}) {
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
       {
         cwd: process.env.TEMP || process.cwd(),
-        stdio: 'ignore',
+        // 2026-11-29：原来 stdio:'ignore' 把 PowerShell 的报错整个吞掉，"没弹"永远查不出原因。
+        // 现在收 stderr（只留尾巴），失败时写进常开的 delivery 日志。
+        stdio: ['ignore', 'ignore', 'pipe'],
         windowsHide: true,
         env: {
           ...process.env,
@@ -959,24 +979,153 @@ async function deliver(title, subtitle, body, opts = {}) {
         },
       },
     )
+    let stderrTail = ''
+    try {
+      child.stderr.on('data', (d) => {
+        stderrTail = (stderrTail + d.toString('utf8')).slice(-2000)
+      })
+    } catch { /* ignore */ }
     // TTS / 本地自定义音：与 toast 并行、不等待；音频由脚本自己校验，失败不影响通知。
     spawnExternalAudio(opts)
-    await new Promise((resolve) => {
-      const timer = setTimeout(resolve, 15000)
-      child.on('error', (e) => { diag('spawn error: ' + e.message); clearTimeout(timer); resolve() })
-      child.on('exit', (code) => { diag('spawn exit code=' + code); clearTimeout(timer); resolve() })
+    const result = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, code: null, timeout: true }), 15000)
+      child.on('error', (e) => { diag('spawn error: ' + e.message); clearTimeout(timer); resolve({ ok: false, code: null, error: e.message }) })
+      child.on('exit', (code) => { diag('spawn exit code=' + code); clearTimeout(timer); resolve({ ok: code === 0, code }) })
     })
+    result.stderrTail = stderrTail
+    lastDelivery = { at: Date.now(), kind: 'toast', ok: result.ok, code: result.code, stderr: stderrTail.slice(0, 800) }
+    if (!result.ok) {
+      deliveryLog('FAILED code=' + result.code + (result.timeout ? ' (timeout)' : '') + (stderrTail ? ' stderr=' + stderrTail.replace(/\s+/g, ' ').slice(0, 300) : ''))
+    }
+    return result
   } catch (e) {
     diag('deliver FAILED: ' + (e?.message || String(e)))
+    lastDelivery = { at: Date.now(), kind: 'toast', ok: false, code: null, stderr: String(e?.message || e).slice(0, 800) }
+    deliveryLog('FAILED throw: ' + String(e?.message || e).slice(0, 300))
     // fail-open：通知失败不影响会话，绝不 throw 进 cordis fiber
   } finally {
     if (scriptPath) { try { unlinkSync(scriptPath) } catch { /* ignore */ } }
   }
 }
 
+// ── 自检 / 自动注册 ───────────────────────────────────────────────────────────
+// 目标（用户 2026-11-29 明确要求）：装完就能用，不该让用户先问"怎么开始"。
+// Windows 的行为是：没注册通知身份的应用，toast 会被**静默丢弃**——不报错、不进通知中心，
+// 所以"历史里有、屏幕上没有"这种报告以前没有任何线索。这里把它变成自动修复 + 明说原因。
+let lastDelivery = null   // 最近一次投递结果（只留成败与 stderr 尾巴，不含通知正文）
+let selfState = null      // 最近一次自检：{ state, repair }
+let selfCheckAt = 0
+let selfRunning = null
+
+function deliveryLog(line) {
+  if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') return // 测试期不写生产日志
+  try { appendFileSync(DELIVERY_LOG, `[${new Date().toISOString()}] ${line}\n`, 'utf8') } catch { /* ignore */ }
+}
+
+// 跑一个 ps1，收 stdout/stderr/退出码。超时就 kill，绝不让自检把 Host 挂住。
+function runPsFile(file, args = [], timeoutMs = 25000) {
+  return new Promise((resolve) => {
+    let out = ''
+    let err = ''
+    let child
+    try {
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, ...args], { windowsHide: true })
+    } catch (e) {
+      resolve({ code: -1, out: '', err: String(e?.message || e) })
+      return
+    }
+    const timer = setTimeout(() => {
+      try { child.kill() } catch { /* ignore */ }
+      resolve({ code: null, out, err: err + '\n(timeout)' })
+    }, timeoutMs)
+    try {
+      child.stdout.on('data', (d) => { if (out.length < 65536) out += d.toString('utf8') })
+      child.stderr.on('data', (d) => { if (err.length < 8192) err += d.toString('utf8') })
+    } catch { /* ignore */ }
+    child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out, err: err + '\n' + String(e?.message || e) }) })
+    child.on('exit', (code) => { clearTimeout(timer); resolve({ code, out, err }) })
+  })
+}
+
+async function probeNotificationState() {
+  const run = await runPsFile(STATE_SCRIPT, [], 20000)
+  const parsed = extractJson(run.out)
+  if (!parsed) {
+    return {
+      aumid: 'DshNotification', shortcut: null, setting: 'Unknown', protocolOk: false,
+      error: (run.err || run.out || 'probe produced no output').replace(/\s+/g, ' ').slice(0, 200),
+    }
+  }
+  if (run.err && run.err.trim()) diag('probe stderr: ' + run.err.replace(/\s+/g, ' ').slice(0, 200))
+  return parsed
+}
+
+// 探一次 → 缺通知身份就注册 → 缺协议就注册 → 再探一次确认。只补缺的，绝不重跑已有的事。
+async function ensureNotificationReady(trigger) {
+  if (!AUTOREG) {
+    const state = { aumid: 'DshNotification', setting: 'Unknown', shortcut: null, protocolOk: false, error: '自动注册已关闭（DSH_NOTIFICATION_NO_AUTOREG=1 或测试模式）' }
+    selfState = { state, repair: { done: [], at: Date.now(), trigger, skipped: true } }
+    selfCheckAt = Date.now()
+    return selfState
+  }
+  const started = Date.now()
+  const done = []
+  let state = await probeNotificationState()
+  let plan = decideRepairs(state)
+  if (plan.needsAumid) {
+    const run = await runPsFile(INSTALL_AUMID_SCRIPT, [], 30000)
+    const parsed = parseInstallOutput(run.out)
+    if (parsed.registered) done.push('aumid')
+    deliveryLog('autoreg aumid code=' + run.code + ' registered=' + parsed.registered +
+      (parsed.conflictNote ? ' conflict=' + parsed.conflictNote : '') +
+      (run.err ? ' err=' + run.err.replace(/\s+/g, ' ').slice(0, 200) : ''))
+    state = await probeNotificationState()
+    plan = decideRepairs(state)
+  }
+  if (plan.needsProtocol) {
+    const run = await runPsFile(INSTALL_PROTOCOL_SCRIPT, [], 20000)
+    const parsed = parseProtocolOutput(run.out)
+    if (parsed.registered) done.push('protocol')
+    deliveryLog('autoreg protocol code=' + run.code + ' registered=' + parsed.registered +
+      (parsed.reason ? ' refused=' + parsed.reason : '') +
+      (run.err ? ' err=' + run.err.replace(/\s+/g, ' ').slice(0, 200) : ''))
+    state = await probeNotificationState()
+  }
+  selfState = { state, repair: { done, at: Date.now(), trigger, ms: Date.now() - started } }
+  selfCheckAt = Date.now()
+  deliveryLog('selfcheck trigger=' + trigger + ' shortcut=' + (state.shortcut ? 'yes' : 'no') +
+    ' setting=' + state.setting + ' protocol=' + (state.protocolOk ? 'yes' : 'no') + ' done=' + (done.join('+') || 'none'))
+  return selfState
+}
+
+function selfCheckPayload() {
+  const state = selfState?.state || null
+  const repair = selfState?.repair || { done: [] }
+  const desc = describeSelfCheck(state || {}, repair)
+  return {
+    ok: Boolean(desc.ok),
+    level: desc.level,
+    text: desc.text,
+    hint: desc.hint || '',
+    repaired: repair.done || [],
+    checkedAt: selfCheckAt || null,
+    trigger: repair.trigger || null,
+    setting: state?.setting || 'Unknown',
+    shortcut: Boolean(state?.shortcut),
+    protocolOk: Boolean(state?.protocolOk),
+    error: state?.error || null,
+    autoRegister: AUTOREG,
+    // 最近一次投递的现场（不含正文）：用户说"没弹"时先看这个
+    lastDelivery,
+  }
+}
+
 export function apply(ctx) {
   cleanupStaleToastScripts()
   wireOptionalGateway(ctx)
+  // 启动即自检：缺通知身份 / 缺协议就自动补，用户不用先问"怎么开始用"。
+  // 异步、不阻塞加载；失败只写日志，绝不抛进 cordis fiber。
+  void ensureNotificationReady('startup').catch((e) => { diag('selfcheck failed: ' + (e?.message || e)) })
   // 启动时加载持久化设置：文件不存在/损坏时用 env 当前值作基线（对抗审查 P0 修复）。
   const envBaseline = {
     enabled,
@@ -1500,27 +1649,86 @@ export function apply(ctx) {
     },
   }), 'dsh-notification: config route')
 
-  // 「发送测试通知」：新用户装完只能等真实任务才能确认插件是否生效，这里给一个
-  // 明确的自检入口。与其它路由同一套鉴权围栏；只发一条固定文案的示例提醒。
+  // 「发送测试通知」：不只是"发一条"，而是**当场把链路查清楚**再发。
+  // 2026-11-29 之前这里先回 ok:true 再异步发，失败也不告诉用户 —— 用户只能来问"为什么没弹"。
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: TEST_PATH,
-    handler: (req, res) => {
+    handler: async (req, res) => {
       try {
         const rejection = ctx.connection.requestRejection(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        // 点测试时顺手补一次自检：身份没注册时点它就自愈，而不是让人先去翻 README
+        if (AUTOREG) { try { await ensureNotificationReady('test-button') } catch (e) { diag('test selfcheck failed: ' + (e?.message || e)) } }
+        const state = selfState?.state || await probeNotificationState()
+        const plan = decideRepairs(state)
+        let delivered = false
+        let note = ''
+        if (!enabled) {
+          note = '通知总开关是关的，没有发送'
+        } else if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') {
+          note = '测试模式（NO_TOAST）下不真发'
+        } else if (plan.blockedBySystem) {
+          note = 'Windows 侧关掉了通知（' + state.setting + '），发了也不会显示'
+        } else {
+          await deliverTyped(formatCompletion('测试通知（来自设置页）', '看到这条说明通知链路是通的。'), { skipTypeFilter: true })
+          delivered = Boolean(lastDelivery?.ok)
+          if (!delivered) {
+            const why = lastDelivery?.stderr ? String(lastDelivery.stderr).replace(/\s+/g, ' ').slice(0, 160) : ('退出码 ' + lastDelivery?.code)
+            note = '调用成功了，但发送失败：' + why
+          }
+        }
         res.statusCode = 200
         res.setHeader('content-type', 'application/json')
-        res.end(JSON.stringify({ ok: true }))
-        // 不走 shouldDeliver 门控：测试入口就是要在"静音/不在场/关掉类型"时也能看到效果，
-        // 但受总开关与 NO_TOAST 约束（用户明确关闭时不该被打扰）。
-        if (enabled && process.env.DSH_NOTIFICATION_NO_TOAST !== '1') {
-          void deliverTyped(formatCompletion('测试通知（来自设置页）', '看到这条说明通知链路是通的。'), { skipTypeFilter: true })
-        }
-      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+        res.end(JSON.stringify({ ok: true, delivered, setting: state.setting, note, check: selfCheckPayload() }))
+      } catch (e) {
+        try {
+          res.statusCode = 500
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify({ ok: false, error: String(e?.message || e).slice(0, 200) }))
+        } catch { /* ignore */ }
+      }
     },
   }), 'dsh-notification: test route')
+
+  // 设置页自检状态：直接回答"通知能不能用、为什么不能用"。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: STATUS_PATH,
+    handler: async (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
+        if (!selfState) { try { await ensureNotificationReady('status') } catch { /* ignore */ } }
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify(selfCheckPayload()))
+      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+    },
+  }), 'dsh-notification: status route')
+
+  // 「自动修复」：重跑自检（缺什么补什么）。系统级禁用不会被"修好"，只会如实报告。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: REPAIR_PATH,
+    handler: async (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        selfState = null
+        await ensureNotificationReady('repair')
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify(selfCheckPayload()))
+      } catch (e) {
+        try { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: String(e?.message || e) })) } catch { /* ignore */ }
+      }
+    },
+  }), 'dsh-notification: repair route')
+
   // 试听：设置页改提示音时让用户立刻听到"这是什么声音"。只播声音，不产生通知。
   // 与其它路由同一套鉴权围栏；只接受已知音效，非法值 400，绝不把用户输入拼进命令行。
   ctx.effect(() => ctx.webServer.register({

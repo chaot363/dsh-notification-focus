@@ -1,0 +1,188 @@
+// origin: lead/deepseek-v4.1-flash | 2026-11-29T17:10:00+08:00 | 自检自动化：纯逻辑 + 三条路由的回归测试
+process.env.DSH_NOTIFICATION_NO_TOAST = '1'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import {
+  parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson,
+} from '../selfcheck.js'
+
+const here = dirname(fileURLToPath(import.meta.url))
+
+// ── 纯逻辑 ────────────────────────────────────────────────────────────────
+test('parseInstallOutput reads the install script contract', () => {
+  const out = [
+    'CONFLICT_NOTE=DSH.lnk belongs to someone else',
+    'SHORTCUT=created DSH Notification.lnk',
+    'AUMID_REGISTERED aumid=DshNotification display=DSH',
+    'ICON_URI=C:\\x\\assets\\icon.ico',
+    'SHORTCUT_PATH=C:\\Users\\u\\Start Menu\\Programs\\DSH Notification.lnk',
+    'MARKER_PATH=C:\\Users\\u\\AppData\\Local\\dsh-notification\\aumid-install.json',
+  ].join('\r\n')
+  const r = parseInstallOutput(out)
+  assert.equal(r.registered, true)
+  assert.equal(r.conflictNote, 'DSH.lnk belongs to someone else')
+  assert.ok(r.shortcutPath.endsWith('DSH Notification.lnk'))
+  assert.ok(r.markerPath.endsWith('aumid-install.json'))
+})
+
+test('parseInstallOutput is fail-closed on garbage', () => {
+  const r = parseInstallOutput('Access is denied.')
+  assert.equal(r.registered, false)
+  assert.equal(r.shortcutPath, null)
+})
+
+test('parseProtocolOutput distinguishes registered from refused', () => {
+  const ok = parseProtocolOutput('REGISTERED: dshnotify -> notify-action-handler.ps1')
+  assert.equal(ok.registered, true)
+  assert.equal(ok.refused, false)
+  const no = parseProtocolOutput('REFUSED: dshnotify is already registered by another owner (marker=C:\\x). No changes made.')
+  assert.equal(no.registered, false)
+  assert.equal(no.refused, true)
+  assert.ok(no.reason.includes('already registered'))
+})
+
+test('decideRepairs only acts on what is actually missing', () => {
+  const healthy = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true })
+  assert.equal(healthy.needsAumid, false)
+  assert.equal(healthy.needsProtocol, false)
+  assert.equal(healthy.actionable, false)
+
+  const noShortcut = decideRepairs({ shortcut: null, setting: 'Enabled', protocolOk: true })
+  assert.equal(noShortcut.needsAumid, true)
+  assert.equal(noShortcut.actionable, true)
+
+  const noProtocol = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: false })
+  assert.equal(noProtocol.needsProtocol, true)
+  assert.equal(noProtocol.actionable, true)
+
+  // 系统已经禁用：修也修不好，不能假装能修
+  const blocked = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledForApplication', protocolOk: true })
+  assert.equal(blocked.blockedBySystem, true)
+  assert.equal(blocked.actionable, false)
+})
+
+test('describeSelfCheck explains the real reason, never lies about being fixed', () => {
+  const missing = describeSelfCheck({ shortcut: null, setting: 'Enabled', protocolOk: false }, { done: [] })
+  assert.equal(missing.ok, false)
+  assert.ok(missing.text.includes('通知身份'))
+
+  const repaired = describeSelfCheck({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true }, { done: ['aumid', 'protocol'] })
+  assert.equal(repaired.ok, true)
+  assert.ok(repaired.hint.includes('自动修复'))
+
+  const sysOff = describeSelfCheck({ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledForApplication', protocolOk: true }, { done: [] })
+  assert.equal(sysOff.ok, false)
+  assert.equal(sysOff.level, 'error')
+  assert.ok(sysOff.text.includes('Windows 已关闭'))
+  assert.ok(sysOff.hint.includes('设置'))
+
+  const policy = describeSelfCheck({ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledByGroupPolicy', protocolOk: true }, { done: [] })
+  assert.equal(policy.ok, false)
+  assert.ok(policy.text.includes('组策略'))
+})
+
+test('extractJson survives noisy PowerShell output and rejects empty output', () => {
+  const noisy = 'WARNING: something\r\n{"aumid":"DshNotification","setting":"Enabled"}\r\n'
+  assert.deepEqual(extractJson(noisy), { aumid: 'DshNotification', setting: 'Enabled' })
+  assert.equal(extractJson('no json here'), null)
+  assert.equal(extractJson(''), null)
+})
+
+// ── 路由 ──────────────────────────────────────────────────────────────────
+const routes = new Map()
+const ctx = {
+  on() { return () => { } },
+  effect(fn) { try { fn() } catch { /* ignore */ } return () => { } },
+  logger: { warn() { }, error() { }, info() { }, debug() { } },
+  webServer: { register(spec) { routes.set(spec.path, spec.handler); return () => { } } },
+  connection: { requestRejection: () => undefined },
+  waterfall: async (n, p, next) => (next ? next() : []),
+  inject() { },
+}
+const mod = await import('file://' + resolve(here, '..', 'index.js').replace(/\\/g, '/'))
+mod.apply(ctx)
+
+function call(path, method, rawBody) {
+  const handler = routes.get(path)
+  assert.ok(handler, 'route missing: ' + path)
+  return new Promise((done) => {
+    const req = new EventEmitter()
+    req.method = method
+    req.headers = {}
+    let body = ''
+    const res = {
+      statusCode: 200,
+      setHeader() { },
+      writeHead(c) { this.statusCode = c },
+      end(chunk) { if (chunk) body += String(chunk); done({ status: this.statusCode, body }) },
+    }
+    handler(req, res)
+    if (rawBody !== undefined) { req.emit('data', rawBody); }
+    req.emit('end')
+  })
+}
+
+test('status route exists, answers GET, and reports the truth under test mode', async () => {
+  const r = await call('/api/dsh-notify/status', 'GET')
+  assert.equal(r.status, 200)
+  const j = JSON.parse(r.body)
+  assert.equal(typeof j.ok, 'boolean')
+  assert.equal(j.autoRegister, false, '测试模式下自动注册必须关闭')
+  assert.ok(typeof j.text === 'string' && j.text.length > 0, '必须有一句人话解释状态')
+})
+
+test('status route rejects non-GET', async () => {
+  const r = await call('/api/dsh-notify/status', 'POST')
+  assert.equal(r.status, 405)
+})
+
+test('repair route rejects GET and answers POST', async () => {
+  const bad = await call('/api/dsh-notify/repair', 'GET')
+  assert.equal(bad.status, 405)
+  const ok = await call('/api/dsh-notify/repair', 'POST')
+  assert.equal(ok.status, 200)
+  const j = JSON.parse(ok.body)
+  assert.equal(j.ok, false, '测试模式下不该声称修好了')
+})
+
+test('test route reports delivered=false and a reason instead of a fake ok', async () => {
+  const r = await call('/api/dsh-notify/test', 'POST')
+  assert.equal(r.status, 200)
+  const j = JSON.parse(r.body)
+  assert.equal(j.ok, true)
+  assert.equal(j.delivered, false)
+  assert.ok(String(j.note).length > 0, '必须说明为什么没发出去')
+})
+
+test('all three routes sit behind the auth fence', async () => {
+  for (const [path, method] of [['/api/dsh-notify/status', 'GET'], ['/api/dsh-notify/repair', 'POST'], ['/api/dsh-notify/test', 'POST']]) {
+    const saved = ctx.connection.requestRejection
+    ctx.connection.requestRejection = () => 403
+    const r = await call(path, method)
+    ctx.connection.requestRejection = saved
+    assert.equal(r.status, 403, path + ' must respect requestRejection')
+  }
+})
+test('settings page shows the self-check verdict and can re-run it', () => {
+  const client = readFileSync(resolve(here, '..', 'client.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(client.includes("const STATUS_ROUTE = '/api/dsh-notify/status'"), 'client must know the status route')
+  assert.ok(client.includes("const REPAIR_ROUTE = '/api/dsh-notify/repair'"), 'client must know the repair route')
+  assert.ok(client.includes("'通知状态'"), 'settings page must show a status row')
+  assert.ok(client.includes('selfCheckColor(state.selfCheck)'), 'status must be colour-coded')
+  assert.ok(client.includes("'重新检查'"), 'user must be able to re-run the check')
+  // 测试按钮必须回显真实结果，而不是固定写"已发送"
+  assert.ok(client.includes("d && d.note ? d.note"), 'test button must surface the backend note')
+  assert.ok(!client.includes("autoStatus: '已发送测试通知"), 'the old lie must be gone')
+})
+test('NoIdentity is repairable, not treated as a system block', () => {
+  const s = decideRepairs({ shortcut: null, setting: 'NoIdentity', protocolOk: true })
+  assert.equal(s.needsAumid, true)
+  assert.equal(s.blockedBySystem, false, '缺身份必须允许自动注册')
+  assert.equal(s.actionable, true)
+  const d = describeSelfCheck({ shortcut: null, setting: 'NoIdentity', protocolOk: true }, { done: [] })
+  assert.ok(d.text.includes('通知身份'))
+})

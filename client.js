@@ -11,6 +11,8 @@ const DIAG_ROUTE = '/api/dsh-notify/diag'
 const SNOOZE_ROUTE = '/api/dsh-notify/snooze'
 const CONFIG_ROUTE = '/api/dsh-notify/config'
 const TEST_ROUTE = '/api/dsh-notify/test'
+const STATUS_ROUTE = '/api/dsh-notify/status'
+const REPAIR_ROUTE = '/api/dsh-notify/repair'
 const PREVIEW_ROUTE = '/api/dsh-notify/preview'
 const IDLE_ROUTE = '/api/dsh-notify/idle'
 const HISTORY_ROUTE = '/api/dsh-notify/history'
@@ -34,6 +36,13 @@ const FIELD_LABELS = {
   approvalButtons: '审批按钮', approveEnabled: '允许批准一次', ttsEnabled: '语音播报', ttsVoice: '播报音色',
   customSounds: '自定义音效', historyEnabled: '通知历史', mutedSessions: '会话免打扰', snoozeUntil: '临时静音',
 }
+// 自检结论的配色：绿=能用、黄=能用但有缺陷、红=不能用
+function selfCheckColor(sc) {
+  if (!sc) return 'inherit'
+  if (sc.level === 'ok') return 'var(--dsw-alias-state-success-primary,#1a7f37)'
+  if (sc.level === 'warn') return 'var(--dsw-alias-state-warn-primary,#b26a00)'
+  return 'var(--dsw-alias-state-error-primary,#c62828)'
+}
 const SOUND_LABELS = {
   'Notification.Default': '默认', 'Notification.IM': '消息', 'Notification.Mail': '邮件',
   'Notification.Reminder': '提醒', 'Notification.LoopingCall': '循环来电', 'Notification.LoopingAlarm': '循环闹钟',
@@ -49,7 +58,7 @@ function previewSound(sound) {
 }
 
 window.__ModuleLoader__.load({
-  id: 'dsh-notification-focus',
+  id: '@local/dsh-notification',
   factory(require) {
     cdiag('factory called')
     // React 是宿主静态 seed，try/catch 防御；失败不影响焦点/静音等核心功能。
@@ -297,7 +306,7 @@ window.__ModuleLoader__.load({
 
     // 设置页组件（React.createElement，不用 JSX）
     function SettingsView() {
-      const [state, setState] = React.useState({ enabled: true, types: [], sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '' })
+      const [state, setState] = React.useState({ enabled: true, types: [], sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, checking: false })
       // 自动保存定时器不能捕获旧 render 的 state；ref 永远指向最新值
       // 🔴 必须是真正的 React.useRef：普通对象字面量每次 render 都重建，
       // GET 写入的 ready/baseline 根本到不了用户改设置的那一轮 render（自动保存永不触发）。
@@ -324,6 +333,11 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         injectSettingsCss()
         let alive = true
+        // 装完就先知道"通知能不能用"：后端启动时已经自动注册/自检过，这里只取结论。
+        fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
+          .then(r => r.ok ? r.json() : null)
+          .then(d => { if (alive && d) setState(s => ({ ...s, selfCheck: d })) })
+          .catch(() => { })
         fetch(CONFIG_ROUTE, { headers: { accept: 'application/json' } })
           .then(r => r.ok ? r.json() : null)
           // 🔴 白屏根因：这里原来用 setState({...}) 整体替换 state，丢掉了 voices / historyItems，
@@ -492,6 +506,24 @@ window.__ModuleLoader__.load({
           toggleSwitch(state.enabled, () => setState(s => ({ ...s, enabled: !s.enabled, saved: false })))),
         !state.enabled && h('div', { className: 'dshnotify-note', style: { color: 'var(--dsw-alias-state-warn-primary,#b26a00)' } }, '通知已关闭'),
         // 自检入口：新用户装完不用等真实任务，点一下就能确认通知链路是否通
+        // 自检状态：装完就知道"通知能不能用、不能用是为什么"，不用翻 README 或问人
+        state.enabled && h('div', { className: 'dshnotify-row' },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle' }, '通知状态'),
+            h('div', { className: 'dshnotify-rowdesc', style: { color: selfCheckColor(state.selfCheck) } },
+              state.selfCheck ? state.selfCheck.text : '正在检查…'),
+            state.selfCheck && state.selfCheck.hint ? h('div', { className: 'dshnotify-rowdesc' }, state.selfCheck.hint) : null),
+          h('button', {
+            type: 'button', className: 'dshnotify-save',
+            onClick: () => {
+              setState(s => ({ ...s, checking: true }))
+              void fetch(REPAIR_ROUTE, { method: 'POST' })
+                .then(r => r.ok ? r.json() : null)
+                .then(d => setState(s => ({ ...s, checking: false, selfCheck: d || s.selfCheck, autoStatus: d && d.text ? d.text : '已重新检查' })))
+                .catch(() => setState(s => ({ ...s, checking: false, saveError: '自检失败' })))
+            },
+          }, state.checking ? '检查中…' : '重新检查')),
+        // 测试入口：发一条示例提醒，并把真实结果（成功 / 失败原因）回显出来
         state.enabled && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '发送测试通知'),
@@ -499,14 +531,20 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button', className: 'dshnotify-save',
             onClick: () => {
+              setState(s => ({ ...s, checking: true }))
               void fetch(TEST_ROUTE, { method: 'POST' })
-                .then(r => {
-                  if (!r.ok) throw new Error('HTTP ' + r.status)
-                  setState(s => ({ ...s, saveError: '', autoStatus: '已发送测试通知 @ ' + new Date().toLocaleTimeString() }))
+                .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
+                .then(d => {
+                  const note = d && d.note ? d.note : (d && d.delivered ? '已发送' : '没有发出')
+                  setState(s => ({
+                    ...s, checking: false, saveError: '',
+                    selfCheck: (d && d.check) || s.selfCheck,
+                    autoStatus: '测试通知：' + note + ' @ ' + new Date().toLocaleTimeString(),
+                  }))
                 })
-                .catch(() => setState(s => ({ ...s, saveError: '测试通知发送失败' })))
+                .catch(() => setState(s => ({ ...s, checking: false, saveError: '测试通知发送失败' })))
             },
-          }, '发送')),
+          }, state.checking ? '发送中…' : '发送')),
         // 类型 + 提示音合并成紧凑表格：一行 = 类型名 / 开关 / 提示音下拉（无重复说明文）
         state.enabled && h('div', { className: 'dshnotify-sec' }, '提醒类型与提示音'),
         state.enabled && h('div', { className: 'dshnotify-note' }, '⚠ 四类开关的语义是「关掉某一类才少一类」——把四个都关掉仍然是四类都提醒。要整体关闭请用上面的总开关'),
@@ -965,7 +1003,7 @@ window.__ModuleLoader__.load({
             cdiag('plugins.bundle.config callback fired')
             const dispose = ctx.slots.register({
               name: 'plugins.bundle.config',
-              key: 'dsh-notification-focus',
+              key: '@local/dsh-notification',
             }, SafeSettingsView)
             // 诊断打在 register 之后 + 打印真实账本，验证真的进了账本
             try {
@@ -983,6 +1021,5 @@ window.__ModuleLoader__.load({
     }
   },
 })
-
 
 

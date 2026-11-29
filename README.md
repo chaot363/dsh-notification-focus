@@ -27,26 +27,35 @@ dsh-notification-focus
 
 > ⚠️ 只跑 `npm i -g dsh-notification-focus` 不算装上。全局安装只是把文件放到机器上，插件必须装进 DSH 的 profile 才会被加载。
 
-**第 2 步 · 注册通知身份**（只需一次）
+**第 2 步 · 重启 DSH**
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<安装目录>\install-aumid.ps1"
-```
+完全退出并重启 DSH。插件加载时会**自动**做两件事（以前需要你手动跑脚本）：
 
-Windows 只把"注册过身份"的程序当正经应用，否则通知横幅不显示。跑完 Windows「设置 → 系统 → 通知」里会出现一个叫 **DSH** 的开关，可以单独关它。
+1. **注册通知身份**——Windows 只把"注册过身份"的程序当正经应用，否则通知会被**静默丢弃**（不报错、通知中心里也没有）；
+2. **注册 `dshnotify://` 协议**——否则点通知正文、点按钮都不会有反应。
 
-**第 3 步 · 重启 DSH，注册点击协议**
+装完 Windows「设置 → 系统 → 通知」里会出现一个叫 **DSH** 的开关，可以单独关它。这一步只做一次，之后升级插件不会重复打扰你。
 
-先**完全退出并重启 DSH**（插件此时才被加载），然后运行：
+**第 3 步 · 确认（10 秒）**
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<安装目录>\install-notify-protocol.ps1"
-```
+DSH 设置 → 「通知提醒」，看**「通知状态」**那一行：
 
-不跑这一步，通知照常弹，但**点正文、点按钮都不会有反应**——Windows 不知道该启动什么。
+- 绿色「通知链路正常」→ 成了；
+- 黄色/红色会直接告诉你原因（例如"Windows 已关闭本应用的通知"），旁边有「重新检查」按钮；
+- 再点一下「发送测试通知」，会弹一条真通知并回显结果；失败会说明失败原因，不会假装成功。
 
-**确认成功**：DSH 设置 → 通知提醒 → 点「发送测试通知」，能看到一条真通知就说明通了。
+<details>
+<summary><b>自动注册动了什么？不想让它自动做怎么办？</b></summary>
 
+自动注册调用的就是随包的两个脚本，行为和手动运行**完全一样**，只写 `HKCU`（当前用户，不需要管理员），共三处：
+
+1. `HKCU\Software\Classes\AppUserModelId\DshNotification`（通知身份的显示名与图标）
+2. 开始菜单里一个 `DSH.lnk` 快捷方式（名字被占用时用 `DSH Notification.lnk`，绝不覆盖别人的）
+3. 安装标记 `%LOCALAPPDATA%\dsh-notification\aumid-install.json`（卸载时只删这里记录的路径）
+
+关闭自动注册：设环境变量 `DSH_NOTIFICATION_NO_AUTOREG=1` 再重启 DSH，然后自己手动跑那两个脚本。
+
+</details>
 <details>
 <summary><b><code>&lt;安装目录&gt;</code> 到底填哪个路径？</b></summary>
 
@@ -114,7 +123,7 @@ C:\Users\你\.dsh\profiles\desktop\node_modules\dsh-notification-focus
 先做一个 5 秒判断：**按 `Win + A` 打开通知中心，看那条通知在不在里面。**
 
 - **在通知中心，但屏幕上没弹** → Windows 把横幅压掉了，插件其实已经发出去了。常见原因：开了勿扰 / **正在跑全屏游戏或全屏视频（Windows 会自动进勿扰）** / 通知总开关被关。
-- **通知中心里也没有** → 通知根本没被系统接受。再按顺序查：① 第 2 步的 `install-aumid.ps1` 跑过没有；② Windows「设置 → 系统 → 通知」里 **DSH** 是否被关闭；③ 插件装完是否重启过 DSH；④ 你正看着那个会话——默认不打扰，想要也弹就打开「在场也提醒」；⑤ 安全软件是否拦了 `powershell.exe`。
+- **通知中心里也没有** → 通知根本没被系统接受。再按顺序查：① 设置页「通知状态」那一行说的是什么（它会直接给原因）；② Windows「设置 → 系统 → 通知」里 **DSH** 是否被关闭；③ 插件装完是否重启过 DSH；④ 你正看着那个会话——默认不打扰，想要也弹就打开「在场也提醒」；⑤ 安全软件是否拦了 `powershell.exe`。
 
 **想一次把证据收齐**：把仓库里的 [`diagnose.ps1`](diagnose.ps1) 下载下来，用 Windows PowerShell 跑一遍（`powershell.exe -NoProfile -ExecutionPolicy Bypass -File diagnose.ps1`）。它只读系统状态，会在旁边生成一个 `dsh-notification-diag-*.txt`，里面有：通知身份是否注册、Windows 对这个应用的判定（`ToastNotifier.Setting`）、通知开关的注册表值、插件版本与安装路径、最近的通知历史，以及一条真发的测试通知。
 
@@ -129,7 +138,7 @@ C:\Users\你\.dsh\profiles\desktop\node_modules\dsh-notification-focus
 
 ## 权限与系统影响
 
-两个注册脚本都以当前用户身份运行，只写 `HKCU`，**不需要管理员权限**。改动只有三处：
+插件在**首次加载时会自动调用**这两个注册脚本（可用 `DSH_NOTIFICATION_NO_AUTOREG=1` 关掉后手动跑）。它们都以当前用户身份运行，只写 `HKCU`，**不需要管理员权限**。改动只有三处：
 
 1. 写入本插件的通知身份条目（显示名称 + 图标路径）。
 2. 在「开始菜单 → 程序」建一个名为 `DSH` 的快捷方式（若该名字已被占用，改用 `DSH Notification`），让 Windows 识别通知身份。
@@ -191,4 +200,4 @@ C:\Users\你\.dsh\profiles\desktop\node_modules\dsh-notification-focus
 
 Native Windows toast notifications for DSH Desktop: task finished, approval needed, waiting for your input, and errors — plus an optional idle reminder, a local history of alert summaries, per-session mute, and opt-in buttons on approval toasts (reject / focus DSH / approve once behind a single-use 120-second token that ships disabled). Windows only, no admin rights needed.
 
-Three steps: install by package name in DSH's plugin page, run `install-aumid.ps1` once to register the notification identity, restart DSH, then run `install-notify-protocol.ps1` so notification clicks and buttons work. Full documentation above is in Chinese.
+Two steps: install by package name in DSH's plugin page, then restart DSH — on first load the plugin registers its notification identity and the `dshnotify://` protocol by itself (no manual PowerShell needed), so toasts appear and clicks work. The settings page then shows a one-line verdict with a test button. Full documentation above is in Chinese.

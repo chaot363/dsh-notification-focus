@@ -1,6 +1,6 @@
 {
   "name": "dsh-notification-focus",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "description": "Focus-aware native Windows toast notifications for DSH: readable Chinese alerts for completed tasks, approvals, needs-input and errors, optional idle reminders, sound preview, TTS, local notification history and opt-in in-toast actions (reject / approve-once bound to the actual tool call).",
   "license": "MIT",
@@ -10,8 +10,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/chaot363/dsh-notification-focus.git",
-    "directory": "plugins/dsh-notification"
+    "url": "git+https://github.com/chaot363/dsh-notification-focus.git"
   },
   "homepage": "https://github.com/chaot363/dsh-notification-focus#readme",
   "bugs": {
@@ -44,12 +43,15 @@
   "files": [
     "index.js",
     "client.js",
+    "selfcheck.js",
     "state-store.js",
     "history-store.js",
     "pause-actions.js",
     "approval-actions.js",
     "idle-prompt.js",
     "cordis.patch.yml",
+    "notify-state.ps1",
+    "diagnose.ps1",
     "install-aumid.ps1",
     "uninstall-aumid.ps1",
     "install-notify-protocol.ps1",

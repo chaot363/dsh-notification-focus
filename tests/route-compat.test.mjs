@@ -53,7 +53,7 @@ test('every locally imported module is in both package manifests', () => {
     if (publishPkg) assert.ok(publishPkg.files.includes(f), 'package.publish.json files missing ' + f)
   }
   // 暂停协议脚本是运行时依赖（handler + 注册/卸载），发布包必须带上
-  for (const f of ['notify-action-handler.ps1', 'install-notify-protocol.ps1', 'uninstall-notify-protocol.ps1']) {
+  for (const f of ['notify-action-handler.ps1', 'install-notify-protocol.ps1', 'uninstall-notify-protocol.ps1', 'notify-state.ps1', 'install-aumid.ps1', 'uninstall-aumid.ps1', 'diagnose.ps1']) {
     if (publishPkg) assert.ok(publishPkg.files.includes(f), 'publish files missing ' + f)
   }
 })
