@@ -11,8 +11,9 @@ const host = read('index.js')
 const client = read('client.js')
 const state = read('state-store.js')
 const pkg = JSON.parse(read('package.json'))
-// 公开仓只有一份 manifest；私有仓里另有一份 package.publish.json
-const pub = existsSync(join(root, 'package.publish.json')) ? JSON.parse(read('package.publish.json')) : JSON.parse(read('package.json'))
+const PUBLISH_MANIFEST = join(root, 'package.publish.json')
+// 公开仓里没有 package.publish.json（它只存在于源码仓），缺失时跳过与之相关的断言。
+const pub = existsSync(PUBLISH_MANIFEST) ? JSON.parse(readFileSync(PUBLISH_MANIFEST, 'utf8')) : null
 
 test('gap 2: in-toast approve stays inside the original waterfall', () => {
   assert.ok(host.includes("return 'allowed-once'"))
@@ -112,7 +113,6 @@ test('both manifests ship every runtime file added for the gaps', () => {
   const required = ['history-store.js', 'speak.ps1', 'play-file.ps1']
   for (const file of required) {
     assert.ok(pkg.files.includes(file), 'package.json missing ' + file)
-    assert.ok(pub.files.includes(file), 'package.publish.json missing ' + file)
+    if (pub) assert.ok(pub.files.includes(file), 'package.publish.json missing ' + file)
   }
 })
-

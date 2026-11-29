@@ -19,9 +19,9 @@ const install = readFileSync(resolve(root, 'install-notify-protocol.ps1'), 'utf8
 const uninstall = readFileSync(resolve(root, 'uninstall-notify-protocol.ps1'), 'utf8')
 const handler = readFileSync(resolve(root, 'notify-action-handler.ps1'), 'utf8')
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
-const publishPkg = existsSync(resolve(root, 'package.publish.json'))
-  ? JSON.parse(readFileSync(resolve(root, 'package.publish.json'), 'utf8'))
-  : JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
+const PUBLISH_MANIFEST = resolve(root, 'package.publish.json')
+// 公开仓里没有 package.publish.json（它只存在于源码仓），缺失时跳过与之相关的断言。
+const publishPkg = existsSync(PUBLISH_MANIFEST) ? JSON.parse(readFileSync(PUBLISH_MANIFEST, 'utf8')) : null
 
 test('the launcher exists, is ASCII and never evaluates the URL', () => {
   assert.ok(existsSync(vbsPath))
@@ -94,8 +94,7 @@ test('handler and plugin agree on token shape (no half-written actions)', () => 
 })
 
 test('both manifests ship the launcher', () => {
-  for (const manifest of [pkg, publishPkg]) {
+  for (const manifest of [pkg, publishPkg].filter(Boolean)) {
     assert.ok(manifest.files.includes('notify-action-hidden.vbs'), 'missing vbs in ' + manifest.name)
   }
 })
-

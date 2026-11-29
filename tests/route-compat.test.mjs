@@ -2,7 +2,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 import { ALLOWED_OPS as APPROVAL_OPS, FOCUS_PROTOCOL_URL } from '../approval-actions.js'
@@ -12,7 +12,9 @@ const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
 const src = readFileSync(resolve(root, 'index.js'), 'utf8').replace(/\r\n/g, '\n')
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
-const publishPkg = JSON.parse(readFileSync(resolve(root, 'package.publish.json'), 'utf8'))
+const PUBLISH_MANIFEST = resolve(root, 'package.publish.json')
+// 公开仓里没有 package.publish.json（它只存在于源码仓），缺失时跳过与之相关的断言。
+const publishPkg = existsSync(PUBLISH_MANIFEST) ? JSON.parse(readFileSync(PUBLISH_MANIFEST, 'utf8')) : null
 
 test('approval and pause op namespaces are disjoint', () => {
   for (const op of APPROVAL_OPS) assert.ok(!PAUSE_OPS.includes(op), op + ' collides')
@@ -48,11 +50,11 @@ test('every locally imported module is in both package manifests', () => {
   const imports = [...src.matchAll(/from '\.\/([\w.-]+\.js)'/g)].map(m => m[1])
   for (const f of imports) {
     assert.ok(pkg.files.includes(f), 'package.json files missing ' + f)
-    assert.ok(publishPkg.files.includes(f), 'package.publish.json files missing ' + f)
+    if (publishPkg) assert.ok(publishPkg.files.includes(f), 'package.publish.json files missing ' + f)
   }
   // 暂停协议脚本是运行时依赖（handler + 注册/卸载），发布包必须带上
   for (const f of ['notify-action-handler.ps1', 'install-notify-protocol.ps1', 'uninstall-notify-protocol.ps1']) {
-    assert.ok(publishPkg.files.includes(f), 'publish files missing ' + f)
+    if (publishPkg) assert.ok(publishPkg.files.includes(f), 'publish files missing ' + f)
   }
 })
 

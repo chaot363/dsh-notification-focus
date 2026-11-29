@@ -2,7 +2,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve, join } from 'node:path'
@@ -14,7 +14,9 @@ const clientSrc = readFileSync(resolve(root, 'client.js'), 'utf8').replace(/\r\n
 const scriptPath = resolve(root, 'preview-sound.ps1')
 const scriptSrc = readFileSync(scriptPath, 'utf8')
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
-const publishPkg = JSON.parse(readFileSync(resolve(root, 'package.publish.json'), 'utf8'))
+const PUBLISH_MANIFEST = resolve(root, 'package.publish.json')
+// 公开仓里没有 package.publish.json（它只存在于源码仓），缺失时跳过与之相关的断言。
+const publishPkg = existsSync(PUBLISH_MANIFEST) ? JSON.parse(readFileSync(PUBLISH_MANIFEST, 'utf8')) : null
 
 const SOUNDS = [
   'Notification.Default', 'Notification.IM', 'Notification.Mail', 'Notification.Reminder',
@@ -92,7 +94,7 @@ test('looping sources fall back to an audible tone', () => {
 })
 
 test('both manifests ship the preview script', () => {
-  for (const manifest of [pkg, publishPkg]) {
+  for (const manifest of [pkg, publishPkg].filter(Boolean)) {
     assert.ok(manifest.files.includes('preview-sound.ps1'), 'missing preview-sound.ps1 in ' + manifest.name)
   }
 })
