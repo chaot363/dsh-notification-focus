@@ -62,6 +62,117 @@ function copyText(text) {
   } catch { return false }
 }
 
+// ── 悬浮健康横幅（0.4.3）──────────────────────────────────────────────────────
+// 用户遇到"通知不弹"的第一反应不是去设置页看状态，而是关掉插件（用户 2026-11-29 原话：
+// "用户不可能每个都来问，而是直接卸载"）。所以错误要出现在他正在看的地方：
+// 右下角一条窄卡片，带「自动修复」「导出诊断」「关闭」。
+// 纯 DOM + 内联样式：不依赖 React、不依赖 CSS 变量、不碰 DSH 的 React 树（append 到 body）。
+// 只在 health.level === 'error' 时出现；同一个错误码被关掉后不再重复打扰。
+function mountHealthBanner() {
+  if (typeof document === 'undefined' || !document.body) return () => {}
+  const DISMISS_KEY = 'dsh-notification.banner.dismissed'
+  const POLL_MS = 20000
+  let box = null
+  let timer = null
+  let busy = false
+
+  function el(tag, style, text) {
+    const n = document.createElement(tag)
+    if (style) n.setAttribute('style', style)
+    if (text !== undefined) n.textContent = text
+    return n
+  }
+  function readDismissed() { try { return window.sessionStorage.getItem(DISMISS_KEY) || '' } catch { return '' } }
+  function writeDismissed(code) { try { window.sessionStorage.setItem(DISMISS_KEY, code || '') } catch { /* ignore */ } }
+  function remove() { if (box && box.parentNode) box.parentNode.removeChild(box); box = null }
+
+  async function getJson(url, opts) {
+    const r = await fetch(url, opts)
+    if (!r.ok) throw new Error('HTTP ' + r.status)
+    return r.json()
+  }
+
+  function render(health) {
+    if (!health || health.level !== 'error') { remove(); return }
+    const code = String(health.code || 'error')
+    if (code === readDismissed()) { remove(); return }
+    if (box) {
+      const t = box.querySelector('[data-role="title"]')
+      const hi = box.querySelector('[data-role="hint"]')
+      if (t) t.textContent = health.title || ''
+      if (hi) hi.textContent = health.hint || ''
+      box.setAttribute('data-dsh-notify-banner', code)
+      return
+    }
+    box = el('div', [
+      'position:fixed', 'right:16px', 'bottom:16px', 'z-index:2147483000',
+      'max-width:420px', 'padding:12px 14px', 'border-radius:10px',
+      'background:#2b1d1d', 'color:#fff', 'box-shadow:0 8px 24px rgba(0,0,0,.35)',
+      'font:13px/1.5 "Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif', 'border:1px solid #a33',
+    ].join(';'))
+    box.setAttribute('data-dsh-notify-banner', code)
+
+    const head = el('div', 'display:flex;align-items:center;gap:8px;margin-bottom:6px')
+    head.appendChild(el('span', 'font-weight:700;color:#ff9a9a', '通知提醒'))
+    head.appendChild(el('span', 'flex:1'))
+    const close = el('button', 'background:transparent;border:0;color:#bbb;cursor:pointer;font-size:16px;line-height:1', '×')
+    close.setAttribute('title', '关闭（同类问题不再打扰）')
+    close.addEventListener('click', () => { writeDismissed(code); remove() })
+    head.appendChild(close)
+    box.appendChild(head)
+
+    const title = el('div', 'margin-bottom:4px', health.title || '')
+    title.setAttribute('data-role', 'title')
+    box.appendChild(title)
+    const hint = el('div', 'color:#ddd;margin-bottom:10px', health.hint || '')
+    hint.setAttribute('data-role', 'hint')
+    box.appendChild(hint)
+
+    const row = el('div', 'display:flex;gap:8px;flex-wrap:wrap')
+    const btn = (label, onClick) => {
+      const b = el('button', 'padding:5px 10px;border-radius:6px;border:1px solid #666;background:#3a2a2a;color:#fff;cursor:pointer;font:inherit', label)
+      b.addEventListener('click', onClick)
+      return b
+    }
+    row.appendChild(btn('自动修复', async () => {
+      if (busy) return
+      busy = true
+      try {
+        const d = await getJson(REPAIR_ROUTE, { method: 'POST' })
+        if (d && d.health) render(d.health)
+      } catch { /* ignore */ } finally { busy = false }
+    }))
+    row.appendChild(btn('导出诊断', async () => {
+      try {
+        const d = await getJson(EXPORT_ROUTE, { method: 'POST' })
+        const text = (d && d.text) || ''
+        if (text && copyText(text)) { if (hint) hint.textContent = '诊断已复制到剪贴板，直接粘给作者即可' }
+      } catch { /* ignore */ }
+    }))
+    box.appendChild(row)
+    document.body.appendChild(box)
+  }
+
+  async function poll() {
+    try {
+      const d = await getJson(STATUS_ROUTE, { headers: { accept: 'application/json' } })
+      if (d && d.health) render(d.health)
+    } catch { /* 一次网络失败不该弹任何东西 */ }
+  }
+
+  timer = setTimeout(() => { void poll() }, 2500) // 首屏稍等，别抢 DSH 自己的加载
+  const interval = setInterval(() => { void poll() }, POLL_MS)
+  const onFocus = () => { void poll() }
+  try { window.addEventListener('focus', onFocus) } catch { /* ignore */ }
+
+  return () => {
+    try { clearTimeout(timer) } catch { /* ignore */ }
+    try { clearInterval(interval) } catch { /* ignore */ }
+    try { window.removeEventListener('focus', onFocus) } catch { /* ignore */ }
+    remove()
+  }
+}
+
 // 自检结论的配色：绿=能用、黄=能用但有缺陷、红=不能用
 function selfCheckColor(sc) {
   if (!sc) return 'inherit'
@@ -880,6 +991,9 @@ window.__ModuleLoader__.load({
         viewCtx = ctx
         cdiag('apply called; effect=' + (ctx && typeof ctx.effect))
         if (!ctx || typeof ctx.effect !== 'function') return
+
+        // 0.4.3：把"通知坏了"直接摆到用户眼前，而不是等他去设置页发现
+        ctx.effect(() => mountHealthBanner(), 'dsh-notification: health banner')
 
         ctx.effect(() => {
           cdiag('focus effect started')

@@ -5,7 +5,7 @@
 
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, writeFileSync, unlinkSync, readFileSync, existsSync, watchFile, unwatchFile, readdirSync, statSync } from 'node:fs'
+import { appendFileSync, writeFileSync, unlinkSync, readFileSync, existsSync, watchFile, unwatchFile, readdirSync, statSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // 并行路线集成：全部默认关闭，未开时原有四类通知路径不变。
@@ -21,7 +21,7 @@ import {
 } from './approval-actions.js'
 import { createIdleTracker, DEFAULT_IDLE_THRESHOLD_MS } from './idle-prompt.js'
 import { parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson } from './selfcheck.js'
-import { evaluateHealth, buildDiagnosticReport, ACTIONS } from './health.js'
+import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, ACTIONS } from './health.js'
 
 // 诊断开关（默认关）：排障时设 DSH_NOTIFICATION_DIAG=1 重启即可开。
 const DIAGNOSTICS = process.env.DSH_NOTIFICATION_DIAG === '1'
@@ -1183,6 +1183,29 @@ async function ensureNotificationReady(trigger) {
   return selfState
 }
 
+// 首次安装的主动验证（0.4.3）：装完就真发一条，用户立刻知道通不通，不必等到某天发现"怎么没弹"。
+// 每台机器只做一次（marker 记在 %LOCALAPPDATA%），失败也不反复打扰。
+const FIRST_RUN_FILE = join(process.env.LOCALAPPDATA || process.env.TEMP || process.cwd(), 'dsh-notification', 'first-run.json')
+
+function readFirstRun() {
+  try { return JSON.parse(readFileSync(FIRST_RUN_FILE, 'utf8')) } catch { return null }
+}
+
+function writeFirstRun(obj) {
+  try {
+    mkdirSync(join(process.env.LOCALAPPDATA || process.env.TEMP || process.cwd(), 'dsh-notification'), { recursive: true })
+    writeFileSync(FIRST_RUN_FILE, JSON.stringify(obj), 'utf8')
+  } catch { /* ignore */ }
+}
+
+async function firstRunCheck() {
+  const marker = readFirstRun()
+  const noToast = process.env.DSH_NOTIFICATION_NO_TOAST === '1'
+  if (!shouldRunFirstCheck(marker, { enabled, noToast })) return
+  const r = await deliver('DSH 通知已接通', '这是一次性自检', '以后任务结束、需要批准时会这样提醒你')
+  writeFirstRun({ testedAt: Date.now(), ok: Boolean(r && r.ok), fallback: Boolean(r && r.fallback) })
+  deliveryLog('first-run check ok=' + Boolean(r && r.ok) + ' fallback=' + Boolean(r && r.fallback))
+}
 function selfCheckPayload() {
   const state = selfState?.state || null
   const repair = selfState?.repair || { done: [] }
@@ -1217,7 +1240,7 @@ export function apply(ctx) {
   wireOptionalGateway(ctx)
   // 启动即自检：缺通知身份 / 缺协议就自动补，用户不用先问"怎么开始用"。
   // 异步、不阻塞加载；失败只写日志，绝不抛进 cordis fiber。
-  void ensureNotificationReady('startup').catch((e) => { diag('selfcheck failed: ' + (e?.message || e)) })
+  void ensureNotificationReady('startup').then(() => firstRunCheck()).catch((e) => { diag('selfcheck failed: ' + (e?.message || e)) })
   // 启动时加载持久化设置：文件不存在/损坏时用 env 当前值作基线（对抗审查 P0 修复）。
   const envBaseline = {
     enabled,

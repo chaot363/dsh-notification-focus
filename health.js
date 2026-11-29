@@ -156,3 +156,13 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
   put('连续失败', String(failStreak || 0))
   return lines.join('\n')
 }
+/**
+ * 首次安装后要不要主动真发一条验证？
+ * 只在"这台机器还没主动验过"时做一次：装完就能知道通不通，而不是等用户某天发现不弹。
+ * 失败也只做一次（marker 会记下），否则每次启动都弹一条失败通知，反而变成骚扰。
+ */
+export function shouldRunFirstCheck(marker, { enabled = true, noToast = false } = {}) {
+  if (!enabled || noToast) return false
+  if (marker && marker.testedAt) return false
+  return true
+}

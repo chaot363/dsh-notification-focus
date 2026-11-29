@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
-import { evaluateHealth, buildDiagnosticReport, ACTIONS } from '../health.js'
+import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, ACTIONS } from '../health.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const goodProbe = {
@@ -154,4 +154,12 @@ test('export 路由也在鉴权围栏后面', async () => {
   const r = await call('/api/dsh-notify/export', 'POST')
   ctx.connection.requestRejection = saved
   assert.equal(r.status, 403)
+})
+// ── 首次安装的主动验证 ──────────────────────────────────────────────────
+test('首次验证只做一次；失败也不反复打扰', () => {
+  assert.equal(shouldRunFirstCheck(null, { enabled: true }), true, '没验过就要验')
+  assert.equal(shouldRunFirstCheck({ testedAt: 1, ok: true }, { enabled: true }), false, '验过就不再弹')
+  assert.equal(shouldRunFirstCheck({ testedAt: 1, ok: false }, { enabled: true }), false, '失败也不反复弹，否则变骚扰')
+  assert.equal(shouldRunFirstCheck(null, { enabled: false }), false, '总开关关着就别发')
+  assert.equal(shouldRunFirstCheck(null, { enabled: true, noToast: true }), false, '测试模式不发')
 })
