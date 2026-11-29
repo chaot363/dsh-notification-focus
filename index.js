@@ -251,6 +251,7 @@ export const __test = {
   isTypeAllowed, audioFor, isFocusSuppressed, SOUND_CHOICES, DEFAULT_AUDIO_MAP,
   dismissInAppApproval, // 仅测试：验证卡片卸载只依赖网关那一个形状
   get TOAST_SCRIPT() { return TOAST_SCRIPT }, // getter：TOAST_SCRIPT 在本对象之后才初始化
+  get TOAST_SCRIPT_BASIC() { return TOAST_SCRIPT_BASIC }, // 兜底脚本（不含 C# 编译段）
   // 仅供测试：模拟一次已通过令牌校验的拒绝点击，验证 prepend answerer 的 veto 真的生效
   triggerReject(askedId) {
     const waiters = rejectWaiters.get(askedId)
@@ -692,7 +693,13 @@ function formatIdle(sessionTitle) {
 // 🔴 故意不放 <image>：appLogoOverride 会变成正文大圆圈；鲸鱼改由 AUMID 身份链
 //    （纯路径 IconUri + 带 AUMID 属性的快捷方式 + 进程声明）显示在标题栏左侧小图标位。
 const TOAST_SCRIPT = `$ErrorActionPreference = 'Stop'
-# Declare this process AUMID: without it Windows cannot resolve toast identity -> blank attribution icon
+# 让 stderr 走 UTF-8：Node 侧按 UTF-8 解码，否则中文报错会变成一堆 ◆◆（实测踩过）
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+#<AUMID-BLOCK>
+# 声明进程 AUMID：只影响通知图标的归属。**必须 best-effort**——这段要在用户机器上现场编译 C#，
+# 而 Add-Type 依赖 .NET Framework 的 csc 与干净的 PATH；实测有机器上它直接失败（PATH 里混进
+# VC98 之类），一失败整条脚本就停，通知一条都不弹。编不出来就不做，通知照发。
+try {
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -702,6 +709,8 @@ public static class DshAumid {
 }
 '@
 [DshAumid]::SetCurrentProcessExplicitAppUserModelID('DshNotification')
+} catch { }
+#</AUMID-BLOCK>
 function Decode-UE([string]$s) {
   if (-not $s) { return '' }
   return [regex]::Replace($s, '\\\\u([0-9a-fA-F]{4})', {
@@ -747,6 +756,9 @@ $toast = New-Object Windows.UI.Notifications.ToastNotification($doc)
 $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('DshNotification')
 $notifier.Show($toast)
 `
+// 兜底脚本：把标记块（现场编译 C# 的 AUMID 声明）整段删掉，其余逐字相同。
+// 用于"Add-Type 在用户机器上失败"的场景——通知照发，只是通知图标归属退化。
+const TOAST_SCRIPT_BASIC = TOAST_SCRIPT.replace(/^#<AUMID-BLOCK>\r?\n[\s\S]*?^#<\/AUMID-BLOCK>\r?\n/m, '')
 
 // 统一投递入口：类型白名单过滤 + per-event 音效。三处通知共用。
 // onDelivered 仅在类型通过白名单、真的要投递时调用——用于冷却窗标记（修审计 A：
@@ -923,6 +935,56 @@ function cleanupStaleToastScripts() {
   } catch { /* ignore */ }
 }
 
+// 收 stderr：PowerShell 5.1 的中文报错是**系统 ANSI（GBK）**编码，直接按 UTF-8 解会变成一堆 ◆◆
+function decodeBytes(buf) {
+  const utf8 = buf.toString('utf8')
+  if (!utf8.includes('\uFFFD')) return utf8
+  try { return new TextDecoder('gbk').decode(buf) } catch { return utf8 }
+}
+
+// 跑一次 toast 脚本：独立临时文件 → spawn → 收 stderr → 清理。
+// 抽出来是为了"失败后用不含 C# 的脚本再发一次"这条兜底路径（见 deliver）。
+async function runToastScript(scriptText, env) {
+  let scriptPath
+  try {
+    // 🔴 每次投递一个独立脚本文件（审计 #3）：共用文件名时，后一条会截断前一条正在被
+    //    PowerShell 解析的脚本，先退出的 finally 又会删掉后一条还要用的文件。
+    scriptPath = join(
+      process.env.TEMP || process.cwd(),
+      `dsh-notification-toast-${process.pid}-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}.ps1`,
+    )
+    // 🔴 PS 5.1 无 BOM + 非 ASCII 会按 GBK 解码：脚本里含中文注释时后面的 $launchXml /
+    //    $audioXml 会被破坏（实测 launch 消失 = 点击回跳一直没生效）。必须写 UTF-8 BOM。
+    writeFileSync(scriptPath, '\uFEFF' + scriptText, 'utf8')
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+      {
+        cwd: process.env.TEMP || process.cwd(),
+        // 2026-11-29：原来 stdio:'ignore' 把 PowerShell 的报错整个吞掉，"没弹"永远查不出原因。
+        stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: true,
+        env,
+      },
+    )
+    let stderrTail = ''
+    try {
+      child.stderr.on('data', (d) => { stderrTail = (stderrTail + decodeBytes(d)).slice(-2000) })
+    } catch { /* ignore */ }
+    const result = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, code: null, timeout: true }), 15000)
+      child.on('error', (e) => { diag('spawn error: ' + e.message); clearTimeout(timer); resolve({ ok: false, code: null, error: e.message }) })
+      child.on('exit', (code) => { diag('spawn exit code=' + code); clearTimeout(timer); resolve({ ok: code === 0, code }) })
+    })
+    result.stderrTail = stderrTail
+    return result
+  } catch (e) {
+    return { ok: false, code: null, error: String(e?.message || e), stderrTail: String(e?.message || e).slice(0, 800) }
+  } finally {
+    if (scriptPath) { try { unlinkSync(scriptPath) } catch { /* ignore */ } }
+  }
+}
+
 async function deliver(title, subtitle, body, opts = {}) {
   // 兼容旧调用：deliver(title, body) 两参数时，第二个其实是 body
   if (subtitle !== undefined && body === undefined) { body = subtitle; subtitle = '' }
@@ -935,67 +997,46 @@ async function deliver(title, subtitle, body, opts = {}) {
   const actionsXml = opts.actionsXml || '' // 已由调用方生成并转义；空串=无按钮
   // 测试开关：设 DSH_NOTIFICATION_NO_TOAST=1 时跳过 spawn（避免测试时真弹窗污染）
   if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') return
+  const env = {
+    ...process.env,
+    DSH_TOAST_TITLE: toUnicodeEscapes(title),
+    DSH_TOAST_SUBTITLE: toUnicodeEscapes(subtitle || ''),
+    DSH_TOAST_BODY: toUnicodeEscapes(body),
+    DSH_TOAST_AUDIO: audio || 'Notification.IM',
+    DSH_TOAST_CLICK: CLICK_ENABLED ? '1' : '0',
+    DSH_TOAST_LAUNCH: opts.launch || 'dsh://open',
+    DSH_TOAST_STICKY: opts.sticky ? '1' : '0',
+    // 关闭时连变量都不写入，保证默认态 env 与改动前一致
+    ...(actionsXml ? { DSH_TOAST_ACTIONS: toUnicodeEscapes(actionsXml) } : {}),
+  }
   // 整个函数体都在 try 里：任何同步抛错（含 spawn 本身）都不能冲进 cordis fiber，
   // 否则 Host 会 fatal load failure（已踩两次坑：inject 缺失、subprocess spec 形状）。
-  // 改用 Node 原生 child_process：Host 是普通 Node 进程，不依赖 DSH 的 subprocess 服务，
-  // 参数形状完全可控。fail-open：通知失败绝不影响会话。
-  let scriptPath
   try {
     diag('deliver spawn: ' + title.slice(0, 60))
-    // 🔴 真机修复：用 -File + 临时脚本文件，不用 -Command 内嵌。
-    // -Command 下 \uXXXX 正则的转义层数对不上 → 显示字面 "\u4efb\u52a1..."（一堆码）。
-    // 烟测证实 -File 方式解码正常（当时看到了正确的中文）。
-    // 🔴 每次投递一个独立脚本文件（审计 #3）：原来共用 dsh-notification-toast-<pid>.ps1，
-    //    两条通知投递时间接近时，后一条会截断前一条正在被 PowerShell 解析的脚本，
-    //    先退出的 finally 又会删掉后一条还要用的文件 → 其中一条显示错内容或干脆不弹。
-    scriptPath = join(
-      process.env.TEMP || process.cwd(),
-      `dsh-notification-toast-${process.pid}-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}.ps1`,
-    )
-    // 🔴 PS 5.1 无 BOM + 非 ASCII 会按 GBK 解码：脚本里含中文注释时，
-    //    后面的 $launchXml / $audioXml 会被破坏（实测 launch 消失 = 点击回跳一直没生效）。
-    //    必须写 UTF-8 BOM。edit/write 工具改本文件后也要确认源码本身没丢 BOM 语义（源码是 JS，不受此限）。
-    writeFileSync(scriptPath, '\uFEFF' + TOAST_SCRIPT, 'utf8')
-    const child = spawn(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-      {
-        cwd: process.env.TEMP || process.cwd(),
-        // 2026-11-29：原来 stdio:'ignore' 把 PowerShell 的报错整个吞掉，"没弹"永远查不出原因。
-        // 现在收 stderr（只留尾巴），失败时写进常开的 delivery 日志。
-        stdio: ['ignore', 'ignore', 'pipe'],
-        windowsHide: true,
-        env: {
-          ...process.env,
-          DSH_TOAST_TITLE: toUnicodeEscapes(title),
-          DSH_TOAST_SUBTITLE: toUnicodeEscapes(subtitle || ''),
-          DSH_TOAST_BODY: toUnicodeEscapes(body),
-          DSH_TOAST_AUDIO: audio || 'Notification.IM',
-          DSH_TOAST_CLICK: CLICK_ENABLED ? '1' : '0',
-          DSH_TOAST_LAUNCH: opts.launch || 'dsh://open',
-          DSH_TOAST_STICKY: opts.sticky ? '1' : '0',
-          // 关闭时连变量都不写入，保证默认态 env 与改动前一致
-          ...(actionsXml ? { DSH_TOAST_ACTIONS: toUnicodeEscapes(actionsXml) } : {}),
-        },
-      },
-    )
-    let stderrTail = ''
-    try {
-      child.stderr.on('data', (d) => {
-        stderrTail = (stderrTail + d.toString('utf8')).slice(-2000)
-      })
-    } catch { /* ignore */ }
     // TTS / 本地自定义音：与 toast 并行、不等待；音频由脚本自己校验，失败不影响通知。
     spawnExternalAudio(opts)
-    const result = await new Promise((resolve) => {
-      const timer = setTimeout(() => resolve({ ok: false, code: null, timeout: true }), 15000)
-      child.on('error', (e) => { diag('spawn error: ' + e.message); clearTimeout(timer); resolve({ ok: false, code: null, error: e.message }) })
-      child.on('exit', (code) => { diag('spawn exit code=' + code); clearTimeout(timer); resolve({ ok: code === 0, code }) })
-    })
-    result.stderrTail = stderrTail
-    lastDelivery = { at: Date.now(), kind: 'toast', ok: result.ok, code: result.code, stderr: stderrTail.slice(0, 800) }
+    let result = await runToastScript(TOAST_SCRIPT, env)
+    // 兜底（2026-11-29，真机反馈驱动）：完整脚本第一段要现场编译 C#（声明进程 AUMID），
+    // 用户机器上 Add-Type 可能直接失败（PATH 里混进 VC98、缺 .NET Framework 组件、杀软拦 csc），
+    // 那样整条脚本就停、一条通知都不弹。这里用**不含 C# 的等价脚本**再发一次，
+    // 代价只是通知图标归属退化，通知本身照常出现。
+    if (!result.ok && process.env.DSH_NOTIFICATION_NO_FALLBACK !== '1') {
+      const basic = await runToastScript(TOAST_SCRIPT_BASIC, env)
+      if (basic.ok) {
+        result = { ...basic, fallback: true }
+      } else {
+        result.stderrTail = ((result.stderrTail || '') + ' || fallback: ' + (basic.stderrTail || '')).slice(-2000)
+      }
+    }
+    lastDelivery = {
+      at: Date.now(), kind: 'toast', ok: result.ok, code: result.code,
+      stderr: (result.stderrTail || '').slice(0, 800), fallback: Boolean(result.fallback),
+    }
     if (!result.ok) {
-      deliveryLog('FAILED code=' + result.code + (result.timeout ? ' (timeout)' : '') + (stderrTail ? ' stderr=' + stderrTail.replace(/\s+/g, ' ').slice(0, 300) : ''))
+      deliveryLog('FAILED code=' + result.code + (result.timeout ? ' (timeout)' : '') +
+        (result.stderrTail ? ' stderr=' + result.stderrTail.replace(/\s+/g, ' ').slice(0, 300) : ''))
+    } else if (result.fallback) {
+      deliveryLog('delivered via fallback (AUMID 段编译失败，已退化发送)')
     }
     return result
   } catch (e) {
@@ -1003,8 +1044,6 @@ async function deliver(title, subtitle, body, opts = {}) {
     lastDelivery = { at: Date.now(), kind: 'toast', ok: false, code: null, stderr: String(e?.message || e).slice(0, 800) }
     deliveryLog('FAILED throw: ' + String(e?.message || e).slice(0, 300))
     // fail-open：通知失败不影响会话，绝不 throw 进 cordis fiber
-  } finally {
-    if (scriptPath) { try { unlinkSync(scriptPath) } catch { /* ignore */ } }
   }
 }
 
@@ -1102,8 +1141,11 @@ function selfCheckPayload() {
   const state = selfState?.state || null
   const repair = selfState?.repair || { done: [] }
   const desc = describeSelfCheck(state || {}, repair)
+  const plan = decideRepairs(state || {})
   return {
     ok: Boolean(desc.ok),
+    // 能不能"一键修好"由后端判定：缺身份/缺协议=能修；系统禁用=只能告诉用户去开
+    repairable: Boolean(plan.actionable),
     level: desc.level,
     text: desc.text,
     hint: desc.hint || '',
