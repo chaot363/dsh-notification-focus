@@ -15,6 +15,7 @@ export const ACTIONS = {
   TEST: 'test',          // 真发一条测试通知
   OPEN_SETTINGS: 'open-settings', // 去 Windows 设置里打开通知
   EXPORT: 'export',      // 导出诊断文件
+  FIX_OS: 'fix-os',      // 改注册表把系统通知开关打开（全局的，需用户点一下）
   RELOAD: 'reload',      // 重启 DSH（改了系统设置之后）
 }
 
@@ -49,20 +50,33 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
       actions: [ACTIONS.TEST, ACTIONS.EXPORT],
     }
   }
-  if (setting === 'DisabledForApplication') {
+  // 注意（2026-11-29 真机实测）：用户把本应用通知关掉后，ToastNotifier.Setting 仍可能返回
+  // Enabled（系统缓存），**只有注册表 Enabled=0 是真值**。所以两个信号都要看。
+  if (setting === 'DisabledForApplication' || p.appEnabled === 0) {
+    // 这个开关就在 HKCU 下，属于本用户权限内的事：**插件自己改**，不用用户去设置页找。
     return {
       level: 'error', code: 'os_disabled_app',
       title: 'Windows 把「DSH」这个应用的通知关掉了',
-      hint: '设置 → 系统 → 通知 → 找到 DSH → 打开。改完点「重新检查」',
-      actions: [ACTIONS.OPEN_SETTINGS, ACTIONS.REPAIR],
+      hint: '点「自动修复」由插件直接打开这个开关（只改 HKCU，不需要管理员）',
+      actions: [ACTIONS.REPAIR],
     }
   }
-  if (setting === 'DisabledForUser' || setting === 'DisabledByGroupPolicy' || setting === 'DisabledForManifest') {
+  if (setting === 'DisabledByGroupPolicy' || setting === 'DisabledForManifest') {
+    // 组策略在 HKLM，改它要管理员——插件不动，只说明白
     return {
-      level: 'error', code: 'os_disabled_' + setting.replace('DisabledFor', '').replace('DisabledBy', '').toLowerCase(),
+      level: 'error', code: 'os_disabled_policy',
       title: '系统层面禁止了通知（' + setting + '）',
-      hint: '「设置 → 系统 → 通知」顶部总开关打开；公司/学校电脑可能被组策略锁死',
+      hint: '公司/学校电脑常见，需要 IT 放开策略；个人电脑可检查「设置 → 系统 → 通知」顶部开关',
       actions: [ACTIONS.OPEN_SETTINGS, ACTIONS.EXPORT],
+    }
+  }
+  if (setting === 'DisabledForUser') {
+    // 全局总开关：影响整机所有应用，不静默改；给一键修复按钮（用户点了才动）
+    return {
+      level: 'error', code: 'os_disabled_user',
+      title: 'Windows 的通知总开关是关的，所有应用都不会弹',
+      hint: '点「打开系统通知」由插件改注册表打开（只改 HKCU）；也可以自己去设置里开',
+      actions: [ACTIONS.FIX_OS, ACTIONS.OPEN_SETTINGS],
     }
   }
   if (!hasShortcut) {

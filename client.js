@@ -41,7 +41,17 @@ const FIELD_LABELS = {
 function selfCheckNeedsRepair(sc) {
   const h = sc && sc.health
   if (!h || !Array.isArray(h.actions)) return Boolean(sc && sc.repairable)
-  return h.actions.indexOf('repair') >= 0 || h.actions.indexOf('test') >= 0
+  return h.actions.indexOf('repair') >= 0 || h.actions.indexOf('test') >= 0 || h.actions.indexOf('fix-os') >= 0
+}
+
+// 修复模式：需要动"全局通知总开关"时（health.actions 含 fix-os），要明确告诉后端改全局
+function selfCheckRepairMode(sc) {
+  const h = sc && sc.health
+  if (h && Array.isArray(h.actions) && h.actions.indexOf('fix-os') >= 0) return 'global'
+  return ''
+}
+function selfCheckRepairLabel(sc) {
+  return selfCheckRepairMode(sc) ? '打开系统通知' : '自动修复'
 }
 
 // 复制诊断文本：优先 clipboard API，失败退到 execCommand（Electron 里两条都可用）
@@ -134,12 +144,18 @@ function mountHealthBanner() {
       b.addEventListener('click', onClick)
       return b
     }
-    row.appendChild(btn('自动修复', async () => {
+    const repairMode = (health.actions && health.actions.indexOf('fix-os') >= 0) ? 'global' : ''
+    row.appendChild(btn(repairMode ? '打开系统通知' : '自动修复', async () => {
       if (busy) return
       busy = true
       try {
-        const d = await getJson(REPAIR_ROUTE, { method: 'POST' })
+        const d = await getJson(REPAIR_ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ mode: repairMode }),
+        })
         if (d && d.health) render(d.health)
+        if (d && d.regFix && d.regFix.note && hint) hint.textContent = d.regFix.note
       } catch { /* ignore */ } finally { busy = false }
     }))
     row.appendChild(btn('导出诊断', async () => {
@@ -658,12 +674,16 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'dshnotify-save',
               onClick: () => {
                 setState(s => ({ ...s, checking: true }))
-                void fetch(REPAIR_ROUTE, { method: 'POST' })
+                void fetch(REPAIR_ROUTE, {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ mode: selfCheckRepairMode(state.selfCheck) }),
+                })
                   .then(r => r.ok ? r.json() : null)
                   .then(d => setState(s => ({ ...s, checking: false, selfCheck: d || s.selfCheck, autoStatus: '已重新检查' })))
                   .catch(() => setState(s => ({ ...s, checking: false, saveError: '自检失败' })))
               },
-            }, state.checking ? '修复中…' : '自动修复'),
+            }, state.checking ? '修复中…' : selfCheckRepairLabel(state.selfCheck)),
             !selfCheckNeedsRepair(state.selfCheck) && h('button', {
               type: 'button', className: 'dshnotify-save',
               onClick: () => {

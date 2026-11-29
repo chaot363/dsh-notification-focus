@@ -22,6 +22,7 @@ import {
 import { createIdleTracker, DEFAULT_IDLE_THRESHOLD_MS } from './idle-prompt.js'
 import { parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson } from './selfcheck.js'
 import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, ACTIONS } from './health.js'
+import { buildRegCommands, shouldAutoFix, describeRegFix } from './regfix.js'
 
 // 诊断开关（默认关）：排障时设 DSH_NOTIFICATION_DIAG=1 重启即可开。
 const DIAGNOSTICS = process.env.DSH_NOTIFICATION_DIAG === '1'
@@ -1123,6 +1124,41 @@ function probePowerShell(timeoutMs = 12000) {
   })
 }
 
+// 用 reg.exe 直接改注册表：不经 PowerShell，所以"PowerShell 被拦"的机器也能修。
+function runRegCommand(args, timeoutMs = 8000) {
+  return new Promise((resolve) => {
+    let child
+    try {
+      child = spawn('reg.exe', args, { windowsHide: true, stdio: 'ignore' })
+    } catch (e) {
+      resolve({ ok: false, why: String(e?.message || e).slice(0, 120) })
+      return
+    }
+    const timer = setTimeout(() => { try { child.kill() } catch { /* ignore */ } resolve({ ok: false, why: 'timeout' }) }, timeoutMs)
+    child.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, why: String(e?.message || e).slice(0, 120) }) })
+    child.on('exit', (code) => { clearTimeout(timer); resolve({ ok: code === 0, why: code === 0 ? '' : 'exit ' + code }) })
+  })
+}
+
+// 执行一组注册表修复；返回 {ok:[...], failed:[...]}，交给界面说人话。
+async function applyRegFix(mode) {
+  // 测试模式绝不写注册表（否则跑一次测试就改了本机真实配置）
+  if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') return { ok: [], failed: [], skipped: true }
+  const cmds = buildRegCommands(mode)
+  const ok = []
+  const failed = []
+  for (const args of cmds) {
+    const r = await runRegCommand(args)
+    if (r.ok) {
+      ok.push(args[1] + ' ' + args[3] + '=' + String(args[7]))
+    } else {
+      failed.push(args[1] + ' ' + args[3] + ' ' + String(r.why))
+    }
+  }
+  deliveryLog('regfix mode=' + mode + ' ok=' + ok.length + ' failed=' + failed.length + (failed.length ? ' e.g. ' + failed[0] : ''))
+  return { ok, failed }
+}
+
 async function probeNotificationState() {  const run = await runPsFile(STATE_SCRIPT, [], 20000)
   const parsed = extractJson(run.out)
   if (!parsed) {
@@ -1156,6 +1192,12 @@ async function ensureNotificationReady(trigger) {
     return selfState
   }
   let state = await probeNotificationState()
+  // 系统把本应用的通知关掉了？这个开关在 HKCU 下，插件自己就能打开 —— 不必让用户去设置页找。
+  if (shouldAutoFix(state, { enabled })) {
+    const fix = await applyRegFix('app')
+    if (fix.ok.length) done.push('osapp')
+    state = await probeNotificationState()
+  }
   let plan = decideRepairs(state)
   if (plan.needsAumid) {
     const run = await runPsFile(INSTALL_AUMID_SCRIPT, [], 30000)
@@ -1833,7 +1875,27 @@ export function apply(ctx) {
         const rejection = ctx.connection.requestRejection(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        // 可选 body：{ mode: 'global' } = 用户点「打开系统通知」，需要改全局开关（影响整机，只在明确点击时做）
+        const raw = await new Promise((resolve) => {
+          let buf = ''
+          try {
+            req.on('data', (c) => { buf += c; if (buf.length > 2048) req.destroy() })
+            req.on('end', () => resolve(buf))
+            req.on('error', () => resolve(''))
+          } catch { resolve('') }
+        })
+        let mode = ''
+        try { mode = String(JSON.parse(raw || '{}').mode || '') } catch { /* ignore */ }
         selfState = null
+        if (mode === 'global') {
+          const fix = await applyRegFix('global')
+          const note = describeRegFix('global', fix)
+          await ensureNotificationReady('repair')
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify({ ...selfCheckPayload(), regFix: { mode: 'global', note, ok: fix.ok.length, failed: fix.failed.length } }))
+          return
+        }
         await ensureNotificationReady('repair')
         res.statusCode = 200
         res.setHeader('content-type', 'application/json')

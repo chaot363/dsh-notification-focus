@@ -1,0 +1,66 @@
+// origin: lead/deepseek-v4.1-flash | 2026-11-29T19:50:00+08:00 | 直接改注册表把"通知被关掉"修好（不经 PowerShell，也不需管理员）
+//
+// 为什么要有这个文件（用户 2026-11-29 原话："关键在于是不是能帮用户配置好"）：
+//   0.4.2/0.4.3 只会**告诉**用户"Windows 关掉了本应用的通知，请去设置里打开"。
+//   但那个开关就是 `HKCU\...\Notifications\Settings\<AUMID>\Enabled`，写它是本用户权限内的事，
+//   完全不需要管理员、也不需要 PowerShell —— 那就该由插件自己改好，而不是让用户去找。
+//   只有"全局通知总开关/勿扰"这种影响整个系统的，才只在用户点按钮时改（明确授权），
+//   组策略（HKLM）则根本不改，只如实说明。
+//
+// 用 reg.exe 而不是 PowerShell：这样连"PowerShell 被安全软件拦掉"的机器也能修注册表。
+
+export const APP_AUMID = 'DshNotification'
+
+const NOTIF_SETTINGS = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings'
+const PUSH = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications'
+
+/** 本应用的通知开关（我们自己的身份，改它等于替用户把"这个插件的通知"打开） */
+export const APP_KEY = NOTIF_SETTINGS + '\\' + APP_AUMID
+
+/**
+ * 生成 reg.exe 的参数列表（纯函数，便于单测）。
+ * mode:
+ *   'app'    —— 只打开本应用的通知开关（可自动执行）
+ *   'global' —— 打开全局通知总开关（必须由用户点按钮触发）
+ */
+export function buildRegCommands(mode) {
+  if (mode === 'app') {
+    return [
+      ['add', APP_KEY, '/v', 'Enabled', '/t', 'REG_DWORD', '/d', '1', '/f'],
+      ['add', APP_KEY, '/v', 'ShowInActionCenter', '/t', 'REG_DWORD', '/d', '1', '/f'],
+    ]
+  }
+  if (mode === 'global') {
+    return [
+      ['add', PUSH, '/v', 'ToastEnabled', '/t', 'REG_DWORD', '/d', '1', '/f'],
+      ['add', NOTIF_SETTINGS, '/v', 'NOC_GLOBAL_SETTING_TOASTS_ENABLED', '/t', 'REG_DWORD', '/d', '1', '/f'],
+      ['add', APP_KEY, '/v', 'Enabled', '/t', 'REG_DWORD', '/d', '1', '/f'],
+    ]
+  }
+  return []
+}
+
+/**
+ * 该不该自动改注册表？
+ * 只在"本应用被系统关掉、而插件自己是开着的"这一种情况下自动动手。
+ * 全局关闭/组策略一律不自动改（那是用户的全局决定，或需要管理员权限）。
+ */
+export function shouldAutoFix(probe, { enabled = true } = {}) {
+  if (!enabled) return false
+  const setting = String(probe?.setting || '')
+  if (setting === 'DisabledForApplication') return true
+  // 有的系统不报 DisabledForApplication，而是直接把本应用键写成 Enabled=0
+  if (probe && probe.appEnabled === 0) return true
+  return false
+}
+
+/** 修复结果的用户可见说明（写进设置页那一行） */
+export function describeRegFix(mode, result) {
+  const okCount = Array.isArray(result?.ok) ? result.ok.length : 0
+  const failCount = Array.isArray(result?.failed) ? result.failed.length : 0
+  if (okCount === 0 && failCount === 0) return ''
+  if (failCount === 0) {
+    return mode === 'global' ? '已打开系统通知总开关' : '已打开被关掉的本应用通知开关'
+  }
+  return '有 ' + failCount + ' 项改不动（可能需要管理员权限）'
+}

@@ -27,11 +27,25 @@ test('PowerShell 被拦优先于其它一切（否则会给出误导性的修复
   assert.ok(h.actions.includes(ACTIONS.EXPORT))
 })
 
-test('系统关掉本应用通知 → 让用户去系统设置，而不是假装能自动修', () => {
+test('系统关掉本应用通知 → 插件自己改注册表修好（用户不用去设置页）', () => {
   const h = evaluateHealth({ probe: { ...goodProbe, setting: 'DisabledForApplication' }, psOk: true })
   assert.equal(h.code, 'os_disabled_app')
+  assert.ok(h.actions.includes(ACTIONS.REPAIR), '这个开关在 HKCU 下，插件应该自己修')
+  assert.ok(h.hint.includes('自动修复'))
+})
+
+test('全局总开关被关 → 给一键修复（点了才动），不静默改', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, setting: 'DisabledForUser' }, psOk: true })
+  assert.equal(h.code, 'os_disabled_user')
+  assert.ok(h.actions.includes(ACTIONS.FIX_OS))
   assert.ok(h.actions.includes(ACTIONS.OPEN_SETTINGS))
-  assert.ok(h.hint.includes('设置'))
+})
+
+test('组策略禁用 → 只说明，不给假希望', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, setting: 'DisabledByGroupPolicy' }, psOk: true })
+  assert.equal(h.code, 'os_disabled_policy')
+  assert.ok(!h.actions.includes(ACTIONS.FIX_OS), '组策略需要管理员，按钮会骗人')
+  assert.ok(h.actions.includes(ACTIONS.EXPORT))
 })
 
 test('缺身份 → 给「自动修复」动作', () => {
@@ -162,4 +176,10 @@ test('首次验证只做一次；失败也不反复打扰', () => {
   assert.equal(shouldRunFirstCheck({ testedAt: 1, ok: false }, { enabled: true }), false, '失败也不反复弹，否则变骚扰')
   assert.equal(shouldRunFirstCheck(null, { enabled: false }), false, '总开关关着就别发')
   assert.equal(shouldRunFirstCheck(null, { enabled: true, noToast: true }), false, '测试模式不发')
+})
+test('注册表 Enabled=0 但系统仍报 Enabled 时，也必须认定"本应用被关掉"', () => {
+  // 2026-11-29 真机实测：ToastNotifier.Setting 会缓存，用户把开关关掉它仍返回 Enabled
+  const h = evaluateHealth({ probe: { ...goodProbe, setting: 'Enabled', appEnabled: 0 }, psOk: true })
+  assert.equal(h.code, 'os_disabled_app')
+  assert.ok(h.actions.includes(ACTIONS.REPAIR))
 })
