@@ -1,0 +1,77 @@
+{
+  "name": "dsh-notification-focus",
+  "version": "0.3.0",
+  "type": "module",
+  "description": "Focus-aware native Windows toast notifications for DSH: readable Chinese alerts for completed tasks, approvals, needs-input and errors, optional idle reminders, sound preview, TTS, local notification history and opt-in in-toast actions (reject / approve-once bound to the actual tool call).",
+  "license": "MIT",
+  "author": {
+    "name": "DSH-Notification contributors",
+    "url": "https://github.com/chaot363"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chaot363/dsh-notification-focus.git",
+    "directory": "plugins/dsh-notification"
+  },
+  "homepage": "https://github.com/chaot363/dsh-notification-focus#readme",
+  "bugs": {
+    "url": "https://github.com/chaot363/dsh-notification-focus/issues"
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.2-rc.5"
+  },
+  "os": [
+    "win32"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "dsh-notification",
+    "windows-toast",
+    "toast-notification",
+    "focus-aware",
+    "chinese",
+    "approval",
+    "human-in-the-loop",
+    "aumid"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "state-store.js",
+    "history-store.js",
+    "pause-actions.js",
+    "approval-actions.js",
+    "idle-prompt.js",
+    "cordis.patch.yml",
+    "install-aumid.ps1",
+    "uninstall-aumid.ps1",
+    "install-notify-protocol.ps1",
+    "uninstall-notify-protocol.ps1",
+    "notify-action-handler.ps1",
+    "notify-action-hidden.vbs",
+    "preview-sound.ps1",
+    "speak.ps1",
+    "play-file.ps1",
+    "assets/**",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  }
+}

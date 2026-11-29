@@ -1,0 +1,212 @@
+// origin: opencode-agent/hy4-flash-free | 2026-11-27T09:08:48+08:00 | 通知历史本地存储
+
+// 设计目标（对齐 state-store.js 的成熟模式）：
+//   1. 绝不 throw：文件损坏 / 权限不足 / 路径不对一律 fail-open 回 {v:1, items:[]}；
+//   2. 只存白名单字段（ts/kind/title/subtitle/sessionId），任何 token/key/secret 等字段一律丢弃；
+//   3. 原子写：临时文件 + rename，写入串行化，失败清理临时文件并返回 false；
+//   4. 严格 schema：kind 必须合法、ts 必须是有限整数且不超过 now+60000；
+//   5. 内部不写日志、不联网、不读凭据。
+
+import * as nodeFs from 'node:fs'
+import * as nodePath from 'node:path'
+import { homedir } from 'node:os'
+
+export const VALID_KINDS = Object.freeze(['success', 'approval', 'needs-input', 'error', 'idle'])
+export const DEFAULT_MAX_ITEMS = 200
+export const DEFAULT_RETENTION_DAYS = 7
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const TITLE_LIMIT = 200
+const SUBTITLE_LIMIT = 300
+const TS_FUTURE_SLACK = 60 * 1000
+const SESSION_RE = /^[A-Za-z0-9_.:-]{1,200}$/
+const ALLOWED_KEYS = Object.freeze(['ts', 'kind', 'title', 'subtitle', 'sessionId'])
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
+
+// 默认路径在仓库外：Windows 用 %LOCALAPPDATA%\dsh-notification\history.json，
+// 其他平台用 $XDG_DATA_HOME/dsh-notification/history.json（逻辑参考 state-store.js）。
+export function resolveDefaultPath(pathImpl, env, platform) {
+  const P = pathImpl || nodePath
+  const E = env || process.env
+  const plat = platform || process.platform
+  let base
+  if (plat === 'win32') {
+    base = E.LOCALAPPDATA
+      || (E.USERPROFILE ? P.join(E.USERPROFILE, 'AppData', 'Local') : P.join(homedir(), 'AppData', 'Local'))
+  } else {
+    base = E.XDG_DATA_HOME || P.join(E.HOME || homedir(), '.local', 'share')
+  }
+  return P.join(base, 'dsh-notification', 'history.json')
+}
+
+// 同时兼容 promise 风格（fs.promises）和同步替身（内存 fs）。
+function pickFn(fs, asyncName, syncName) {
+  if (!fs) return null
+  if (typeof fs[asyncName] === 'function') return fs[asyncName].bind(fs)
+  if (typeof fs[syncName] === 'function') return fs[syncName].bind(fs)
+  return null
+}
+
+const REAL_FS = {
+  readFile: nodeFs.promises.readFile,
+  writeFile: nodeFs.promises.writeFile,
+  rename: nodeFs.promises.rename,
+  mkdir: nodeFs.promises.mkdir,
+  unlink: nodeFs.promises.unlink,
+}
+
+// 校验 + 白名单裁剪：返回全新对象或 null（表示整项非法）。
+// upperTs 由调用方决定：add 用 now+60s，load 用 MAX_SAFE_INTEGER（不因时钟漂移丢旧项）。
+function sanitizeItem(item, upperTs) {
+  if (!isPlainObject(item)) return null
+  if (!VALID_KINDS.includes(item.kind)) return null
+  if (!Number.isInteger(item.ts) || item.ts < 0 || item.ts > upperTs) return null
+
+  const out = {
+    ts: item.ts,
+    kind: item.kind,
+    title: typeof item.title === 'string' ? item.title.slice(0, TITLE_LIMIT) : '',
+    subtitle: typeof item.subtitle === 'string' ? item.subtitle.slice(0, SUBTITLE_LIMIT) : '',
+  }
+  if (typeof item.sessionId === 'string' && SESSION_RE.test(item.sessionId)) {
+    out.sessionId = item.sessionId
+  }
+  // 只输出白名单键，天然挡掉 token / apiKey / password / __proto__ 等。
+  for (const k of Object.keys(out)) {
+    if (!ALLOWED_KEYS.includes(k)) delete out[k]
+  }
+  return out
+}
+
+function sortTruncate(arr, maxItems) {
+  return arr.slice().sort((a, b) => b.ts - a.ts).slice(0, maxItems)
+}
+
+export function createHistoryStore(options = {}) {
+  const {
+    fs = REAL_FS,
+    path = nodePath,
+    filePath,
+    now = () => Date.now(),
+    maxItems,
+    retentionDays,
+    pid = process.pid,
+  } = options
+  const target = filePath || resolveDefaultPath(path, process.env, process.platform)
+
+  const limit = Number.isFinite(maxItems) && maxItems > 0 ? Math.floor(maxItems) : DEFAULT_MAX_ITEMS
+  const retention = Number.isFinite(retentionDays) && retentionDays >= 0
+    ? retentionDays
+    : DEFAULT_RETENTION_DAYS
+
+  const readFn = pickFn(fs, 'readFile', 'readFileSync')
+  const writeFn = pickFn(fs, 'writeFile', 'writeFileSync')
+  const renameFn = pickFn(fs, 'rename', 'renameSync')
+  const mkdirFn = pickFn(fs, 'mkdir', 'mkdirSync')
+  const unlinkFn = pickFn(fs, 'unlink', 'unlinkSync')
+
+  let seq = 0
+  let items = []
+  let queue = Promise.resolve() // 写入串行化：并发 add/clear 不会互相踩踏
+
+  function currentTime() {
+    try {
+      const n = typeof now === 'function' ? now() : now
+      return Number.isFinite(n) ? n : 0
+    } catch {
+      return 0
+    }
+  }
+
+  function tempPath() {
+    seq += 1
+    return `${target}.tmp-${pid}-${currentTime()}-${seq}`
+  }
+
+  async function ensureDir() {
+    if (!mkdirFn) return // 内存替身不需要建目录
+    await mkdirFn(path.dirname(target), { recursive: true })
+  }
+
+  // 原子写：临时文件 + rename；失败清理临时文件，返回 false（不抛）。
+  async function writeItems(listItems) {
+    if (!writeFn || !renameFn) return false
+    const json = JSON.stringify({ v: 1, items: listItems })
+    const tmp = tempPath()
+    try {
+      await ensureDir()
+      await writeFn(tmp, json, { encoding: 'utf8', mode: 0o600, flush: true })
+      await renameFn(tmp, target)
+      return true
+    } catch {
+      try { if (unlinkFn) await unlinkFn(tmp) } catch { /* ignore */ }
+      return false
+    }
+  }
+
+  const empty = () => ({ v: 1, items: [] })
+
+  // 读取：任何错误都 fail-open 回空列表，绝不 reject。
+  async function load() {
+    try {
+      if (!readFn) { items = []; return empty() }
+      const raw = await readFn(target, 'utf8')
+      if (typeof raw !== 'string' || raw.length === 0) { items = []; return empty() }
+      let parsed
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        items = []; return empty() // 损坏 JSON
+      }
+      if (!isPlainObject(parsed) || !Array.isArray(parsed.items)) {
+        items = []; return empty() // null / [] / 字符串 / 非数组 items
+      }
+      const cutoff = currentTime() - retention * DAY_MS
+      const cleaned = []
+      for (const rawItem of parsed.items) {
+        const it = sanitizeItem(rawItem, Number.MAX_SAFE_INTEGER)
+        if (it && it.ts >= cutoff) cleaned.push(it)
+      }
+      items = sortTruncate(cleaned, limit)
+      return { v: 1, items: items.slice() }
+    } catch {
+      items = []
+      return empty() // 权限 / 路径 / 磁盘错误
+    }
+  }
+
+  // 新增：先同步校验（非法项直接 false），再排队原子写；写失败不修改内存基线。
+  function add(item) {
+    const clean = sanitizeItem(item, currentTime() + TS_FUTURE_SLACK)
+    if (!clean) return Promise.resolve(false)
+    const job = queue.then(async () => {
+      const next = sortTruncate([...items, clean], limit)
+      const ok = await writeItems(next)
+      if (ok) items = next
+      return ok
+    })
+    queue = job.catch(() => true) // 双保险：即便未来引入 reject 也不阻塞队列
+    return job
+  }
+
+  // 清空：写空列表（不删文件），串行化，永不 throw。
+  function clear() {
+    const job = queue.then(async () => {
+      const ok = await writeItems([])
+      if (ok) items = []
+      return ok
+    })
+    queue = job.catch(() => true)
+    return job
+  }
+
+  // 当前内存项的降序副本；外部修改返回值不会影响存储内部。
+  function list() {
+    return items.slice()
+  }
+
+  return { filePath: target, load, add, clear, list }
+}

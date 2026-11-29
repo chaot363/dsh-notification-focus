@@ -1,0 +1,9 @@
+# origin: opencode-agent/hy4-flash-free | 2026-11-23T21:28:30+08:00 | bundle patch：把插件插入 loader
+# 注意：这里的 name 必须是「本机安装的那个包名」（本地 link 安装是 dsh-notification-focus）。
+#       发布时由仓库根的 tools/build-publish.mjs 自动改写成发布包名，不要手改发布物（dist/ 或 tgz）。
+# 顶层数组；insert 条目必须有 id（0.2.2-rc.5 实测 ensureInsertIds 规则）
+- insert:
+    - id: dsh-notification
+      name: 'dsh-notification-focus'
+      config: {}
+

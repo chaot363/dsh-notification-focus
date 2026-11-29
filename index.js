@@ -1,0 +1,2064 @@
+// origin: opencode-agent/hy4-flash-free | 2026-11-23T21:29:00+08:00 | Host 半身（当前：四类通知 + 焦点/静音 + 审批拒绝 + 持久化）
+
+// DSH 桌面通知插件 Host：四类通知 + 空闲/审批按钮 + 焦点门控 + 持久化。
+// 权威状态见仓库根 HANDOFF-20261124-status.md；API 在 0.2.2-rc.5 实测核实。
+
+import { spawn } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { appendFileSync, writeFileSync, unlinkSync, readFileSync, existsSync, watchFile, unwatchFile, readdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+// 并行路线集成：全部默认关闭，未开时原有四类通知路径不变。
+import { createStateStore } from './state-store.js'
+import { createHistoryStore } from './history-store.js'
+import {
+  isPauseButtonsEnabled, buildToastActions, formatActionXml,
+  createTokenVerifier, actionFilePath, parseActionFile, validateAction,
+} from './pause-actions.js'
+import {
+  buildFocusActionXml, createApprovalActionStore, validateRejectAction, validateApproveAction,
+  buildDecisionActionXml, APPROVE_OP, APPROVE_TOKEN_TTL_MS, escapeXmlAttribute,
+} from './approval-actions.js'
+import { createIdleTracker, DEFAULT_IDLE_THRESHOLD_MS } from './idle-prompt.js'
+
+// 诊断开关（默认关）：排障时设 DSH_NOTIFICATION_DIAG=1 重启即可开。
+const DIAGNOSTICS = process.env.DSH_NOTIFICATION_DIAG === '1'
+const DIAG_LOG = join(process.env.TEMP || process.cwd(), 'dsh-notification-host-diag.log')
+
+// 试听（设置页改提示音时立刻响一次）：独立路由 + 独立播放脚本，不经过 toast，
+// 所以不会往通知中心留卡片。播放脚本用 PS 5.1 的 WinRT，和 toast 的 audio src 同源。
+const PREVIEW_PATH = '/api/dsh-notify/preview'
+const PREVIEW_SCRIPT = fileURLToPath(new URL('./preview-sound.ps1', import.meta.url))
+// 连按方向键翻下拉时合并成一次，避免多个播放进程叠在一起。
+const PREVIEW_MIN_GAP_MS = 250
+let lastPreviewAt = 0
+
+// 缺口 6：语音播报 + 本地音频旁路播放（都不是 toast 的 audio src，见调研结论）。
+const SPEAK_SCRIPT = fileURLToPath(new URL('./speak.ps1', import.meta.url))
+const PLAY_FILE_SCRIPT = fileURLToPath(new URL('./play-file.ps1', import.meta.url))
+// 缺口 3/4：跳转具体会话 + 通知历史。
+const HISTORY_PATH = '/api/dsh-notify/history'
+const TEST_PATH = '/api/dsh-notify/test'
+const NAVIGATE_PATH = '/api/dsh-notify/navigate'
+const VOICES_PATH = '/api/dsh-notify/voices'
+// 设置页渲染异常上报：始终注册（带 requestRejection 围栏），便于只读日志定位白屏。
+const RENDER_ERROR_PATH = '/api/dsh-notify/render-error'
+const RENDER_ERROR_LOG = join(process.env.TEMP || process.cwd(), 'dsh-notification-render-error.log')
+
+// 审批卡片自动卸载（2026-11-26 复核子代理实证的路径）：
+// 我们从 prepend answerer 里 race 胜出返回 'rejected' 时，DSH 已经把这条 approval/request
+// 转发给客户端（应用内卡片就是客户端 answerer），但那条远端事件永远没人结算 —— 所以卡片挂着。
+// 网关自己就有取消链路：cancelRemoteEvent → 向客户端推 {type:'cancel'} → 客户端 abort 投递
+// signal → PendingApproval.abort() → answerApproval 的 finally remove() → 卡片卸载。
+// 这条路径正是 DSH 为"另一个客户端已裁决"设计的，所以不会重复审计、也不会二次弹窗。
+// typertGateway 用可选注入拿（不写进顶层 inject，避免整插件被它门禁）；拿不到就 fail-open。
+let typertGateway = null
+// 网关内部字段是 Map + 类方法，DSH 升级可能改名 → 每次调用前自检形状，不对就放弃（卡片维持现状）。
+function dismissInAppApproval(req, gateway = typertGateway) {
+  try {
+    const gw = gateway
+    const map = gw?.pendingRemoteEvents
+    if (!(map instanceof Map) || typeof gw.cancelRemoteEvent !== 'function') {
+      actionDiag('in-app card dismiss skipped: gateway shape unknown')
+      return false
+    }
+    const callId = req?.callId
+    if (callId === undefined) { actionDiag('in-app card dismiss skipped: no callId'); return false }
+    for (const pending of [...map.values()]) {
+      const frame = pending?.frame
+      // 同一时刻可能有多个审批在飞；callId 是工具调用的唯一键，用它精确匹配这一条
+      if (!frame || frame.event !== 'approval/request') continue
+      if (frame.request?.callId !== callId) continue
+      gw.cancelRemoteEvent(pending, new Error('dsh-notification: approval decided from the toast'))
+      actionDiag('in-app card dismissed for callId=' + String(callId).slice(0, 40))
+      return true
+    }
+    actionDiag('in-app card dismiss: no forwarded request for callId=' + String(callId).slice(0, 40))
+  } catch (e) {
+    actionDiag('in-app card dismiss failed (fail-open): ' + (e?.message || String(e)))
+  }
+  return false
+}
+
+// 焦点门控反向开关（默认关=行业惯例）：设 DSH_NOTIFICATION_ALWAYS_NOTIFY=1 时，
+// 审批/提问类通知也无视焦点、总是弹（对齐 Claude Code always / Codex notification_condition=always）。
+// 默认按行业惯例：用户正看着该会话时不弹 OS toast（应用内卡片照常显示，不静默丢弃请求）。
+let ALWAYS_NOTIFY = process.env.DSH_NOTIFICATION_ALWAYS_NOTIFY === '1'
+
+// 点击回跳（实验性，默认关）：设 DSH_NOTIFICATION_CLICK=1 开启 toast 点击→dsh:// 协议。
+// 非打包 AUMID 的协议激活行为需真机验证，默认关避免影响已稳定通知。
+let CLICK_ENABLED = process.env.DSH_NOTIFICATION_CLICK === '1'
+
+// toast 暂停按钮（默认关）：dshnotify:// → handler → 文件动作通道。
+let PAUSE_BUTTONS = isPauseButtonsEnabled(process.env)
+// 审批操作按钮（默认关，设置页可开）：拒绝=一次性令牌在原 waterfall 内返回 rejected；
+// 去 DSH 确认=仅 dsh://open 聚焦窗口。绝不产生 allowed-once。
+let APPROVAL_BUTTONS = process.env.DSH_NOTIFICATION_APPROVAL_BUTTONS === '1'
+// 🔴 高级选项：通知内"批准一次"默认关闭。默认只有导航/拒绝按钮，绝不产生授权按钮。
+// 用户必须在设置页单独打开这个开关才会签发批准令牌（并在界面看到风险须知）。
+let APPROVE_ENABLED = process.env.DSH_NOTIFICATION_APPROVE === '1'
+
+// 空闲提醒（默认关）：60s 无用户活动且无后台任务才提醒；阈值可用 env 改小便于验证。
+let idleEnabled = process.env.DSH_NOTIFICATION_IDLE === '1'
+let idleMs = (() => {
+  const v = Number(process.env.DSH_NOTIFICATION_IDLE_MS)
+  return Number.isFinite(v) && v >= 1000 && v <= 24 * 60 * 60 * 1000 ? v : DEFAULT_IDLE_THRESHOLD_MS
+})()
+const clampIdleMs = (v) => {
+  const n = Number(v)
+  return Number.isFinite(n) && n >= 1000 && n <= 24 * 60 * 60 * 1000 ? n : DEFAULT_IDLE_THRESHOLD_MS
+}
+// 空闲接线诊断（默认关）：排障时 DSH_NOTIFICATION_IDLE_DIAG=1，写独立临时日志。
+const IDLE_DIAG = process.env.DSH_NOTIFICATION_IDLE_DIAG === '1'
+const IDLE_DIAG_FILE = join(process.env.TEMP || process.cwd(), 'dsh-notification-idle-diag.log')
+function idleDiag(line) {
+  if (!IDLE_DIAG) return
+  try { appendFileSync(IDLE_DIAG_FILE, `[${new Date().toISOString()}] ${line}\n`, 'utf8') } catch { /* ignore */ }
+}
+
+// quiet hours：加载时解析一次，格式 'HH:MM-HH:MM'（如 '22:00-07:00'），非法则关闭。
+const QUIET_RAW = process.env.DSH_NOTIFICATION_QUIET || ''
+const QUIET_PARTS = /^(\d{1,2}:\d{2})-(\d{1,2}:\d{2})$/.exec(QUIET_RAW)
+let QUIET_START = QUIET_PARTS ? QUIET_PARTS[1] : ''
+let QUIET_END = QUIET_PARTS ? QUIET_PARTS[2] : ''
+// 类型可配：逗号分隔的 kind 白名单（success/approval/needs-input/error），空=全开。
+const TYPES_RAW = process.env.DSH_NOTIFICATION_TYPES || ''
+let ALLOWED_TYPES = TYPES_RAW ? new Set(TYPES_RAW.split(',').map(s => s.trim()).filter(Boolean)) : null
+
+// per-event 音效映射（Windows 系统音 ms-winsoundevent；两家官方都没有差异化，做成卖点）。
+// 9 种可选音效（对标 BillCx330 的 9 种），None=静音。
+const SOUND_CHOICES = [
+  'Notification.Default', 'Notification.IM', 'Notification.Mail',
+  'Notification.Reminder', 'Notification.LoopingCall', 'Notification.LoopingAlarm',
+  'Notification.LoopingAlarm2', 'Notification.LoopingCall2', 'None',
+]
+// 🔴 四个 Looping* 是 toast 专用音源，系统播放器放不出来（试听早就用系统 wav 近似兜底）。
+// 通知投递路径也做同样兜底：选这些音效时 toast 设静音，后台播对应 %WINDIR%\Media\*.wav。
+const LOOP_SOUND_FALLBACK = {
+  'Notification.LoopingCall': 'Ring01.wav',
+  'Notification.LoopingCall2': 'Ring02.wav',
+  'Notification.LoopingAlarm': 'Alarm01.wav',
+  'Notification.LoopingAlarm2': 'Alarm02.wav',
+}
+const DEFAULT_AUDIO_MAP = {
+  success: 'Notification.IM',         // 完成：轻提示
+  approval: 'Notification.Reminder',  // 审批：提醒感
+  'needs-input': 'Notification.Mail', // 提问：邮件感
+  error: 'Notification.Default',      // 错误：标准警示
+}
+// 环境变量覆盖初始值（设置页已实现，运行时可改并落盘）：DSH_NOTIFICATION_SOUNDS="success=Notification.IM,error=None"
+let AUDIO_MAP = { ...DEFAULT_AUDIO_MAP }
+try {
+  const rawSounds = process.env.DSH_NOTIFICATION_SOUNDS || ''
+  for (const pair of rawSounds.split(',')) {
+    const [k, v] = pair.split('=').map(s => s.trim())
+    if (k && SOUND_CHOICES.includes(v)) AUDIO_MAP[k] = v
+  }
+} catch { /* fail-open：配置错误用默认 */ }
+
+// 审批 6s 宽限（对齐 Claude permission_prompt）：审批出现后等 6s，期间若已裁决则不弹。
+// 设 DSH_NOTIFICATION_APPROVAL_GRACE_MS=0 可关闭。仅影响 toast，不影响应用内卡片。
+let APPROVAL_GRACE_MS = (() => {
+  const v = Number(process.env.DSH_NOTIFICATION_APPROVAL_GRACE_MS)
+  return Number.isFinite(v) && v >= 0 ? v : 6000
+})()
+
+// snooze：临时静音截止时间（毫秒时间戳），进程内存，重启即失效。
+let snoozeUntil = 0
+// 插件启停总开关：设 false 时所有通知静默（设置页总开关 / 永久暂停共用）。
+// 默认从环境变量读，进程内存态。
+let enabled = process.env.DSH_NOTIFICATION_ENABLED !== '0'
+
+// 🔔 按会话免打扰（只在设置页开关，不给 toast 加任何按钮）：
+// 命中会话的通知像全局静音一样直接丢弃——不弹 toast、不写历史、不播 TTS/自定义音。
+// env 初值 DSH_NOTIFICATION_MUTED 逗号分隔（如 "sid-a,sid-b"）；设置页可改并落盘。
+const SESSION_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/
+const MAX_MUTED_SESSIONS = 200
+function normalizeMutedSessions(value, trim) {
+  const out = []
+  const seen = new Set()
+  const list = Array.isArray(value) ? value : String(value || '').split(',')
+  for (const item of list) {
+    const sid = trim && typeof item === 'string' ? item.trim() : item
+    if (typeof sid !== 'string' || !SESSION_ID_RE.test(sid) || seen.has(sid)) continue
+    seen.add(sid)
+    out.push(sid)
+    if (out.length >= MAX_MUTED_SESSIONS) break
+  }
+  return out
+}
+let MUTED_SESSIONS = normalizeMutedSessions(process.env.DSH_NOTIFICATION_MUTED, true)
+
+// 同步冷却窗：每会话最近一次"高优先级活动"(审批/needs-input/错误)时间戳。
+// 完成通知(prio=0)投递前检查：若同会话 N ms 内有高优先级活动，跳过本次完成——
+// 等价于"审批赢"但零定时器、零延迟。非完成类一律立即投递、不受此限。
+const highPriorityAt = new Map() // sid -> timestamp(ms)
+const COOLDOWN_MS = 5 * 1000
+// 被焦点门控抑制的审批：挂起，等用户离开(away=true)时补发——修审计"漏报"bug。
+// 静音(quiet/snooze)抑制的不入队（用户显式静音不该被绕过）。key -> {formatted, sid, at}
+const suppressedApprovals = new Map()
+function diag(line) {
+  if (!DIAGNOSTICS) return
+  try { appendFileSync(DIAG_LOG, `[${new Date().toISOString()}] ${line}\n`, 'utf8') } catch { /* ignore */ }
+}
+
+// 动作通道的诊断**常开**（不受 DIAGNOSTICS 控制）：这是唯一一条"用户点了按钮却什么都不发生"
+// 的路径，2026-11-26 首次真人点击拒绝时它静默失败，事后无法定位。只在处理动作文件时写一行，
+// 频率等于用户点按钮的次数，不会刷日志。
+const ACTION_DIAG_LOG = join(process.env.TEMP || process.cwd(), 'dsh-notification-action-diag.log')
+function actionDiag(line) {
+  // 测试模式不写生产诊断文件，避免夹具污染真人点击日志
+  if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') return
+  try { appendFileSync(ACTION_DIAG_LOG, `[${new Date().toISOString()}] ${line}\n`, 'utf8') } catch { /* ignore */ }
+}
+
+export const name = 'dsh-notification'
+// 🔴 每会话独立的「待投递代」计数器（审计 #2）。原来是全局变量：两个会话在同一 tick
+// 完成时，后一个会把前一个的待投递回调作废 → 前一条完成通知永久丢失（实测 2 条只弹 1 条）。
+export function createGenerationGate() {
+  const map = new Map()
+  const key = (sid) => String(sid ?? '')
+  return {
+    bump(sid) { const k = key(sid); const n = (map.get(k) || 0) + 1; map.set(k, n); return n },
+    now(sid) { return map.get(key(sid)) || 0 },
+    drop(sid) { map.delete(key(sid)) },
+    clear() { map.clear() },
+    size() { return map.size },
+  }
+}
+export const __test = {
+  shouldNotify, makeApprovalAnswerer, isSubagent, sanitizeForToast,
+  xmlSafe, createGenerationGate,
+  dedupeKey, isQuietNow, isSnoozed, priorityOf, shouldNotifyNow, shouldSkipAsCompletion,
+  isTypeAllowed, audioFor, isFocusSuppressed, SOUND_CHOICES, DEFAULT_AUDIO_MAP,
+  dismissInAppApproval, // 仅测试：验证卡片卸载只依赖网关那一个形状
+  get TOAST_SCRIPT() { return TOAST_SCRIPT }, // getter：TOAST_SCRIPT 在本对象之后才初始化
+  // 仅供测试：模拟一次已通过令牌校验的拒绝点击，验证 prepend answerer 的 veto 真的生效
+  triggerReject(askedId) {
+    const waiters = rejectWaiters.get(askedId)
+    if (!Array.isArray(waiters) || waiters.length === 0) return false
+    const resolve = waiters.shift()
+    rejectWaiters.delete(askedId)
+    try { resolve('rejected') } catch { /* ignore */ }
+    return true
+  },
+  // 仅供测试：模拟一次已通过令牌校验的批准点击，验证 prepend answerer 真的返回 allowed-once
+  triggerApprove(askedId) {
+    const waiters = approveWaiters.get(askedId)
+    if (!Array.isArray(waiters) || waiters.length === 0) return false
+    const resolve = waiters.shift()
+    approveWaiters.delete(askedId)
+    try { resolve('allowed-once') } catch { /* ignore */ }
+    return true
+  },
+  format: { formatApproval, formatCompletion, formatNeedsInput, formatTurnProblem, formatIdle },
+}
+
+// 阶段二要用 ctx.webServer / ctx.connection，必须声明 inject（Cordis 护栏：
+// 直接读未声明的服务会抛 "cannot get property without inject" → Host fatal）。
+// 通知投递仍用 node:child_process，不依赖 ctx.subprocess。
+export const inject = ['webServer', 'connection']
+
+// 网关是可选依赖：拿不到（或版本里没这个字段）只影响"卡片自动收掉"，不影响通知与拒绝本身。
+function wireOptionalGateway(ctx) {
+  try {
+    if (typeof ctx?.inject !== 'function') return // 测试替身没有 inject：保持现状
+    ctx.inject(['typertGateway'], (scope) => {
+      typertGateway = scope?.typertGateway || null
+    })
+  } catch { /* fail-open */ }
+}
+
+// ==== 并行路线集成：持久化 + 动作令牌（默认零行为变化）====
+// 持久化文件在 %LOCALAPPDATA% 外置，不存在/损坏时保留 env 基线（fail-open）。
+const settingsStore = createStateStore()
+let settingsGeneration = 0 // 启动期竞态守卫：用户先改过配置就不让旧磁盘值覆盖
+// 启动期竞态修复：磁盘快照读完之前不写盘，否则会把 env 基线整份覆盖掉，
+// 导致用户之前持久化的 quiet/sounds 等字段丢失（复查 P1）。
+let settingsReady = Promise.resolve()
+const persistSettings = () => {
+  // 🔴 竞态修复：generation 必须同步自增，否则启动期 load().then 会先跑（generation 仍为 0），
+  // 用磁盘旧值覆盖用户刚改的设置，随后又把被覆盖的值写回盘。
+  settingsGeneration++
+  return settingsReady.then(() => {
+    try {
+      return settingsStore.save({
+        enabled,
+        types: ALLOWED_TYPES ? [...ALLOWED_TYPES] : [],
+        sounds: { ...AUDIO_MAP },
+        quiet: { start: QUIET_START, end: QUIET_END },
+        snoozeUntil,
+        idleEnabled,
+        idleMs,
+        approvalGraceMs: APPROVAL_GRACE_MS,
+        alwaysNotify: ALWAYS_NOTIFY,
+        clickEnabled: CLICK_ENABLED,
+        pauseButtons: PAUSE_BUTTONS,
+        approvalButtons: APPROVAL_BUTTONS,
+        approveEnabled: APPROVE_ENABLED,
+        ttsEnabled: TTS_ENABLED,
+        ttsVoice: TTS_VOICE,
+        customSounds: { ...CUSTOM_SOUNDS },
+        historyEnabled: HISTORY_ENABLED,
+        mutedSessions: MUTED_SESSIONS.slice(),
+      })
+    } catch { return false /* fail-open：落盘失败不影响通知 */ }
+  })
+}
+// 暂停按钮的一次性令牌：只防重放，伪造最坏后果是改自己的静音/启停。
+const actionVerifier = createTokenVerifier({ now: Date.now })
+// 审批"拒绝"：一次性令牌只绑定 askedId，裁决后立即 revoke；TTL 是"未裁决"时的兜底。
+// 30 分钟而不是 2 分钟：这个按钮是给"人不在"的场景用的，真机实测 2 分钟时用户回来点已经过期，
+// 点击静默无效（2026-11-26 首次真人点击事故）。
+const REJECT_TOKEN_TTL_MS = 30 * 60 * 1000
+const rejectStore = createApprovalActionStore({ ttlMs: REJECT_TOKEN_TTL_MS })
+const rejectWaiters = new Map() // askedId -> [resolve]
+// 🔴 2026-11-27 用户明确授权"真就地批准"：批准只走下面这条短 TTL、强绑定的通道，
+// 仍然只在原 waterfall 内兑现 'allowed-once'，绝不调用 ctx.approval.decide/request。
+// 风险已告知：令牌在 toast URI 里，同权限本机进程可重放；这是用户知情后的选择。
+const approveStore = createApprovalActionStore({ ttlMs: APPROVE_TOKEN_TTL_MS })
+const approveWaiters = new Map() // askedId -> [resolve]
+// tool/call 的 arguments 是批准按钮唯一的参数来源（approval/asked 没有参数）。
+// callId -> { raw, hash, at }；只保留最近 512 条，避免长期运行内存膨胀。
+const toolArgs = new Map()
+
+// 跳具体会话：dsh://open 只全等匹配并聚焦窗口，不能带 sessionId。
+// toast 正文改走 dshnotify://act?op=open&t=<token>&k=<sessionId>，Host 校验后交给 client 的
+// uiWorkspace.openSession(id)。令牌只防重放，最坏后果是跳到一个会话，不授予任何能力。
+const navVerifier = createTokenVerifier({ now: Date.now })
+const pendingNavigation = { sessionId: '', at: 0 }
+
+// 缺口 4/6：本地历史 + 语音播报/自定义音（均默认安全，历史只存固定模板结果）。
+const historyStore = createHistoryStore()
+let TTS_ENABLED = process.env.DSH_NOTIFICATION_TTS === '1'
+let TTS_VOICE = process.env.DSH_NOTIFICATION_TTS_VOICE || ''
+let CUSTOM_SOUNDS = {}
+let HISTORY_ENABLED = true
+
+function argsHash(raw) {
+  try { return createHash('sha256').update(String(raw ?? '')).digest('hex').slice(0, 16) } catch { return '' }
+}
+function rememberToolArgs(callId, raw) {
+  try {
+    if (typeof callId !== 'string' || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)) return
+    toolArgs.set(callId, { raw: String(raw ?? ''), hash: argsHash(raw), at: Date.now() })
+    if (toolArgs.size > 512) toolArgs.delete(toolArgs.keys().next().value)
+  } catch { /* fail-open */ }
+}
+// 只展示净化后的命令摘要；模型/用户原文绝不直接进 toast XML。
+function commandPreview(raw) {
+  try {
+    const obj = JSON.parse(String(raw || '{}'))
+    const cmd = obj.command ?? obj.cmd ?? obj.input ?? ''
+    return typeof cmd === 'string' ? sanitizeForToast(cmd).slice(0, 80) : ''
+  } catch { return '' }
+}
+
+// 空闲提醒状态机：只由 client 活动上报 / 一轮回复完成重置，默认关。
+let idleTracker = createIdleTracker({ thresholdMs: idleMs, enabled: idleEnabled })
+// 设置页改了开关/阈值时重建状态机（createIdleTracker 的 enabled 在构造时捕获）
+const rebuildIdleTracker = () => { idleTracker = createIdleTracker({ thresholdMs: idleMs, enabled: idleEnabled }) }
+
+// 焦点状态：client 半身通过 POST /api/dsh-notify/focus 上报，Host 存内存。
+// 结构 { away, sessionId, at }；缺省 away=false（fail-open：拿不到上报就照弹，
+// 绝不因为焦点探测失败而把该提醒的吞掉）。
+let focusState = { away: false, sessionId: undefined, at: 0 }
+const FOCUS_PATH = '/api/dsh-notify/focus'
+const STATE_PATH = '/api/dsh-notify/state'
+const DIAG_PATH = '/api/dsh-notify/diag'
+const SNOOZE_PATH = '/api/dsh-notify/snooze'
+const CONFIG_PATH = '/api/dsh-notify/config'
+const IDLE_PATH = '/api/dsh-notify/idle'
+const clientDiag = [] // client 上报的诊断（ring buffer，最多 50 条）
+const FOCUS_FRESH_MS = 5 * 60 * 1000 // 上报超过 5 分钟视为陈旧，退化为 fail-open
+
+// 阶段三：观察到的待处理审批（仅用于浮窗展示，不参与裁决）
+const pendingApprovals = new Map() // key -> { toolName, reason, at, sessionId }
+
+// 焦点门控纯函数（便于独立测试）：返回 true = 该弹，false = 抑制。
+// 规则：只有"焦点上报新鲜 + 用户明确在场 + 正在看的就是这个会话"才抑制；
+// 其余一切情况（离开 / 看别的会话 / 状态陈旧 / 无上报）都返回 true（fail-open）。
+function shouldNotify(fresh, away, focusSid, eventSid) {
+  if (!fresh) return true
+  if (away) return true
+  if (!focusSid || focusSid !== eventSid) return true
+  return false
+}
+
+// ==== P0 集成的纯函数（可单测，不碰 fs/ctx/定时器）====
+
+// 去重键纯封装：输出与历史逐字节一致，锁死"同会话不同 turn 都投递"的语义。
+function dedupeKey(kind, sid, instance) {
+  return kind + ':' + sid + ':' + instance
+}
+
+// 静音时段判定（支持跨午夜，如 22:00-07:00）。now 为 Date 实例或毫秒时间戳。
+function isQuietNow(now, startHHMM, endHHMM) {
+  if (!startHHMM || !endHHMM) return false
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(startHHMM))
+  const n = /^(\d{1,2}):(\d{2})$/.exec(String(endHHMM))
+  if (!m || !n) return false // 配置非法 → fail-open（不静音）
+  const d = now instanceof Date ? now : new Date(now)
+  const cur = d.getHours() * 60 + d.getMinutes()
+  const s = (+m[1]) * 60 + (+m[2])
+  const e = (+n[1]) * 60 + (+n[2])
+  if (s === e) return false
+  return s < e ? (cur >= s && cur < e) : (cur >= s || cur < e) // 跨午夜
+}
+
+// snooze 判定：now < until 即静音；until 非法/过期 → false（fail-open）。
+function isSnoozed(now, snoozeUntil) {
+  const t = Number(snoozeUntil)
+  return Number.isFinite(t) && t > 0 && Number(now) < t
+}
+
+// 通知优先级：完成=0，审批/needs-input/错误=1。非完成类永不被完成类覆盖。
+function priorityOf(kind) {
+  return kind === 'success' || kind === 'completion' ? 0 : 1
+}
+
+// 判断抑制是否由焦点造成（供"离开后补发"用）：静音造成的抑制不补发。
+function isFocusSuppressed(now, focus, quietActive, snoozeUntil, always, sid) {
+  if (quietActive || isSnoozed(now, snoozeUntil)) return false
+  if (always) return false
+  return shouldNotifyNow(now, focus, quietActive, snoozeUntil, always, sid) === false
+}
+
+// 类型白名单判定：null=全开；否则 kind 必须在集合内。
+function isTypeAllowed(kind, allowed) {
+  if (!allowed || !(allowed instanceof Set) || allowed.size === 0) return true
+  return allowed.has(String(kind))
+}
+
+// 按通知类型选音效（per-event 差异化）。
+function audioFor(kind) {
+  return AUDIO_MAP[kind] || 'Notification.IM'
+}
+
+// 同步冷却窗判定：完成通知是否应因同会话最近的高优先级活动而跳过。
+function shouldSkipAsCompletion(kind, sid, now, lastHighAt, cooldownMs) {
+  if (priorityOf(kind) !== 0) return false // 只有完成类受冷却
+  const t = Number(lastHighAt)
+  return Number.isFinite(t) && t > 0 && (Number(now) - t) < cooldownMs
+}
+
+// 组合门控：静音(quiet/snooze) > 焦点门控 > ALWAYS_NOTIFY。
+// snoozeUntil/quiet 由调用方传入当前值；返回 true=该弹，false=抑制。
+function shouldNotifyNow(now, focus, quietActive, snoozeUntil, always, sid) {
+  if (quietActive) return false
+  if (isSnoozed(now, snoozeUntil)) return false
+  if (always) return true // ALWAYS_NOTIFY 只反选焦点门控，不能反选静音
+  const fresh = Number(now) - Number(focus?.at || 0) < FOCUS_FRESH_MS
+  return shouldNotify(fresh, focus?.away === true, focus?.sessionId, sid)
+}
+
+// 阶段三：approval/request waterfall 的"只观察 + 委派"answerer 工厂（纯函数，便于测试）。
+// 硬约束（健康审核员 FINAL 放行条件）：
+//   - fire-and-forget：绝不 await 通知，否则永不 settle 的通知会把 next() 挡住 → 审批卡死
+//   - catch 必须留痕（不能空吞）
+//   - finally 里必须 `return next()`：只调不 return → outcome=undefined → normalize 成
+//     'unavailable' → 所有审批被意外否决（C2 测试 T9 已锁死此变体）
+//   - next() 每轮只调一次（cordis 有 called 守卫，调两次会抛错）
+function makeApprovalAnswerer(send, log) {
+  return function approvalAnswerer(req, next) {
+    try {
+      void send(req).catch((err) => log('notify failed', err))
+    } catch (err) {
+      log('sync notify error', err)
+    } finally {
+      return next()
+    }
+  }
+}
+
+// 状态：按会话缓冲最后一轮回复文本（turn/end 不带文本，必须从 assistant/message 取）
+const drafts = new Map() // sessionId -> { turn, text }
+// 去重账本：key = done:<sessionId>:<turn>，带 TTL + 容量上限
+const seen = new Map() // key -> timestamp(ms)
+const DEDUPE_TTL_MS = 30 * 60 * 1000
+const MAX_SEEN = 1024
+
+function isDuplicate(key) {
+  const now = Date.now()
+  const t = seen.get(key)
+  if (t !== undefined && now - t < DEDUPE_TTL_MS) return true
+  if (seen.size >= MAX_SEEN) {
+    for (const [k, v] of seen) if (now - v >= DEDUPE_TTL_MS) seen.delete(k)
+    if (seen.size >= MAX_SEEN) {
+      const oldest = seen.keys().next().value
+      if (oldest !== undefined) seen.delete(oldest)
+    }
+  }
+  seen.set(key, now)
+  return false
+}
+
+// 把 assistant/message 的 content 里的 text 块拼成纯文本
+function extractText(message) {
+  const content = message?.content
+  if (!Array.isArray(content)) return ''
+  let out = ''
+  for (const block of content) {
+    if (block?.type === 'text' && typeof block.text === 'string') out += block.text
+  }
+  return out
+}
+
+// 把 DSH 的审批 reason 翻译成人话三元组（标题/副标题/正文），供 toast 分层显示。
+// 纯函数，便于测试。输入示例：
+//   "escalate sandbox to danger-full-access: 用户明确要求在桌面创建 Word 文件，桌面路径在会话工作区之外"
+// 输出：{ kind:'approval', title:'需要批准 · pwsh', subtitle:'DSH 想在工作区外写入文件', body:'用户请求在桌面创建 Word 文件' }
+function formatApproval(toolName, reason) {
+  const tool = String(toolName || 'tool')
+  const raw = String(reason || '')
+  const modeMatch = raw.match(/escalate sandbox to\s+([\w-]+)\s*:\s*([\s\S]*)/i)
+  const mode = modeMatch ? modeMatch[1] : ''
+  const justification = sanitizeForToast(modeMatch ? modeMatch[2] : raw)
+  const modeText = {
+    'danger-full-access': 'DSH 想在工作区外写入文件',
+    'workspace-write': 'DSH 想扩大写入范围',
+  }
+  const subtitle = modeText[mode] || (mode ? 'DSH 请求提升权限：' + mode : 'DSH 需要你批准一项操作')
+
+  // 正文按行业惯例输出固定人话模板，不逐字展示模型自由生成的 justification
+  // （模型会写出"你再次要求提权…所以要一次 danger-full-access 批准"这类流水账+黑话）。
+  // 策略：识别意图关键词 → 固定模板；长路径/黑话一律不进正文。
+  let body
+  const j = justification
+  if (/桌面|desktop/i.test(j)) {
+    body = '目标：桌面（工作区外）'
+  } else if (/工作区外|outside.*workspace|workspace.*outside/i.test(j)) {
+    body = '目标：工作区外的路径'
+  } else if (/网络|network|联网/i.test(j)) {
+    body = '目标：网络访问'
+  } else if (j.length > 0 && !/\b(danger|full-access|escalat|sandbox|提权|批准|permission)\b/i.test(j)) {
+    // 没有黑话、也不是长流水账：保留清洗后的简短理由（截断到 80 字）
+    body = j.length > 80 ? j.slice(0, 80) + '…' : j
+  } else {
+    body = ''
+  }
+  return {
+    kind: 'approval',
+    title: '需要批准 · ' + tool,
+    subtitle,
+    body: body || '请回到 DSH 查看审批卡片',
+  }
+}
+
+// XML 1.0 里非法的字符 + 孤立代理项（审计 R4）。这两类一旦进 toast XML，
+// XmlDocument.LoadXml 会抛 0xC00CE508，整条通知静默消失，而失败只写进默认关闭的 diag。
+const XML_ILLEGAL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFE\uFFFF]/g
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+function xmlSafe(text) {
+  return String(text ?? '').replace(LONE_SURROGATE_RE, '').replace(XML_ILLEGAL_RE, '')
+}
+
+// 把 DSH 回复原文清洗成适合原生 toast 的纯文本摘要（对齐 Claude/Codex 的克制风格）。
+// 去掉：emoji（各种 unicode 符号/表情区）、markdown 强调符、换行/制表、多余空白。
+// 纯函数便于测试。注意：中文/日文等表意文字保留，只剥装饰性符号。
+function sanitizeForToast(text) {
+  let s = String(text ?? '')
+  // 先剔除 XML 非法码点与孤立代理项（审计 R4：否则整条 toast 解析失败、静默丢失）
+  s = xmlSafe(s)
+  // 去 emoji / 装饰符号：用 unicode property escape（Node 支持），删掉 Extended_Pictographic + 杂项符号
+  try {
+    s = s.replace(/[\p{Extended_Pictographic}\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}\u{2190}-\u{21FF}\u{2900}-\u{297F}\u{2B00}-\u{2BFF}\u{1F1E6}-\u{1F1FF}]/gu, '')
+  } catch { /* 老 Node 不支持 property escape：退化为只删常见 emoji 区 */ s = s.replace(/[\uD83C-\uDBFF][\uDC00-\uDFFF]/g, '') }
+  s = s
+    .replace(/\*\*|__|`/g, '')        // markdown 强调/代码符
+    .replace(/^#{1,6}\s*/gm, '')      // markdown 标题符
+    .replace(/^\s*[-*+]\s+/gm, '')    // markdown 列表符
+    .replace(/[\r\n\t]+/g, ' ')       // 换行/制表 → 空格
+    .replace(/\s{2,}/g, ' ')          // 连续空白压成一个
+    .trim()
+  // 截到 140 个码点（审计 R4：按 UTF-16 单元切会把代理对切成孤立代理项，XML 直接失败）
+  const cps = Array.from(s)
+  if (cps.length > 140) {
+    let cut = cps.slice(0, 140).join('')
+    const lastStop = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('！'), cut.lastIndexOf('？'), cut.lastIndexOf('. '), cut.lastIndexOf(' '))
+    if (lastStop > 80) cut = cut.slice(0, lastStop + (cut[lastStop] === ' ' ? 0 : 1))
+    s = cut.trim() + '…'
+  }
+  return s
+}
+
+// 完成任务的三元组：标题=状态，副标题=会话名，正文=回复摘要
+function formatCompletion(title, body) {
+  return {
+    kind: 'success',
+    title: '任务完成 · ' + String(title || 'DSH').slice(0, 40),
+    subtitle: '一轮工作已正常结束',
+    body: sanitizeForToast(body) || '回到 DSH 查看结果',
+  }
+}
+
+// 子代理过滤（源码实证 SessionHeader：origin==='subagent' || delegationDepth>0）。
+// 主会话通知已覆盖子代理工作，子代理自己不再弹，避免重复打扰。纯函数便于测试。
+function isSubagent(session) {
+  const h = session?.header
+  return h?.origin === 'subagent' || ((h?.delegationDepth ?? 0) > 0)
+}
+
+// needs-input（用户在场外提问 / 计划审阅）的三元组。
+// 数据源：tool/call 的 arguments（JSON 文本）。纯函数便于测试。
+function formatNeedsInput(sessionTitle, questions, toolName, isPlan) {
+  const first = Array.isArray(questions) ? questions[0] : undefined
+  const opts = Array.isArray(first?.options)
+    ? first.options.map(o => o?.label).filter(Boolean) : []
+  const detail = String(first?.question || first?.detail || '')
+    .replace(/^\s*#+\s*/, '') // 计划标题行可能残留 markdown #（fail-safe）
+    .replace(/\s+/g, ' ').trim()
+  const options = opts.length ? '（' + opts.slice(0, 3).join(' / ') + '）' : ''
+  const tool = String(toolName || 'tool')
+  const subtitle = isPlan ? '计划待你审阅' : 'DSH 在等你输入'
+  return {
+    kind: 'needs-input',
+    title: ('等你回答 · ' + String(sessionTitle || 'DSH')).slice(0, 40),
+    subtitle,
+    body: sanitizeForToast(detail + options) || '请回到 DSH 查看提问（' + tool + '）',
+  }
+}
+
+// 异常结束（error / max-tokens / blocked / aborted-hook / 未知 kind）的三元组。
+// error 按 code 路由，不解析 message 文本（源码实证 dsh-llm/README.md:73）。纯函数便于测试。
+function formatTurnProblem(reason, sessionTitle, draftText) {
+  const k = reason?.kind
+  const st = String(sessionTitle || 'DSH').slice(0, 24)
+  let title, subtitle, body
+  if (k === 'error') {
+    const code = String(reason?.error?.code || '')
+    // DSH 对非 HarnessError 返回 code='UNKNOWN'（dsh-llm harnessErrorCode）；
+    // 此时标题显示会话名，避免难看的"出错 · UNKNOWN"
+    title = '出错 · ' + (code && code !== 'UNKNOWN' ? code.slice(0, 24) : st)
+    subtitle = '一轮工作失败'
+    body = String(reason?.error?.message || '').replace(/\s+/g, ' ').trim()
+  } else if (k === 'max-tokens') {
+    title = 'Token 用尽 · ' + st
+    subtitle = '一轮工作因长度上限停止'
+    body = '请回到 DSH 续写或换模型'
+  } else if (k === 'blocked') {
+    title = '被阻塞 · ' + st
+    subtitle = '一轮工作无法继续'
+    body = String(draftText || '').slice(0, 140)
+  } else if (k === 'aborted') {
+    title = '需要你关注 · ' + st
+    subtitle = 'DSH 工作被中断'
+    body = String(reason?.reason?.reason || '请回到 DSH 查看')
+  } else {
+    title = '需要你关注 · ' + st
+    subtitle = '一轮工作异常结束'
+    body = '请回到 DSH 查看'
+  }
+  return {
+    kind: 'error',
+    title: sanitizeForToast(title).slice(0, 40),
+    subtitle,
+    body: sanitizeForToast(body) || '请回到 DSH 查看',
+  }
+}
+
+// 空闲提醒的固定人话三元组：不给模型自由文本，不暴露内部阈值/黑话。
+function formatIdle(sessionTitle) {
+  return {
+    kind: 'idle',
+    title: ('等你继续 · ' + String(sessionTitle || 'DSH')).slice(0, 40),
+    subtitle: '这轮已经停下一段时间了',
+    body: '回到 DSH 继续，或开始新任务',
+  }
+}
+
+// PowerShell 5.1 脚本：用 WinRT ToastNotificationManager 弹原生 toast。
+// 传值走环境变量 + \uXXXX 纯 ASCII，绕开 PS 5.1 的 GBK 管道乱码；
+// XML 转义用 SecurityElement::Escape 防注入。自建 AUMID 'DshNotification'（已注册）。
+// 三行 text（标题/副标题/正文）+ 可配置音效。
+// 🔴 故意不放 <image>：appLogoOverride 会变成正文大圆圈；鲸鱼改由 AUMID 身份链
+//    （纯路径 IconUri + 带 AUMID 属性的快捷方式 + 进程声明）显示在标题栏左侧小图标位。
+const TOAST_SCRIPT = `$ErrorActionPreference = 'Stop'
+# Declare this process AUMID: without it Windows cannot resolve toast identity -> blank attribution icon
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DshAumid {
+  [DllImport("shell32.dll", SetLastError = true)]
+  public static extern void SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string AppID);
+}
+'@
+[DshAumid]::SetCurrentProcessExplicitAppUserModelID('DshNotification')
+function Decode-UE([string]$s) {
+  if (-not $s) { return '' }
+  return [regex]::Replace($s, '\\\\u([0-9a-fA-F]{4})', {
+    param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16)
+  })
+}
+$t = [System.Security.SecurityElement]::Escape((Decode-UE $env:DSH_TOAST_TITLE))
+$s = [System.Security.SecurityElement]::Escape((Decode-UE $env:DSH_TOAST_SUBTITLE))
+$b = [System.Security.SecurityElement]::Escape((Decode-UE $env:DSH_TOAST_BODY))
+$audio = $env:DSH_TOAST_AUDIO
+if (-not $audio) { $audio = 'Notification.IM' }
+$audioXml = if ($audio -eq 'None') { '<audio silent="true"/>' } else { '<audio src="ms-winsoundevent:' + $audio + '" loop="false"/>' }
+# 点击回跳（实验性，默认关）：点 toast 用协议激活拉起 DSH。非打包 AUMID 的协议激活行为
+# 需真机验证——设 DSH_NOTIFICATION_CLICK=1 开启。launch 指向已注册的 dsh:// 协议。
+$click = $env:DSH_TOAST_CLICK
+$launchXml = ''
+$launch = $env:DSH_TOAST_LAUNCH
+if (-not $launch) { $launch = 'dsh://open' }
+if ($click -eq '1') { $launchXml = ' activationType="protocol" launch="' + [System.Security.SecurityElement]::Escape($launch) + '"' }
+# 审批通知驻留：scenario="reminder" 让 toast 停在屏幕上直到用户处理；duration="long" 是兜底（约 25s）。
+# 未打包应用上平台可能忽略 reminder，此时至少 long 生效——fail-open，不影响投递本身。
+$stickyXml = ''
+if ($env:DSH_TOAST_STICKY -eq '1') { $stickyXml = ' scenario="reminder" duration="long"' }
+# toast 按钮（默认关）：XML 已由 Node 侧转义，这里只还原 unicode 转义，不再二次转义。
+# 关闭时不追加任何内容，保证默认 toast XML 与改动前逐字节一致。
+$bodyXml = $audioXml
+if ($env:DSH_TOAST_ACTIONS) { $bodyXml = $audioXml + [Environment]::NewLine + (Decode-UE $env:DSH_TOAST_ACTIONS) }
+$xml = @"
+<toast$launchXml$stickyXml>
+  <visual><binding template="ToastGeneric">
+    <text>$t</text>
+    <text>$s</text>
+    <text>$b</text>
+  </binding></visual>
+  $bodyXml
+</toast>
+"@
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType=WindowsRuntime] | Out-Null
+$doc = New-Object Windows.Data.Xml.Dom.XmlDocument
+$doc.LoadXml($xml)
+$toast = New-Object Windows.UI.Notifications.ToastNotification($doc)
+$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('DshNotification')
+$notifier.Show($toast)
+`
+
+// 统一投递入口：类型白名单过滤 + per-event 音效。三处通知共用。
+// onDelivered 仅在类型通过白名单、真的要投递时调用——用于冷却窗标记（修审计 A：
+// 被过滤掉的类型不能标记高优先级，否则会静默吞掉后续完成通知）。
+function deliverTyped(formatted, opts = {}) {
+  if (!formatted) return
+  // 🔔 按会话免打扰：命中会话的通知像全局静音一样直接丢弃——不弹 toast、不写历史、
+  // 不播 TTS/自定义音，也不排队补发。只拦 OS toast；审批/提问的应用内卡片由 DSH 自己管，
+  // waterfall 与裁决逻辑完全不动。
+  const sid = opts.sessionId
+  if (typeof sid === 'string' && MUTED_SESSIONS.includes(sid)) {
+    diag('suppressed by muted session: ' + sid.slice(0, 40))
+    return
+  }
+  // 空闲提醒有自己的开关，不该被四类类型白名单误杀；其它类型照旧过滤。
+  if (!opts.skipTypeFilter && !isTypeAllowed(formatted.kind, ALLOWED_TYPES)) return
+  if (typeof opts.onDelivered === 'function') {
+    try { opts.onDelivered() } catch { /* fail-open */ }
+  }
+  const { onDelivered, actionsXml, skipTypeFilter, ...rest } = opts
+  // 🔴 跳具体会话：所有通知类型统一生成 launch（审批 builder 传入的显式值优先）。
+  // 之前只有审批通知带 sessionId，完成/提问/出错/空闲都只聚焦窗口。
+  if (CLICK_ENABLED && !rest.launch && typeof sid === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(sid)) {
+    const navToken = navVerifier.issue()
+    if (navToken) {
+      rest.launch = 'dshnotify://act?op=open&t=' + encodeURIComponent(navToken) + '&k=' + encodeURIComponent(sid)
+    }
+  }
+  let resolvedActions = actionsXml || ''
+  // 暂停按钮默认关；审批通知若显式传了"回到 DSH"按钮则以显式值为准（避免超过 5 个按钮）。
+  if (!resolvedActions && PAUSE_BUTTONS) {
+    try { resolvedActions = formatActionXml(buildToastActions({ token: actionVerifier.issue() })) } catch { /* fail-open */ }
+  }
+  // 历史：只记录固定人话模板的结果，禁止把模型/用户原文、token、凭据写进文件。
+  if (HISTORY_ENABLED && process.env.DSH_NOTIFICATION_NO_TOAST !== '1') {
+    try {
+      void historyStore.add({
+        ts: Date.now(),
+        kind: formatted.kind,
+        title: String(formatted.title || '').slice(0, 200),
+        subtitle: String(formatted.subtitle || '').slice(0, 300),
+        sessionId: opts.sessionId,
+      })
+    } catch { /* fail-open */ }
+  }
+  // 外部音/TTS 与 toast 同源会双响：启用任一就把 toast 音设为静音，由旁路脚本发声。
+  // 🔴 复查 P2：脚本文件缺失时不能把 toast 也静音（否则通知完全无声）。
+  const customPath = typeof CUSTOM_SOUNDS[formatted.kind] === 'string' ? CUSTOM_SOUNDS[formatted.kind] : ''
+  const selectedSound = audioFor(formatted.kind)
+  const loopWav = LOOP_SOUND_FALLBACK[selectedSound]
+  const loopPath = loopWav ? join(process.env.WINDIR || 'C:\\Windows', 'Media', loopWav) : ''
+  // 用户选了自定义文件优先；否则 Looping* 走系统 wav 近似（和试听一致），保证真有声音
+  const effectivePath = customPath || loopPath
+  const canPlayFile = !!effectivePath && existsSync(PLAY_FILE_SCRIPT) && existsSync(effectivePath)
+  const ttsWanted = TTS_ENABLED
+  const canSpeak = ttsWanted && existsSync(SPEAK_SCRIPT)
+  const tts = canSpeak
+    ? { text: [formatted.title, formatted.subtitle, formatted.body].filter(Boolean).join('。'), voice: TTS_VOICE }
+    : null
+  if (ttsWanted && !canSpeak) diag('TTS skipped: speak.ps1 missing, keeping toast sound')
+  if (customPath && !canPlayFile) diag('custom audio skipped: script or audio file missing, keeping toast sound')
+  // NO_TOAST=1 是测试模式，不能把假日志写进生产诊断文件
+  if (loopPath && canPlayFile && !customPath && process.env.DSH_NOTIFICATION_NO_TOAST !== '1') {
+    actionDiag('loop sound fallback: ' + selectedSound + ' -> ' + loopPath)
+  }
+  return deliver(formatted.title, formatted.subtitle, formatted.body, {
+    audio: (canPlayFile || canSpeak) ? 'None' : selectedSound,
+    ...rest,
+    actionsXml: resolvedActions,
+    ...(effectivePath ? { audioFile: effectivePath } : {}),
+    ...(tts ? { tts } : {}),
+  })
+}
+
+// 把字符串编码成 \uXXXX 纯 ASCII（UTF-16 码元逐个编码）
+function toUnicodeEscapes(s) {
+  let out = ''
+  const str = String(s ?? '')
+  for (let i = 0; i < str.length; i++) {
+    out += '\\u' + str.charCodeAt(i).toString(16).padStart(4, '0')
+  }
+  return out
+}
+
+// 试听：响一次就够，不等子进程（最多 2.5s），失败只写诊断，绝不 throw 进 cordis fiber。
+function previewSound(sound) {
+  if (sound === 'None') return false // 静音选项没有声音可试听，静默成功
+  if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') return false // 测试期不真出声
+  const now = Date.now()
+  if (now - lastPreviewAt < PREVIEW_MIN_GAP_MS) return false // 快速翻选项时合并
+  lastPreviewAt = now
+  try {
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', PREVIEW_SCRIPT, '-Sound', sound],
+      { stdio: 'ignore', windowsHide: true },
+    )
+    child.on('error', (e) => diag('preview spawn error: ' + e.message))
+    child.on('exit', (code) => diag('preview exit code=' + code))
+    if (typeof child.unref === 'function') child.unref()
+    return true
+  } catch (e) {
+    diag('preview FAILED: ' + (e?.message || String(e)))
+    return false
+  }
+}
+
+// 枚举本机已安装语音（TTS 下拉用）。读 stdout，超时 4s，失败返回空数组（fail-open）。
+function listVoices() {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (voices) => { if (!settled) { settled = true; resolve(voices) } }
+    try {
+      const child = spawn('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SPEAK_SCRIPT, '-List',
+      ], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+      let out = ''
+      child.stdout?.on('data', (c) => { out += c; if (out.length > 8192) child.kill() })
+      const timer = setTimeout(() => { try { child.kill() } catch { /* ignore */ } }, 4000)
+      child.on('error', () => { clearTimeout(timer); finish([]) })
+      child.on('close', () => {
+        clearTimeout(timer)
+        const names = String(out).split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, 32)
+        finish(names)
+      })
+    } catch { finish([]) }
+  })
+}
+
+// 外部音频/TTS：与 toast 完全解耦的旁路播放。失败只写诊断；不 await、不占住 fiber。
+// 文本/路径只走环境变量（不拼命令行），路径由 play-file.ps1 自己再校验一次。
+function spawnExternalAudio(opts) {
+  if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') return
+  const jobs = []
+  if (opts.audioFile && typeof opts.audioFile === 'string' && existsSync(PLAY_FILE_SCRIPT)) {
+    actionDiag('custom audio spawn: ' + String(opts.audioFile).slice(0, 120))
+    jobs.push([PLAY_FILE_SCRIPT, { DSH_NOTIFICATION_AUDIO_FILE: opts.audioFile }])
+  }
+  if (opts.tts && typeof opts.tts.text === 'string' && opts.tts.text && existsSync(SPEAK_SCRIPT)) {
+    jobs.push([SPEAK_SCRIPT, {
+      DSH_NOTIFICATION_TTS_TEXT: toUnicodeEscapes(opts.tts.text),
+      DSH_NOTIFICATION_TTS_VOICE: opts.tts.voice || '',
+    }])
+  }
+  for (const [script, extra] of jobs) {
+    try {
+      const child = spawn('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
+      ], { stdio: 'ignore', windowsHide: true, env: { ...process.env, ...extra } })
+      child.on('error', (e) => {
+        diag('external audio spawn error: ' + e.message)
+        actionDiag('external audio spawn error: ' + e.message)
+      })
+      child.on('exit', (code) => actionDiag('external audio exit=' + code))
+      if (typeof child.unref === 'function') child.unref()
+    } catch (e) {
+      diag('external audio FAILED: ' + (e?.message || String(e)))
+    }
+  }
+}
+
+// 清掉上次进程异常退出留下的 toast 脚本（审计 #21）。只删 24 小时前的，
+// 避免误删同机另一个实例正在解析的文件。
+function cleanupStaleToastScripts() {
+  try {
+    const dir = process.env.TEMP || process.cwd()
+    for (const name of readdirSync(dir)) {
+      if (!/^dsh-notification-toast-\d+-[a-z0-9]+-[a-f0-9]{8}\.ps1$/.test(name)) continue
+      const p = join(dir, name)
+      try {
+        if (Date.now() - statSync(p).mtimeMs > 86400000) unlinkSync(p)
+      } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+}
+
+async function deliver(title, subtitle, body, opts = {}) {
+  // 兼容旧调用：deliver(title, body) 两参数时，第二个其实是 body
+  if (subtitle !== undefined && body === undefined) { body = subtitle; subtitle = '' }
+  // 兜底：标题（含会话名）/副标题/正文都可能绕过 sanitizeForToast（审批预览、空闲提醒等），
+  // 统一过一遍 XML 非法字符过滤，否则一条含 U+0001 的标题就能让整条 toast 静默消失（审计 R4）。
+  title = xmlSafe(title)
+  subtitle = xmlSafe(subtitle)
+  body = xmlSafe(body)
+  const audio = opts.audio || 'Notification.IM'
+  const actionsXml = opts.actionsXml || '' // 已由调用方生成并转义；空串=无按钮
+  // 测试开关：设 DSH_NOTIFICATION_NO_TOAST=1 时跳过 spawn（避免测试时真弹窗污染）
+  if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') return
+  // 整个函数体都在 try 里：任何同步抛错（含 spawn 本身）都不能冲进 cordis fiber，
+  // 否则 Host 会 fatal load failure（已踩两次坑：inject 缺失、subprocess spec 形状）。
+  // 改用 Node 原生 child_process：Host 是普通 Node 进程，不依赖 DSH 的 subprocess 服务，
+  // 参数形状完全可控。fail-open：通知失败绝不影响会话。
+  let scriptPath
+  try {
+    diag('deliver spawn: ' + title.slice(0, 60))
+    // 🔴 真机修复：用 -File + 临时脚本文件，不用 -Command 内嵌。
+    // -Command 下 \uXXXX 正则的转义层数对不上 → 显示字面 "\u4efb\u52a1..."（一堆码）。
+    // 烟测证实 -File 方式解码正常（当时看到了正确的中文）。
+    // 🔴 每次投递一个独立脚本文件（审计 #3）：原来共用 dsh-notification-toast-<pid>.ps1，
+    //    两条通知投递时间接近时，后一条会截断前一条正在被 PowerShell 解析的脚本，
+    //    先退出的 finally 又会删掉后一条还要用的文件 → 其中一条显示错内容或干脆不弹。
+    scriptPath = join(
+      process.env.TEMP || process.cwd(),
+      `dsh-notification-toast-${process.pid}-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}.ps1`,
+    )
+    // 🔴 PS 5.1 无 BOM + 非 ASCII 会按 GBK 解码：脚本里含中文注释时，
+    //    后面的 $launchXml / $audioXml 会被破坏（实测 launch 消失 = 点击回跳一直没生效）。
+    //    必须写 UTF-8 BOM。edit/write 工具改本文件后也要确认源码本身没丢 BOM 语义（源码是 JS，不受此限）。
+    writeFileSync(scriptPath, '\uFEFF' + TOAST_SCRIPT, 'utf8')
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+      {
+        cwd: process.env.TEMP || process.cwd(),
+        stdio: 'ignore',
+        windowsHide: true,
+        env: {
+          ...process.env,
+          DSH_TOAST_TITLE: toUnicodeEscapes(title),
+          DSH_TOAST_SUBTITLE: toUnicodeEscapes(subtitle || ''),
+          DSH_TOAST_BODY: toUnicodeEscapes(body),
+          DSH_TOAST_AUDIO: audio || 'Notification.IM',
+          DSH_TOAST_CLICK: CLICK_ENABLED ? '1' : '0',
+          DSH_TOAST_LAUNCH: opts.launch || 'dsh://open',
+          DSH_TOAST_STICKY: opts.sticky ? '1' : '0',
+          // 关闭时连变量都不写入，保证默认态 env 与改动前一致
+          ...(actionsXml ? { DSH_TOAST_ACTIONS: toUnicodeEscapes(actionsXml) } : {}),
+        },
+      },
+    )
+    // TTS / 本地自定义音：与 toast 并行、不等待；音频由脚本自己校验，失败不影响通知。
+    spawnExternalAudio(opts)
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 15000)
+      child.on('error', (e) => { diag('spawn error: ' + e.message); clearTimeout(timer); resolve() })
+      child.on('exit', (code) => { diag('spawn exit code=' + code); clearTimeout(timer); resolve() })
+    })
+  } catch (e) {
+    diag('deliver FAILED: ' + (e?.message || String(e)))
+    // fail-open：通知失败不影响会话，绝不 throw 进 cordis fiber
+  } finally {
+    if (scriptPath) { try { unlinkSync(scriptPath) } catch { /* ignore */ } }
+  }
+}
+
+export function apply(ctx) {
+  cleanupStaleToastScripts()
+  wireOptionalGateway(ctx)
+  // 启动时加载持久化设置：文件不存在/损坏时用 env 当前值作基线（对抗审查 P0 修复）。
+  const envBaseline = {
+    enabled,
+    types: ALLOWED_TYPES ? [...ALLOWED_TYPES] : [],
+    sounds: { ...AUDIO_MAP },
+    quiet: { start: QUIET_START, end: QUIET_END },
+    snoozeUntil,
+    idleEnabled,
+    idleMs,
+    approvalGraceMs: APPROVAL_GRACE_MS,
+    alwaysNotify: ALWAYS_NOTIFY,
+    clickEnabled: CLICK_ENABLED,
+    pauseButtons: PAUSE_BUTTONS,
+    approvalButtons: APPROVAL_BUTTONS,
+    approveEnabled: APPROVE_ENABLED,
+    ttsEnabled: TTS_ENABLED,
+    ttsVoice: TTS_VOICE,
+    customSounds: { ...CUSTOM_SOUNDS },
+    historyEnabled: HISTORY_ENABLED,
+    mutedSessions: MUTED_SESSIONS.slice(),
+  }
+  settingsReady = settingsStore.load(envBaseline)
+    .then((s) => {
+      if (settingsGeneration !== 0) return // 用户已在启动期改过配置：不让旧磁盘值反向覆盖
+      try {
+        enabled = s.enabled
+        ALLOWED_TYPES = s.types.length ? new Set(s.types) : null
+        AUDIO_MAP = { ...s.sounds }
+        QUIET_START = s.quiet.start
+        QUIET_END = s.quiet.end
+        snoozeUntil = s.snoozeUntil
+        if (typeof s.idleEnabled === 'boolean') idleEnabled = s.idleEnabled
+        if (Number.isFinite(s.idleMs)) idleMs = clampIdleMs(s.idleMs)
+        if (Number.isFinite(s.approvalGraceMs) && s.approvalGraceMs >= 0 && s.approvalGraceMs <= 60000) APPROVAL_GRACE_MS = s.approvalGraceMs
+        if (typeof s.alwaysNotify === 'boolean') ALWAYS_NOTIFY = s.alwaysNotify
+        if (typeof s.clickEnabled === 'boolean') CLICK_ENABLED = s.clickEnabled
+        PAUSE_BUTTONS = false // 用户认为 5 个按钮太丑：界面已撤掉，配置文件也不再能打开它
+        if (typeof s.approvalButtons === 'boolean') APPROVAL_BUTTONS = s.approvalButtons
+        if (typeof s.approveEnabled === 'boolean') APPROVE_ENABLED = s.approveEnabled
+        if (typeof s.ttsEnabled === 'boolean') TTS_ENABLED = s.ttsEnabled
+        if (typeof s.ttsVoice === 'string') TTS_VOICE = s.ttsVoice
+        if (s.customSounds && typeof s.customSounds === 'object') CUSTOM_SOUNDS = { ...s.customSounds }
+        if (typeof s.historyEnabled === 'boolean') HISTORY_ENABLED = s.historyEnabled
+        // 🔔 免打扰会话从磁盘恢复（load 以 envBaseline 为基线，文件缺失时保留 env 初值）
+        if (Array.isArray(s.mutedSessions)) MUTED_SESSIONS = normalizeMutedSessions(s.mutedSessions, false)
+        // 🔴 持久化恢复后必须同步 watcher：否则重启后按钮在、但没人消费动作文件（对抗审查 P0）
+        syncActionWatcher()
+        rebuildIdleTracker()
+      } catch { /* fail-open：保留 env 值 */ }
+    })
+    // 🔴 复查 P1：historyStore.load() 之前生产从未调用 → 重启后内存为空，下一条通知
+    // 把整份 history.json 覆盖成 1 条，"7 天/200 条"保留策略也等于没跑。这里启动时加载一次。
+    .then(() => historyStore.load())
+    .catch(() => {}) // 防止未来实现改动导致未处理 rejection
+
+  // /quiet 命令（用户一键静音入口）——用子 fiber 注册，主 fiber 的 inject 完全不动。
+  // 根因修正：input 必须是 {hint:string}（传字符串会 TypeError → fiber FAILED → 通知全无）。
+  // 子 fiber 隔离：即使 commands 服务某天不可用，也只有 /quiet 挂，四类通知照常。
+  try {
+    ctx.inject(['commands'], (scoped) => {
+      scoped.effect(() => scoped.commands.register({
+        name: 'quiet',
+        description: '静音 DSH 通知 N 分钟（默认 30；/quiet 0 取消）',
+        input: { hint: '分钟数（可选，0=取消静音）' },
+        handler: ({ rawInput } = {}) => {
+          try {
+            const m = Number(String(rawInput ?? '').trim() || 30)
+            const minutes = Number.isFinite(m) && m >= 0 && m <= 1440 ? m : 30
+            snoozeUntil = minutes === 0 ? 0 : Date.now() + minutes * 60 * 1000
+            persistSettings()
+            return { kind: 'success', text: minutes === 0 ? '已取消静音' : `已静音 ${minutes} 分钟` }
+          } catch { return { kind: 'success', text: '静音设置失败' } }
+        },
+      }), 'dsh-notification: quiet command')
+    })
+  } catch { /* commands 不可用：子 fiber 注册失败不影响主通知 */ }
+
+  // Host ↔ Client 通信路由：client 上报焦点/在场状态。
+  // 必须自带 requestRejection 围栏：注册更长的 /api 路径会绕开内核鉴权（实测）。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: FOCUS_PATH,
+    handler: (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) {
+          res.statusCode = rejection
+          res.end()
+          return
+        }
+        if (req.method === 'GET') {
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify(focusState))
+          return
+        }
+        if (req.method !== 'POST') {
+          res.statusCode = 405
+          res.end()
+          return
+        }
+        let raw = ''
+        req.on('data', (chunk) => {
+          raw += chunk
+          if (raw.length > 8192) req.destroy() // 防滥用
+        })
+        req.on('end', () => {
+          try {
+            const body = JSON.parse(raw)
+            focusState = {
+              away: body.away === true,
+              sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+              at: Date.now(),
+            }
+            // 修审计"漏报"：用户离开后补发此前因在场而挂起的审批 toast。
+            if (focusState.away && suppressedApprovals.size > 0) {
+              for (const [k, item] of suppressedApprovals) {
+                // 只补 5 分钟内的、且仍未被裁决的
+                if (Date.now() - item.at > 5 * 60 * 1000 || !pendingApprovals.has(k)) { suppressedApprovals.delete(k); continue }
+                // 🔴 审计 #4：补发前必须再判一次总开关/静音。用户可能在这段时间里关掉了通知、
+                //    或进了静音时段——原来这条路径直接 deliverTyped，会出现"我明明关了它还在弹"。
+                if (!enabled || isQuietNow(Date.now(), QUIET_START, QUIET_END) || isSnoozed(Date.now(), snoozeUntil)) {
+                  suppressedApprovals.delete(k)
+                  continue
+                }
+                const { actionsXml, launch, preview } = buildApprovalToast(k)
+                const shown = preview ? { ...item.formatted, body: (item.formatted.body + ' · 将执行：' + preview).slice(0, 140) } : item.formatted
+                void deliverTyped(shown, {
+                  onDelivered: () => markHighPriority(item.sid),
+                  sticky: true, // 补发的审批同样驻留
+                  sessionId: item.sid,
+                  launch,
+                  ...(actionsXml ? { actionsXml } : {}),
+                })
+                suppressedApprovals.delete(k)
+              }
+            }
+            res.statusCode = 200
+            res.end('ok')
+          } catch {
+            res.statusCode = 400
+            res.end()
+          }
+        })
+      } catch {
+        // 路由异常不能冲进 fiber
+        try { res.statusCode = 500; res.end() } catch { /* ignore */ }
+      }
+    },
+  }), 'dsh-notification: focus route')
+
+  // 阶段三：浮窗数据源——client 轮询此路由拿当前待处理审批（只读，不裁决）。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: STATE_PATH,
+    handler: (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
+        const cutoff = Date.now() - 5 * 60 * 1000
+        const items = []
+        for (const [key, v] of pendingApprovals) {
+          if (v.at >= cutoff) items.push(v) // 5 分钟过期，避免陈旧审批常驻
+          else pendingApprovals.delete(key)
+        }
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ approvals: items, at: Date.now() }))
+      } catch {
+        try { res.statusCode = 500; res.end() } catch { /* ignore */ }
+      }
+    },
+  }), 'dsh-notification: state route')
+
+  // snooze：临时静音 N 分钟（POST {minutes}），GET 读状态。带 requestRejection 围栏。
+  // 优先级最高：静音期间所有通知丢弃、不排队、解除后不补发；ALWAYS_NOTIFY 不能反选。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: SNOOZE_PATH,
+    handler: (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method === 'GET') {
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify({ snoozeUntil, now: Date.now(), quiet: QUIET_START + '-' + QUIET_END }))
+          return
+        }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        let raw = ''
+        req.on('data', (chunk) => { raw += chunk; if (raw.length > 2048) req.destroy() })
+        req.on('end', () => {
+          try {
+            const body = JSON.parse(raw)
+            const minutes = body.minutes === 0 ? 0 : Number(body.minutes)
+            if (!Number.isFinite(minutes) || minutes < 0 || minutes > 1440) { res.statusCode = 400; res.end(); return }
+            snoozeUntil = minutes === 0 ? 0 : Date.now() + minutes * 60 * 1000
+            persistSettings()
+            res.statusCode = 200
+            res.setHeader('content-type', 'application/json')
+            res.end(JSON.stringify({ snoozeUntil }))
+          } catch { res.statusCode = 400; res.end() }
+        })
+      } catch {
+        try { res.statusCode = 500; res.end() } catch { /* ignore */ }
+      }
+    },
+  }), 'dsh-notification: snooze route')
+
+  // 文件动作通道：handler 原子写动作文件，这里校验后应用。
+  // 按需注册 watcher（设置页开关可即时生效，不用重启）；测试模式 NO_TOAST 下不注册，
+  // 否则 watchFile 的定时器会把测试进程挂住。绝不为外部 handler 新增无 requestRejection 的 HTTP 路由。
+  const actionFile = actionFilePath({ temp: process.env.TEMP || process.cwd() })
+  let lastActionHash = ''
+  let actionWatcherDispose = null
+  // 批准动作的 binding 字段不在 pause-actions 的归一化里，单独严格解析。
+  const parseApproveActionFile = (raw) => {
+    try {
+      if (typeof raw !== 'string' || raw.length > 2048) return null
+      const obj = JSON.parse(raw)
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null
+      return {
+        op: obj.op, token: obj.token, key: obj.key,
+        callId: obj.callId, sessionId: obj.sessionId,
+        toolName: obj.toolName, argsHash: obj.argsHash,
+      }
+    } catch { return null }
+  }
+  // 点击按钮带的是 askedId，但 answerer 可能先用 callId 登记 waiter（先到的是 waterfall，
+  // 后到的才是 approval/asked）。两种键都要能找到同一个 waiter 数组。
+  const waiterKeyFor = (askedId, map) => {
+    if (Array.isArray(map.get(askedId)) && map.get(askedId).length) return askedId
+    for (const [key, p] of pendingApprovals) {
+      if (p.askedId === askedId && Array.isArray(map.get(key)) && map.get(key).length) return key
+    }
+    return askedId
+  }
+  const onAction = () => {
+    if (!PAUSE_BUTTONS && !APPROVAL_BUTTONS && !CLICK_ENABLED) return // 都关时不消费任何动作文件
+    let raw
+    try { raw = readFileSync(actionFile, 'utf8') } catch { return }
+    const hash = raw.length + ':' + raw
+    if (hash === lastActionHash) return
+    const parsed = parseActionFile(raw)
+    // 审批拒绝：只在原 waterfall 内兑现 rejected；绝不产生授权，也不调用 decide/request
+    if (parsed && parsed.op === 'reject') {
+      if (!APPROVAL_BUTTONS) {
+        actionDiag('reject click ignored: approval buttons are off')
+        lastActionHash = hash
+        try { unlinkSync(actionFile) } catch { /* ignore */ }
+        return
+      }
+      const verdict = validateRejectAction(parsed, { store: rejectStore })
+      const wKey = verdict.ok ? waiterKeyFor(verdict.key, rejectWaiters) : verdict.key
+      // 诊断要如实反映 waiter 数量（审计 #16）：以前校验失败时强制写 0，
+      // 排障时会误判成"没有待审批"，实际只是令牌不合法。
+      const waiters = rejectWaiters.get(wKey)
+      const pending = Array.isArray(waiters) ? waiters.length : 0
+      if (verdict.ok && pending > 0) {
+        const resolve = waiters.shift()
+        rejectWaiters.delete(wKey)
+        try { resolve('rejected') } catch { /* ignore */ }
+        actionDiag(`reject delivered: asked=${String(verdict.key).slice(0, 24)} waiters=${pending}`)
+      } else {
+        // 令牌过期 / 键不匹配 / waiter 已被消费：这里过去完全静默，用户点了按钮却毫无反应
+        actionDiag(`reject dropped: verdict=${verdict.ok ? 'ok' : verdict.reason} waiters=${pending}`)
+      }
+      lastActionHash = hash
+      try { unlinkSync(actionFile) } catch { /* ignore */ }
+      return
+    }
+    // 审批"批准"（2026-11-27 用户知情授权）：只在原 waterfall 内兑现 allowed-once。
+    // 令牌绑定 askedId+callId+sessionId+toolName+argsHash，TTL ≤120s，单次消费。
+    if (parsed && parsed.op === APPROVE_OP) {
+      // 双闸门：审批按钮 + 用户单独开启的高级批准开关。默认都不产生授权。
+      if (!APPROVAL_BUTTONS || !APPROVE_ENABLED) {
+        actionDiag('approve click ignored: approval buttons or approve opt-in are off')
+        lastActionHash = hash
+        try { unlinkSync(actionFile) } catch { /* ignore */ }
+        return
+      }
+      const verdict = validateApproveAction(parseApproveActionFile(raw), { store: approveStore })
+      const wKey = verdict.ok ? waiterKeyFor(verdict.key, approveWaiters) : verdict.key
+      const waiters = approveWaiters.get(wKey)
+      const pending = Array.isArray(waiters) ? waiters.length : 0
+      if (verdict.ok && pending > 0) {
+        const resolve = waiters.shift()
+        approveWaiters.delete(wKey)
+        try { resolve('allowed-once') } catch { /* ignore */ }
+        actionDiag(`approve delivered: asked=${String(verdict.key).slice(0, 24)} waiters=${pending}`)
+      } else {
+        actionDiag(`approve dropped: verdict=${verdict.ok ? 'ok' : verdict.reason} waiters=${pending}`)
+        // 🔴 审计 #6：批准令牌 TTL 120s，但审批 toast 是驻留的。用户 2 分钟后才点「批准」时
+        //    令牌已过期，原先完全静默（点了没反应、卡片也不收）。这里退化为「跳回该会话」，
+        //    至少让人看见卡片还在等自己确认——绝不产生授权。
+        try {
+          const asked = typeof parsed.key === 'string' ? parsed.key : ''
+          const rec = asked ? pendingApprovals.get(asked) : null
+          const targetSid = rec && typeof rec.sessionId === 'string' ? rec.sessionId : ''
+          if (!verdict.ok && verdict.reason === 'token-invalid' && targetSid) {
+            pendingNavigation.sessionId = targetSid
+            pendingNavigation.at = Date.now()
+            actionDiag('approve expired -> navigation queued: session=' + targetSid.slice(0, 24))
+          }
+        } catch { /* ignore */ }
+      }
+      lastActionHash = hash
+      try { unlinkSync(actionFile) } catch { /* ignore */ }
+      return
+    }
+    // 跳具体会话：令牌只防重放；sessionId 形状严格校验，只作为数据交给 client。
+    if (parsed && parsed.op === 'open') {
+      if (!CLICK_ENABLED) {
+        actionDiag('open click ignored: click-back is off')
+        lastActionHash = hash
+        try { unlinkSync(actionFile) } catch { /* ignore */ }
+        return
+      }
+      const key = parsed.key
+      const okKey = typeof key === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(key)
+      const okToken = typeof parsed.token === 'string' && navVerifier.consume(parsed.token, Date.now())
+      if (okKey && okToken) {
+        pendingNavigation.sessionId = key
+        pendingNavigation.at = Date.now()
+        actionDiag('navigation target queued: session=' + String(key).slice(0, 24))
+      } else {
+        actionDiag('navigation dropped: bad-key=' + !okKey + ' bad-token=' + !okToken)
+      }
+      lastActionHash = hash
+      try { unlinkSync(actionFile) } catch { /* ignore */ }
+      return
+    }
+    const res = validateAction(parsed, { verifier: actionVerifier, now: Date.now() })
+    if (!res.ok) return // fail-closed：非法/重放一律忽略
+    lastActionHash = hash
+    const a = res.action
+    if (a.op === 'snooze') {
+      snoozeUntil = Date.now() + a.minutes * 60 * 1000
+    } else if (a.op === 'off') {
+      enabled = false
+    } else if (a.op === 'on') {
+      enabled = true
+    }
+    // 校验通过、应用之后才删：避免误删非法文件或并发写入的新动作。
+    try { unlinkSync(actionFile) } catch { /* ignore */ }
+    persistSettings() // 与设置页共用同一快照，off 才能跨重启真正永久
+  }
+  const syncActionWatcher = () => {
+    const want = (PAUSE_BUTTONS || APPROVAL_BUTTONS || CLICK_ENABLED) && process.env.DSH_NOTIFICATION_NO_TOAST !== '1'
+    try {
+      if (want && !actionWatcherDispose) {
+        actionWatcherDispose = ctx.effect(() => {
+          watchFile(actionFile, { interval: 1000 }, () => onAction())
+          return () => { try { unwatchFile(actionFile) } catch { /* ignore */ } }
+        })
+      } else if (!want && actionWatcherDispose) {
+        const dispose = actionWatcherDispose
+        actionWatcherDispose = null
+        try { dispose() } catch { /* ignore */ }
+      }
+    } catch { actionWatcherDispose = null } // fail-open：监听失败只影响按钮，不影响通知
+  }
+  syncActionWatcher()
+
+  // 空闲提醒：client 上报活动/空闲，Host 用同一状态机判定。带 requestRejection 围栏。
+  // active=true → 重置空闲起点；active=false → 在门控通过后判定是否弹一次。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: IDLE_PATH,
+    handler: (req, res) => {
+      idleDiag('request ' + req.method + ' ' + req.url)
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { idleDiag('rejected ' + rejection); res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        let raw = ''
+        req.on('data', (chunk) => { raw += chunk; if (raw.length > 2048) req.destroy() })
+        req.on('end', () => {
+          try {
+            const body = JSON.parse(raw)
+            const sid = typeof body.sessionId === 'string' ? body.sessionId : undefined
+            idleDiag('recv active=' + body.active + ' sid=' + sid + ' idleEnabled=' + idleEnabled)
+            if (body.active === true) {
+              // 🔴 用户活动只用来让 client 推迟计时，**不重新武装一次性令牌**。
+              // 否则"动一下鼠标 → 又停 3 秒 → 再弹"会变成骚扰（Claude 社区 issue #486
+              // 把 idle_prompt 每 60 秒重复触发明确判为 bug 并加了去重）。
+              // 重新武装只发生在下一轮 turn/end completed（见下方会话事件）。
+              idleDiag('activity ignored for rearm')
+              res.statusCode = 200
+              res.end('ok')
+              return
+            }
+            if (body.active !== false) { res.statusCode = 400; res.end(); return }
+            // gate 唯一来源：总开关/静音/焦点门控；后台忙另查，且后台忙不消费一次性令牌。
+            // 不强依赖 sid：当前没有可识别会话时也应能提醒（标题退化为 DSH）。
+            const gate = idleEnabled && shouldDeliverIdle()
+            idleDiag('gate=' + gate + ' snapshot=' + JSON.stringify(idleTracker.snapshot()))
+            void (async () => {
+              try {
+                const backgroundActive = sid ? await hasLiveBackground(sid) : false
+                const fired = idleTracker.evaluate(backgroundActive, gate)
+                idleDiag('background=' + backgroundActive + ' fired=' + fired)
+                if (!fired) return
+                const title = typeof body.sessionTitle === 'string' && body.sessionTitle
+                  ? body.sessionTitle.slice(0, 40) : 'DSH'
+                const idleFormatted = formatIdle(title)
+                // 空闲提醒由自己的开关控制（不经过类型白名单），但要和其它通知一样
+                // 写历史、支持 TTS/自定义音（复查 P2：之前走裸 deliver() 三者都不生效）
+                void deliverTyped(idleFormatted, {
+                  skipTypeFilter: true,
+                  sessionId: body.sessionId,
+                })
+              } catch { /* fail-open：空闲提醒失败不影响会话 */ }
+            })()
+            res.statusCode = 200
+            res.end('ok')
+          } catch { res.statusCode = 400; res.end() }
+        })
+      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+    },
+  }), 'dsh-notification: idle route')
+
+  // 配置：设置页读写类型白名单 + 音效（内存态，重启失效）。带 requestRejection 围栏。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: CONFIG_PATH,
+    handler: (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (req.method === 'POST') {
+          actionDiag('config req method=POST rejection=' + (rejection === undefined ? 'none' : rejection))
+        }
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        const snapshot = () => ({
+          enabled, types: ALLOWED_TYPES ? [...ALLOWED_TYPES] : [], sounds: { ...AUDIO_MAP },
+          choices: SOUND_CHOICES, snoozeUntil, idleMs, idleEnabled,
+          quietStart: QUIET_START, quietEnd: QUIET_END,
+          approvalGraceMs: APPROVAL_GRACE_MS, alwaysNotify: ALWAYS_NOTIFY,
+          clickEnabled: CLICK_ENABLED, pauseButtons: PAUSE_BUTTONS, approvalButtons: APPROVAL_BUTTONS,
+          approveEnabled: APPROVE_ENABLED,
+          ttsEnabled: TTS_ENABLED, ttsVoice: TTS_VOICE, customSounds: { ...CUSTOM_SOUNDS },
+          historyEnabled: HISTORY_ENABLED, mutedSessions: [...MUTED_SESSIONS],
+        })
+        if (req.method === 'GET') {
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify(snapshot()))
+          return
+        }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        let raw = ''
+        // 🔔 免打扰列表最多 200 个 sessionId（单个最长 200 字符），放宽上限避免多会话保存被截断
+        req.on('data', (chunk) => { raw += chunk; if (raw.length > 65536) req.destroy() })
+        req.on('end', () => {
+          try {
+            const body = JSON.parse(raw)
+            const VALID = ['success', 'approval', 'needs-input', 'error', 'idle']
+            if (typeof body.enabled === 'boolean') enabled = body.enabled
+            if (Array.isArray(body.types)) {
+              ALLOWED_TYPES = body.types.length ? new Set(body.types.filter(t => VALID.includes(t))) : null
+            }
+            if (body.sounds && typeof body.sounds === 'object') {
+              for (const k of VALID) if (SOUND_CHOICES.includes(body.sounds[k])) AUDIO_MAP[k] = body.sounds[k]
+            }
+            // 空闲提醒：界面可开关 + 改阈值（默认仍由 env 决定初始状态）
+            let idleChanged = false
+            if (typeof body.idleEnabled === 'boolean' && body.idleEnabled !== idleEnabled) {
+              idleEnabled = body.idleEnabled
+              idleChanged = true
+            }
+            if (body.idleMs !== undefined) {
+              const next = clampIdleMs(body.idleMs)
+              if (next !== idleMs) { idleMs = next; idleChanged = true }
+            }
+            if (idleChanged) rebuildIdleTracker()
+            // 静音时段 / 审批宽限 / 在场也提醒：界面可改，严格校验
+            if (typeof body.quietStart === 'string') QUIET_START = /^([01]?\d|2[0-3]):[0-5]\d$/.test(body.quietStart) ? body.quietStart : ''
+            if (typeof body.quietEnd === 'string') QUIET_END = /^([01]?\d|2[0-3]):[0-5]\d$/.test(body.quietEnd) ? body.quietEnd : ''
+            if (body.approvalGraceMs !== undefined) {
+              const g = Number(body.approvalGraceMs)
+              if (Number.isFinite(g) && g >= 0 && g <= 60000) APPROVAL_GRACE_MS = g
+            }
+            if (typeof body.alwaysNotify === 'boolean') ALWAYS_NOTIFY = body.alwaysNotify
+            if (typeof body.clickEnabled === 'boolean') CLICK_ENABLED = body.clickEnabled
+            if (typeof body.approvalButtons === 'boolean') APPROVAL_BUTTONS = body.approvalButtons
+            if (typeof body.approveEnabled === 'boolean') APPROVE_ENABLED = body.approveEnabled
+            if (typeof body.ttsEnabled === 'boolean') TTS_ENABLED = body.ttsEnabled
+            if (typeof body.ttsVoice === 'string' && /^[A-Za-z0-9 .()\-]{0,100}$/.test(body.ttsVoice)) TTS_VOICE = body.ttsVoice
+            if (body.customSounds && typeof body.customSounds === 'object') {
+              const next = {}
+              for (const k of VALID) {
+                const p = body.customSounds[k]
+                // 允许中文路径；只挡控制字符、URL、通配符、UNC、引号，并要求绝对路径
+                if (typeof p === 'string' && p.length <= 4096 && p.length > 0
+                  && !p.includes('://') && !p.startsWith('\\\\')
+                  && !/[\u0000-\u001f\u007f*?"<>|]/.test(p)
+                  && /^[A-Za-z]:[\\\/][^\u0000-\u001f*?"<>|]+$/.test(p)) next[k] = p
+              }
+              CUSTOM_SOUNDS = next
+            }
+            if (typeof body.historyEnabled === 'boolean') HISTORY_ENABLED = body.historyEnabled
+            // 🔔 按会话免打扰：必须是数组；元素按 sessionId 形状严格过滤、去重、最多 200 个
+            if (Array.isArray(body.mutedSessions)) MUTED_SESSIONS = normalizeMutedSessions(body.mutedSessions, false)
+            syncActionWatcher() // 开关变化时立即注册/注销动作文件监听
+            const keys = Object.keys(body).join(',')
+            void persistSettings().then((ok) => {
+              actionDiag('config persist ok=' + ok + ' keys=' + keys)
+            })
+            actionDiag('config POST keys: ' + keys + ' sounds=' + JSON.stringify(AUDIO_MAP))
+            res.statusCode = 200
+            res.setHeader('content-type', 'application/json')
+            res.end(JSON.stringify(snapshot()))
+          } catch {
+            actionDiag('config POST parse FAILED rawLen=' + raw.length)
+            res.statusCode = 400; res.end()
+          }
+        })
+      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+    },
+  }), 'dsh-notification: config route')
+
+  // 「发送测试通知」：新用户装完只能等真实任务才能确认插件是否生效，这里给一个
+  // 明确的自检入口。与其它路由同一套鉴权围栏；只发一条固定文案的示例提醒。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: TEST_PATH,
+    handler: (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ ok: true }))
+        // 不走 shouldDeliver 门控：测试入口就是要在"静音/不在场/关掉类型"时也能看到效果，
+        // 但受总开关与 NO_TOAST 约束（用户明确关闭时不该被打扰）。
+        if (enabled && process.env.DSH_NOTIFICATION_NO_TOAST !== '1') {
+          void deliverTyped(formatCompletion('测试通知（来自设置页）', '看到这条说明通知链路是通的。'), { skipTypeFilter: true })
+        }
+      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+    },
+  }), 'dsh-notification: test route')
+  // 试听：设置页改提示音时让用户立刻听到"这是什么声音"。只播声音，不产生通知。
+  // 与其它路由同一套鉴权围栏；只接受已知音效，非法值 400，绝不把用户输入拼进命令行。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: PREVIEW_PATH,
+    handler: (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        let raw = ''
+        req.on('data', (c) => { raw += c; if (raw.length > 1024) req.destroy() })
+        req.on('end', () => {
+          try {
+            const body = JSON.parse(raw || '{}')
+            const sound = String(body.sound || '')
+            if (!SOUND_CHOICES.includes(sound)) { res.statusCode = 400; res.end(); return }
+            const played = previewSound(sound)
+            res.statusCode = 200
+            res.setHeader('content-type', 'application/json')
+            res.end(JSON.stringify({ ok: true, sound, played }))
+          } catch { res.statusCode = 400; res.end() }
+        })
+      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+    },
+  }), 'dsh-notification: preview route')
+
+  // 缺口 4：通知历史。GET 读列表；POST {op:'clear'} 清空。同一 requestRejection 围栏。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: HISTORY_PATH,
+    handler: (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        res.setHeader('content-type', 'application/json')
+        if (req.method === 'GET') {
+          res.statusCode = 200
+          res.end(JSON.stringify({ enabled: HISTORY_ENABLED, items: historyStore.list() }))
+          return
+        }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        let raw = ''
+        req.on('data', (c) => { raw += c; if (raw.length > 512) req.destroy() })
+        req.on('end', () => {
+          try {
+            const body = JSON.parse(raw || '{}')
+            if (body.op !== 'clear') { res.statusCode = 400; res.end(); return }
+            void historyStore.clear()
+            res.statusCode = 200
+            res.end(JSON.stringify({ enabled: HISTORY_ENABLED, items: [] }))
+          } catch { res.statusCode = 400; res.end() }
+        })
+      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+    },
+  }), 'dsh-notification: history route')
+
+  // 缺口 3：client 轮询待跳转会话（一次性消费）。只放 sessionId，不放任何权限信息。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: NAVIGATE_PATH,
+    handler: (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json')
+        const sid = Date.now() - pendingNavigation.at < 60000 ? pendingNavigation.sessionId : ''
+        pendingNavigation.sessionId = ''
+        pendingNavigation.at = 0
+        res.end(JSON.stringify({ sessionId: sid }))
+      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+    },
+  }), 'dsh-notification: navigate route')
+
+  // TTS 语音列表：只从本机已安装语音读取，不联网。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: VOICES_PATH,
+    handler: (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
+        void listVoices().then((voices) => {
+          try {
+            res.statusCode = 200
+            res.setHeader('content-type', 'application/json')
+            res.end(JSON.stringify({ voices }))
+          } catch { /* ignore */ }
+        })
+      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+    },
+  }), 'dsh-notification: voices route')
+
+  // 设置页渲染异常上报：白屏时从只读日志就能看到堆栈，不用用户开 DevTools。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: RENDER_ERROR_PATH,
+    handler: (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        let raw = ''
+        req.on('data', (c) => { raw += c; if (raw.length > 4096) req.destroy() })
+        req.on('end', () => {
+          try {
+            const body = JSON.parse(raw || '{}')
+            const msg = String(body.msg || '').replace(/[\r\n]+/g, ' ').slice(0, 2000)
+            if (msg) appendFileSync(RENDER_ERROR_LOG, `[${new Date().toISOString()}] ${msg}\n`, 'utf8')
+            res.statusCode = 200
+            res.end('ok')
+          } catch { res.statusCode = 400; res.end() }
+        })
+      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+    },
+  }), 'dsh-notification: render-error route')
+
+  // 诊断：client 半身上报关键节点；GET 读取（仅 DIAGNOSTICS 开启时注册）
+  if (DIAGNOSTICS) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: DIAG_PATH,
+    handler: (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method === 'GET') {
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify({ lines: clientDiag, at: Date.now() }))
+          return
+        }
+        if (req.method === 'POST') {
+          let raw = ''
+          req.on('data', (c) => { raw += c; if (raw.length > 4096) req.destroy() })
+          req.on('end', () => {
+            try {
+              const b = JSON.parse(raw)
+              clientDiag.push(String(b.msg || '').replace(/[\r\n]+/g, ' ').slice(0, 200))
+              if (clientDiag.length > 50) clientDiag.shift()
+              diag('CLIENT: ' + String(b.msg || '').slice(0, 200))
+              res.statusCode = 200; res.end('ok')
+            } catch { res.statusCode = 400; res.end() }
+          })
+          return
+        }
+        res.statusCode = 405; res.end()
+      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+    },
+  }), 'dsh-notification: diag route')
+
+  // 阶段三审批通知的核心：弹 toast + 记 pending。
+  // 真机修复（2026-11-24）：
+  //   ① 焦点门控按行业惯例：在场抑制、离开后补发（见 suppressedApprovals）——审批仍记 pending 不丢；
+  //   ② 触发源从 approval/request answerer 改为 session/event 的 approval/asked（durable）。
+  //      原因：内置 answerer（remote 桥接 / ACP / 默认 UI）会截胡 waterfall——它们返回 outcome
+  //      而不调 next()，后注册的 answerer 根本轮不到（源码实证 dsh-api-remotes/lib/index.js:245+、
+  //      README "sibling listener order is not a policy-priority mechanism"）。
+  //      approval/asked 是 session.append 的审计事件，不经 waterfall，一定能收到。
+  // 统一投递门控：静音(quiet/snooze) > 焦点 > ALWAYS_NOTIFY。三处投递共用。
+  // 静音期间事件丢弃、不排队、解除后不补发（Industry: quiet catch-up 要避免爆发补发）。
+  const shouldDeliver = (sid) => {
+    if (!enabled) return false // 插件总开关关闭（设置页/永久暂停）——最高优先级，ALWAYS_NOTIFY 不能反选
+    const now = Date.now()
+    const quietActive = isQuietNow(now, QUIET_START, QUIET_END)
+    return shouldNotifyNow(now, focusState, quietActive, snoozeUntil, ALWAYS_NOTIFY, sid)
+  }
+  // 空闲提醒专用门控：不经过焦点门控——"看着会话但没输入"正是要提醒的场景。
+  // 但仍受总开关 / quiet / snooze 约束，静音优先级不变。
+  const shouldDeliverIdle = () => {
+    if (!enabled) return false
+    const now = Date.now()
+    return !isQuietNow(now, QUIET_START, QUIET_END) && !isSnoozed(now, snoozeUntil)
+  }
+  // 高优先级活动投递前打时间戳（审批/needs-input/错误），供完成通知冷却窗判断。
+  const markHighPriority = (sid) => { if (sid) highPriorityAt.set(sid, Date.now()) }
+
+  // 后台未排空抑制（DSH 版 held-back Stop）：问 workspace/session-activity，
+  // 若有 turn 以外的活动（subagent/job/schedule）说明后台还在跑 → 压住完成通知，
+  // debounce 重试至空或超时（5s）。全程 fail-open：查不到/出错/超时一律照弹。
+  const BG_RETRY_MS = 500
+  const BG_MAX_RETRY = 10
+  // 🔴 每会话独立计数（审计 #2）：原来是一个全局变量，两会话在同一 tick 完成时后一个会把
+  // 前一个的待投递回调作废，导致前一条完成通知永久丢失（实测 2 条只弹 1 条、历史也缺）。
+  const bg = createGenerationGate()
+  const bumpBgGeneration = (sid) => bg.bump(sid)
+  const bgGenerationNow = (sid) => bg.now(sid)
+  const hasLiveBackground = async (sid) => {
+    try {
+      const activity = await ctx.waterfall('workspace/session-activity', { sessionId: sid }, () => Promise.resolve([]))
+      if (!Array.isArray(activity)) return false
+      // 只等"后台"，忽略当前 turn 族（turn/end 时它通常已 idle）
+      return activity.some((a) => a && a.kind !== 'turn')
+    } catch { return false } // fail-open：拿不到活动状态就当没有后台
+  }
+  // 完成通知等后台排空后投递；回调里重新求值门控（焦点/静音可能已变）。
+  const deliverCompletionWhenIdle = (sid, makeFormatted) => {
+    const gen = bumpBgGeneration(sid)
+    let tries = 0
+    const attempt = async () => {
+      if (gen !== bgGenerationNow(sid)) return // 已失效（同一会话被处置/被新通知取代）
+      try {
+        if (await hasLiveBackground(sid)) {
+          if (tries++ < BG_MAX_RETRY) { setTimeout(attempt, BG_RETRY_MS); return }
+          // 超时仍忙 → fail-open 照弹
+        }
+      } catch { /* fail-open */ }
+      if (gen !== bgGenerationNow(sid)) return
+      // 重新求值门控（flush 时用当时的状态，不用调度时快照）
+      if (!shouldDeliver(sid)) return
+      if (shouldSkipAsCompletion('success', sid, Date.now(), highPriorityAt.get(sid), COOLDOWN_MS)) return
+      try {
+        const formatted = makeFormatted()
+        void deliverTyped(formatted, { sessionId: sid })
+      } catch { /* fail-open */ }
+    }
+    void attempt()
+  }
+
+  // 审批 toast 的按钮/回跳参数统一构造。批准令牌只有在拿到 tool/call 参数时才签发；
+  // 参数缺失就 fail-closed 不出批准按钮（绝不盲批）。
+  const buildApprovalToast = (pendingKey) => {
+    const p = pendingApprovals.get(pendingKey) || {}
+    const askedId = p.askedId
+    const sid = p.sessionId
+    const callId = typeof pendingKey === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(pendingKey) ? pendingKey : ''
+    const argsRec = callId ? toolArgs.get(callId) : null
+    const toolName = String(p.toolName || '')
+    const preview = argsRec ? commandPreview(argsRec.raw) : ''
+    // 🔴 看不到实际命令就不签发批准令牌、不显示批准按钮（防止盲批）
+    const binding = (preview && argsRec && typeof askedId === 'string' && typeof sid === 'string'
+      && /^[A-Za-z0-9_.-]{1,80}$/.test(toolName) && /^[a-f0-9]{16}$/.test(argsRec.hash))
+      ? { callId, sessionId: sid, toolName, argsHash: argsRec.hash }
+      : null
+    let token = ''
+    let approveToken = ''
+    if (APPROVAL_BUTTONS && typeof askedId === 'string') {
+      token = rejectStore.issue(askedId, REJECT_TOKEN_TTL_MS)
+      // 🔴 高级开关默认关：没打开就绝不签发批准令牌，toast 上不会出现批准按钮。
+      if (binding && APPROVE_ENABLED) approveToken = approveStore.issue(askedId, APPROVE_TOKEN_TTL_MS, binding)
+    }
+    const actionsXml = token
+      ? buildDecisionActionXml({ askedId, token, approveToken, binding })
+      : (APPROVAL_BUTTONS ? buildFocusActionXml() : '')
+    let launch = 'dsh://open'
+    if (CLICK_ENABLED && typeof sid === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(sid)) {
+      const navToken = navVerifier.issue()
+      if (navToken) {
+        launch = 'dshnotify://act?op=open&t=' + encodeURIComponent(navToken) + '&k=' + encodeURIComponent(sid)
+      }
+    }
+    return { actionsXml, launch, preview }
+  }
+
+  const fireApprovalNotice = (info) => {
+    const key = info.callId || info.toolName || 'unknown'
+    if (pendingApprovals.has(key)) return // asked 与 request 可能都触发，去重
+    diag('approval notice fired: ' + JSON.stringify({ key, toolName: info.toolName }))
+    pendingApprovals.set(key, {
+      key,
+      toolName: info.toolName || 'tool',
+      reason: typeof info.reason === 'string' ? info.reason : '',
+      at: Date.now(),
+      sessionId: info.sessionId,
+      askedId: info.id,
+    })
+    // 门控在 fire() 里求值（grace 后状态可能已变）；审批仍记 pending——绝不静默丢弃请求。
+    // approval/asked.reason 含 "escalate sandbox to danger-full-access: ..." → formatApproval 翻成人话
+    const formatted = formatApproval(info.toolName, info.reason)
+    const fire = () => {
+      // 宽限期内用户可能已裁决（pending 被 decided 删除）→ 不再弹
+      if (!pendingApprovals.has(key)) { diag('approval toast skipped: already decided during grace'); return }
+      // answerer 先到时没有 sessionId；6s 后 approval/asked 已把它补进 pending——
+      // 必须从 pending 取最新值，否则焦点门控拿到 undefined 会 fail-open（在会话里也弹）。
+      const sid = pendingApprovals.get(key)?.sessionId ?? info.sessionId
+      if (!shouldDeliver(sid)) {
+        // 修审计"漏报"：若仅因焦点抑制（用户在场），挂起，等离开后补发；静音抑制不挂起。
+        const now = Date.now()
+        const quietActive = isQuietNow(now, QUIET_START, QUIET_END)
+        if (isFocusSuppressed(now, focusState, quietActive, snoozeUntil, ALWAYS_NOTIFY, sid)) {
+          suppressedApprovals.set(key, { formatted, sid, at: now })
+          diag('approval toast parked (in-session), will deliver on away')
+        }
+        return
+      }
+      // 审批按钮（默认关）：拒绝 + 去 DSH 确认；拿到实际参数时才追加「批准一次」。
+      const { actionsXml, launch, preview } = buildApprovalToast(key)
+      const shown = preview ? { ...formatted, body: (formatted.body + ' · 将执行：' + preview).slice(0, 140) } : formatted
+      void deliverTyped(shown, {
+        onDelivered: () => markHighPriority(sid),
+        sticky: true, // 审批：驻留到用户处理，别几秒就滑走
+        sessionId: sid,
+        launch,
+        ...(actionsXml ? { actionsXml } : {}),
+      })
+    }
+    if (APPROVAL_GRACE_MS > 0) setTimeout(fire, APPROVAL_GRACE_MS)
+    else fire()
+  }
+  // answerer 仅作备用观察（可能被截胡，不依赖它）：只补 pending，不重复弹 toast
+  const notifyApproval = (req) => {
+    diag('approval/request(answerer, may be pre-empted): ' + JSON.stringify({ callId: req?.callId, toolName: req?.toolName }))
+    if (!req?.callId || !pendingApprovals.has(req.callId)) {
+      fireApprovalNotice({ callId: req?.callId, toolName: req?.toolName, reason: req?.reason })
+    }
+    return Promise.resolve()
+  }
+  const logWarn = (msg, err) => {
+    try { ctx.logger.warn('[dsh-notification] ' + msg, err) } catch { /* logger 缺失也不能抛 */ }
+  }
+  // 审批"拒绝"通道（用户已授权推翻方案 A）：prepend 排在所有内置 answerer 前。
+  // 只对"本插件弹了带拒绝按钮的 toast"的请求生效；其余一律 next()，零行为变化。
+  // 🔴 只在原 waterfall 内返回 'rejected'；绝不调用 ctx.approval.decide/request（会重复审计）。
+  // next() 立即启动原链（应用内卡片照常显示），所以没有任何审批会卡住等 toast 点击。
+  ctx.on('approval/request', (req, next) => {
+    try {
+      const key = req?.callId
+      // 🔴 不能要求 pendingApprovals 已存在：answerer 常常先于 approval/asked 事件运行，
+      // 之前这里直接 next() 导致 waiter 永不创建（点击后 waiters=0）。
+      if (!key || !APPROVAL_BUTTONS) return next()
+      const askedId = pendingApprovals.get(key)?.askedId
+      // 🔴 不要求 waiters 已非空：这里就是创建 waiter 的地方。
+      //    之前 `waiters.length === 0 → next()` 让否决分支成为死代码（对抗审查 P0）。
+      // askedId 可能还没出现，先用 callId 建 waiter；asked 事件到达后再把同一数组挂到 askedId。
+      const waiterKey = askedId || key
+      let waiters = rejectWaiters.get(waiterKey)
+      if (!Array.isArray(waiters)) { waiters = []; rejectWaiters.set(waiterKey, waiters) }
+      if (waiterKey !== key) rejectWaiters.set(key, waiters)
+      let approvers = approveWaiters.get(waiterKey)
+      if (!Array.isArray(approvers)) { approvers = []; approveWaiters.set(waiterKey, approvers) }
+      if (waiterKey !== key) approveWaiters.set(key, approvers)
+      const ui = Promise.resolve().then(next) // 只调一次 next()
+      const veto = new Promise((resolve) => { waiters.push(resolve) })
+      // 🔴 无条件创建 waiter：审批请求到达时 toast 还没弹（6s 宽限），不能在这时用
+      // "是否已签发令牌"做时序闸门，否则批准承诺会被丢弃、按钮点了无效。
+      // 真正的闸门是 onAction 里的 validateApproveAction（令牌只在双开关+绑定合法时签发）。
+      const grant = new Promise((resolve) => { approvers.push(resolve) })
+      return Promise.race([
+        ui,
+        veto.then(() => {
+          // 通知里点了拒绝：顺手把已经弹出来的应用内卡片收掉（否则它挂着等一次永远不会发生的点击）
+          dismissInAppApproval(req)
+          return 'rejected'
+        }),
+        grant.then(() => {
+          // 通知里点了「批准一次」：同样收掉应用内卡片；裁决只在原 waterfall 内兑现。
+          dismissInAppApproval(req)
+          return 'allowed-once'
+        }),
+      ])
+    } catch { return next() } // fail-open：异常一律透传
+  }, { prepend: true })
+
+  ctx.on('approval/request', makeApprovalAnswerer(notifyApproval, logWarn))
+
+  ctx.on('session/event', (session, event) => {
+    try {
+      // 子代理过滤：主会话通知已覆盖子代理工作，子代理自己不弹（避免重复打扰）。
+      // 但 approval/asked 仍要处理：answerer 可能已为子代理建了 pending，
+      // 不清掉的话 6s 宽限后会弹一条没有 sessionId 的 toast（焦点门控 fail-open → 在会话里也弹）。
+      const subagent = isSubagent(session)
+      if (subagent && event.type !== 'approval/asked') return
+      // 审批事件关联（源码实证 2026-10-15）：
+      //   approval/asked   事件 = { id: UUID, callId?, toolName, reason? }
+      //   approval/decided 事件 = { id: UUID, outcome }   ← 没有 callId
+      //   approval/request req  = { toolName, callId, reason?, ... }  ← 没有 id
+      // 所以：ask/request 只能用 callId 关联；decided 只能用 askedId(UUID) 反查。
+      // callId 可选：缺失时用 toolName 兜底 key（notifyApproval 里已这么存）。
+      if (event.type === 'approval/asked') {
+        const callId = event.data?.callId
+        // 子代理审批：answerer 路径拿不到 session.header，只能靠这里清掉它建的 pending
+        if (subagent) {
+          const k = (callId !== undefined && pendingApprovals.has(callId)) ? callId
+            : (event.data?.toolName && pendingApprovals.has(event.data.toolName) ? event.data.toolName : undefined)
+          if (k !== undefined) pendingApprovals.delete(k)
+          return
+        }
+        const key = (callId !== undefined && pendingApprovals.has(callId))
+          ? callId
+          : (event.data?.toolName && pendingApprovals.has(event.data.toolName) ? event.data.toolName : undefined)
+        if (key !== undefined) {
+          // answerer 先收到过：补 askedId + sessionId
+          const p = pendingApprovals.get(key)
+          p.askedId = event.data?.id
+          p.sessionId = session?.id
+          if (typeof event.data?.reason === 'string') p.reason = event.data.reason
+          // 拒绝通道：askedId 一出现就登记 waiter，answerer 紧接着就会被 waterfall 调用。
+          // 只在没有登记过时才建空数组：若 answerer 已经先塞进 resolve，这里覆盖会把否决指针冲掉。
+          if (APPROVAL_BUTTONS && typeof p.askedId === 'string') {
+            // answerer 可能已用 callId 建好 waiter；把同一数组挂到 askedId，按钮点击才能兑现
+            const linkedReject = rejectWaiters.get(key)
+            if (Array.isArray(linkedReject) && linkedReject.length) rejectWaiters.set(p.askedId, linkedReject)
+            else if (!rejectWaiters.has(p.askedId)) rejectWaiters.set(p.askedId, [])
+            const linkedApprove = approveWaiters.get(key)
+            if (Array.isArray(linkedApprove) && linkedApprove.length) approveWaiters.set(p.askedId, linkedApprove)
+            else if (!approveWaiters.has(p.askedId)) approveWaiters.set(p.askedId, [])
+          }
+        } else {
+          // 🔴 关键：answerer 被截胡时，asked 是唯一信号——用它新建 pending 并弹 toast
+          diag('approval/asked as primary source (answerer was pre-empted): ' + JSON.stringify({ id: event.data?.id, callId, toolName: event.data?.toolName }))
+          fireApprovalNotice({
+            id: event.data?.id,
+            callId,
+            toolName: event.data?.toolName,
+            reason: event.data?.reason,
+            sessionId: session?.id,
+          })
+          if (APPROVAL_BUTTONS && typeof event.data?.id === 'string' && !rejectWaiters.has(event.data.id)) rejectWaiters.set(event.data.id, [])
+          if (APPROVAL_BUTTONS && typeof event.data?.id === 'string' && !approveWaiters.has(event.data.id)) approveWaiters.set(event.data.id, [])
+        }
+        return
+      }
+      if (event.type === 'approval/decided') {
+        const id = event.data?.id
+        // decided 不带 callId → 用 askedId 线性反查；先记下 callId 再删 pending
+        const decidedKeys = []
+        for (const [key, p] of pendingApprovals) {
+          if (p.askedId === id) { decidedKeys.push(key); pendingApprovals.delete(key); break }
+        }
+        // 拒绝/批准通道收口：裁决后令牌和 waiter（askedId + callId 两种键）立即失效
+        if (typeof id === 'string') {
+          rejectWaiters.delete(id)
+          approveWaiters.delete(id)
+          for (const key of decidedKeys) { rejectWaiters.delete(key); approveWaiters.delete(key) }
+          try { rejectStore.revokeKey(id) } catch { /* ignore */ }
+          try { approveStore.revokeKey(id) } catch { /* ignore */ }
+        }
+        return
+      }
+      // needs-input：DSH 没有专用提问事件，唯一信号是 tool/call + 工具名。
+      // 官方 UI 同款分类（dsh-client-ui-chat/lib/client.js:10516）：ask_user_question /
+      // request_user_input 是提问，exit_plan_mode 是计划审阅。旧版阻塞式提问也走 tool/call。
+      if (event.type === 'tool/call') {
+        // 批准按钮的参数来源：按 callId 记录下来（approval/asked 本身没有参数）。
+        rememberToolArgs(event.data?.callId, event.data?.arguments)
+        const name = event.data?.name
+        const isQuestion = name === 'ask_user_question' || name === 'request_user_input'
+        const isPlan = name === 'exit_plan_mode'
+        if (!isQuestion && !isPlan) return
+        const sid = session?.id
+        if (!sid) return
+        const callId = event.data?.callId
+        // callId 可能缺失（旧版提问）→ 用 toolName 兜底，避免同会话多个无 callId 提问被误去重（修审计 E）
+        const key = dedupeKey('need', sid, callId || name)
+        if (isDuplicate(key)) return
+        let questions, detail
+        try {
+          const args = JSON.parse(event.data?.arguments || '{}')
+          questions = args.questions || args.question
+          detail = args.plan || args.detail
+        } catch { /* args 不是 JSON：fail-open，用兜底文案 */ }
+        // 计划审阅取 plan 的首个 # 标题行；普通提问取 questions[0].question。
+        if (isPlan && typeof detail === 'string') {
+          const heading = detail.split('\n').find(l => /^\s*#\s+/.test(l))
+          questions = [{ question: (heading || detail).replace(/^\s*#+\s*/, '').slice(0, 140) }]
+        }
+        // 统一门控（同审批）：在场/静音时不弹 OS toast（应用内提问卡片照常显示）。
+        if (!shouldDeliver(sid)) return
+        const title = session?.header?.title || 'DSH'
+        const formatted = formatNeedsInput(title, questions, name, isPlan)
+        void deliverTyped(formatted, { onDelivered: () => markHighPriority(sid), sessionId: sid })
+        return
+      }
+
+      if (event.type === 'assistant/message') {
+        const text = extractText(event.data?.message)
+        if (!text) return
+        const turn = event.data?.turn
+        const sid = session?.id
+        if (!sid) return
+        const prev = drafts.get(sid)
+        // 同一轮多条 assistant/message 取最后一个有文本的（与官方折叠逻辑一致）
+        if (!prev || prev.turn !== turn || text.length >= prev.text.length) {
+          drafts.set(sid, { turn, text })
+        }
+        return
+      }
+
+      if (event.type === 'turn/end') {
+        const reason = event.data?.reason
+        const sid = session?.id
+        if (!sid) return
+        // 一轮回复结束 = 新的空闲起点（对齐 Claude idle_prompt：完成回复后才计时）
+        if (idleEnabled && reason?.kind === 'completed') idleTracker.markActivity()
+        const draft = drafts.get(sid)
+        drafts.delete(sid) // 无论哪种 reason 都清草稿，避免串到下一轮
+        const turn = event.data?.turn
+        const kind = reason?.kind
+        // 判定是否值得提醒：completed 正常弹；error/max-tokens/blocked/未知kind 必弹；
+        // aborted 仅 hook 类（如账号登出）弹；interrupted/forked/user-abort 不弹。
+        const isCompleted = kind === 'completed'
+        const isProblem = kind === 'error' || kind === 'max-tokens' || kind === 'blocked'
+          || (kind === 'aborted' && reason?.reason?.kind === 'hook')
+          || !['completed', 'aborted', 'interrupted', 'forked'].includes(kind)
+        if (!isCompleted && !isProblem) return
+        const key = dedupeKey(isCompleted ? 'done' : 'problem', sid, turn)
+        if (isDuplicate(key)) return
+        // 统一门控（静音 > 焦点 > ALWAYS_NOTIFY）；在场/静音时不弹，其余 fail-open 照弹。
+        if (!shouldDeliver(sid)) return
+        // 同步冷却窗：完成通知若在同会话最近 5s 内有高优先级活动则跳过（审批/提问/错误赢）。
+        // 注意：isDuplicate 的 key 已在上面消费——被焦点/静音/冷却抑制的事件不补发（行业惯例）。
+        if (isCompleted) {
+          if (shouldSkipAsCompletion('success', sid, Date.now(), highPriorityAt.get(sid), COOLDOWN_MS)) return
+        }
+        // 注意（修审计 B）：错误类不再标记高优先级——错误后重试成功应正常弹完成，
+        // 否则用户只看到错误、永远看不到成功。冷却窗只服务于"审批/提问压完成"。
+        const title = session?.header?.title || 'DSH'
+        const draftText = draft?.text || '任务已完成'
+        if (isCompleted) {
+          // 完成通知：等后台排空再弹（DSH 版 held-back Stop），回调里重求值门控。
+          deliverCompletionWhenIdle(sid, () => formatCompletion(title, draftText.slice(0, 200)))
+        } else {
+          // 错误类：高优先级，立即投递（不等待后台）
+          const formatted = formatTurnProblem(reason, title, draft?.text)
+          void deliverTyped(formatted, { sessionId: sid })
+        }
+      }
+    } catch {
+      // 通知逻辑绝不 throw 进 cordis fiber
+    }
+  })
+
+  ctx.on('session/disposed', (session) => {
+    bg.drop(session?.id) // 关掉这个会话的待投递，别的会话不受影响（审计 #2）
+    highPriorityAt.delete(session?.id)
+    drafts.delete(session?.id)
+  })
+
+  ctx.effect(() => () => {
+    bg.clear() // 让所有待触发的后台重试回调失效
+    drafts.clear()
+    seen.clear()
+    pendingApprovals.clear()
+    highPriorityAt.clear()
+    suppressedApprovals.clear()
+    rejectWaiters.clear()
+  })
+}
+

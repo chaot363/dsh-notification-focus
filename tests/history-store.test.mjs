@@ -1,0 +1,244 @@
+// origin: opencode-agent/hy4-flash-free | 2026-11-27T09:08:48+08:00 | 测试：通知历史本地存储（fail-open / 白名单 / 原子写 / 截断 / 保留期）
+
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { dirname, resolve } from 'node:path'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const storePath = resolve(here, '..', 'history-store.js')
+const mod = await import('file://' + storePath.replace(/\\/g, '/'))
+
+const { createHistoryStore, VALID_KINDS, DEFAULT_MAX_ITEMS, DEFAULT_RETENTION_DAYS } = mod
+const TARGET = path.resolve('/virtual-store', 'dsh-notification', 'history.json')
+const NOW = 1000000
+const WHITELIST = ['kind', 'sessionId', 'subtitle', 'title', 'ts']
+
+// 内存 fs 替身：记录操作顺序，绝不碰真实磁盘（写法对齐 state-store.test.mjs）。
+function createMemFs(initial = {}) {
+  const files = new Map(Object.entries(initial))
+  const ops = []
+  const missing = (p) => {
+    const e = new Error('ENOENT: ' + p)
+    e.code = 'ENOENT'
+    return e
+  }
+  return {
+    files,
+    ops,
+    async readFile(p) {
+      ops.push(['read', String(p)])
+      if (!files.has(String(p))) throw missing(p)
+      return files.get(String(p))
+    },
+    async writeFile(p, data) {
+      ops.push(['write', String(p), String(data)])
+      files.set(String(p), String(data))
+    },
+    async rename(from, to) {
+      ops.push(['rename', String(from), String(to)])
+      if (!files.has(String(from))) throw missing(from)
+      files.set(String(to), files.get(String(from)))
+      files.delete(String(from))
+    },
+    async mkdir() { ops.push(['mkdir']) },
+    async unlink(p) {
+      ops.push(['unlink', String(p)])
+      if (!files.has(String(p))) throw missing(p)
+      files.delete(String(p))
+    },
+  }
+}
+const mk = (initial = {}, extra = {}) => createHistoryStore({
+  fs: createMemFs(initial), path, filePath: TARGET, now: () => NOW, ...extra,
+})
+
+// 1. load 空 / 损坏 / 非对象文件一律 fail-open 回 {v:1, items:[]}，永不 throw
+test('load fails open on missing, corrupt, empty and non-object files', async () => {
+  for (const raw of [undefined, '{bad json', '', 'null', '[]', '"just a string"', '{"items":"not-array"}']) {
+    const initial = raw === undefined ? {} : { [TARGET]: raw }
+    const store = mk(initial)
+    assert.deepEqual(await store.load(), { v: 1, items: [] }, 'raw=' + raw)
+    assert.deepEqual(store.list(), [], 'memory stays empty, raw=' + raw)
+  }
+  const fsFail = createMemFs()
+  fsFail.readFile = async () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }) }
+  assert.deepEqual(
+    await createHistoryStore({ fs: fsFail, path, filePath: TARGET, now: () => NOW }).load(),
+    { v: 1, items: [] },
+    'read permission error fails open',
+  )
+})
+
+// 2. 合法项 add → load 往返一致
+test('add legal item then load round-trips', async () => {
+  const fs = createMemFs()
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+  const item = { ts: NOW - 1000, kind: 'success', title: 'Done', subtitle: 'all good', sessionId: 'abc_123' }
+  assert.equal(await store.add(item), true)
+  assert.deepEqual(store.list(), [item])
+  assert.deepEqual(await store.load(), { v: 1, items: [item] })
+  assert.equal(fs.files.has(TARGET), true)
+  assert.ok(![...fs.files.keys()].some(k => k.includes('.tmp-')), 'no leftover temp file')
+})
+
+// 3. 未知字段（含 token/key/secret）被丢弃；磁盘上已有的也不外泄
+test('unknown fields including credentials are dropped', async () => {
+  const fs = createMemFs()
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+  const dirty = {
+    ts: NOW, kind: 'error', title: 'oops', subtitle: 'detail', sessionId: 's1',
+    token: 'sk-SECRET', apiKey: 'ghp_SECRET', secret: 'AKIASECRET', password: 'hunter2',
+    nested: { key: 'sk-NESTED' },
+  }
+  assert.equal(await store.add(dirty), true)
+  assert.deepEqual(Object.keys(store.list()[0]).sort(), WHITELIST)
+  const raw = fs.files.get(TARGET)
+  assert.ok(!/sk-|ghp_|AKIA|hunter2/.test(raw), 'no credential-like string written')
+
+  const fs2 = createMemFs({ [TARGET]: JSON.stringify({ v: 1, items: [dirty] }) })
+  const loaded = await createHistoryStore({ fs: fs2, path, filePath: TARGET, now: () => NOW }).load()
+  assert.deepEqual(Object.keys(loaded.items[0]).sort(), WHITELIST)
+  assert.ok(!/sk-|ghp_|AKIA|hunter2/.test(JSON.stringify(loaded)))
+})
+
+// 4. kind 非法被拒：add 返回 false 且不落盘、不改内存
+test('invalid kind is rejected', async () => {
+  for (const kind of ['bogus', 'Success', '', 42, undefined]) {
+    const fs = createMemFs()
+    const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+    assert.equal(await store.add({ ts: NOW, kind, title: 'x', subtitle: 'y' }), false, 'kind=' + String(kind))
+    assert.deepEqual(store.list(), [])
+    assert.equal(fs.files.has(TARGET), false)
+  }
+  assert.deepEqual(VALID_KINDS, ['success', 'approval', 'needs-input', 'error', 'idle'])
+  assert.equal(Object.isFrozen(VALID_KINDS), true)
+})
+
+// 5. 超长 title / subtitle 被截断到 200 / 300 字
+test('overlong title and subtitle are truncated', async () => {
+  const fs = createMemFs()
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+  const title = 'T'.repeat(250)
+  const subtitle = 'S'.repeat(400)
+  assert.equal(await store.add({ ts: NOW, kind: 'idle', title, subtitle }), true)
+  const item = store.list()[0]
+  assert.equal(item.title.length, 200)
+  assert.equal(item.subtitle.length, 300)
+  assert.equal(item.title, title.slice(0, 200))
+  assert.equal(item.subtitle, subtitle.slice(0, 300))
+  assert.deepEqual((await store.load()).items[0], item)
+})
+
+// 6. sessionId 形状非法被忽略（项仍写入），合法形状保留
+test('invalid sessionId shape is ignored, valid shape kept', async () => {
+  for (const sid of ['bad id!', 'x'.repeat(201), 42, { evil: 1 }, '', 'a/b']) {
+    const store = mk()
+    assert.equal(await store.add({ ts: NOW, kind: 'approval', title: 'a', subtitle: 'b', sessionId: sid }), true)
+    assert.ok(!('sessionId' in store.list()[0]), 'sid=' + String(sid))
+  }
+  const store = mk()
+  await store.add({ ts: NOW, kind: 'approval', title: 'a', subtitle: 'b', sessionId: 'A_b:1.2-3' })
+  assert.equal(store.list()[0].sessionId, 'A_b:1.2-3')
+})
+
+// 7. ts 严格校验：非法整数 / 未来超过 60s 一律拒
+test('ts must be a finite in-range integer', async () => {
+  for (const ts of [1.5, NaN, Infinity, '123', -1, NOW + 60001]) {
+    const store = mk()
+    assert.equal(await store.add({ ts, kind: 'success', title: 'a', subtitle: 'b' }), false, 'ts=' + String(ts))
+    assert.deepEqual(store.list(), [])
+  }
+  const store = mk()
+  assert.equal(await store.add({ ts: NOW + 60000, kind: 'success', title: 'a', subtitle: 'b' }), true)
+})
+
+// 8. 超过 maxItems 时截断最旧项（内存与磁盘一致）
+test('exceeding maxItems truncates oldest', async () => {
+  const fs = createMemFs()
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW, maxItems: 3 })
+  for (let i = 0; i < 5; i++) {
+    assert.equal(await store.add({ ts: NOW - 100 + i, kind: 'success', title: 't' + i, subtitle: 's' }), true)
+  }
+  assert.deepEqual(store.list().map(i => i.title), ['t4', 't3', 't2'])
+  assert.deepEqual((await store.load()).items.map(i => i.title), ['t4', 't3', 't2'])
+  assert.equal(DEFAULT_MAX_ITEMS, 200)
+})
+
+// 9. 超过 retentionDays 的项在 load 时被过滤，按 ts 降序
+test('items older than retentionDays are filtered on load, sorted descending', async () => {
+  const old = NOW - 8 * 86400000
+  const recent = NOW - 1000
+  const fs = createMemFs({ [TARGET]: JSON.stringify({ v: 1, items: [
+    { ts: old, kind: 'success', title: 'old', subtitle: '' },
+    { ts: recent, kind: 'error', title: 'recent', subtitle: '' },
+  ] }) })
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW, retentionDays: 7 })
+  const loaded = await store.load()
+  assert.deepEqual(loaded.items.map(i => i.title), ['recent'])
+  assert.equal(DEFAULT_RETENTION_DAYS, 7)
+})
+
+// 10. clear 写空列表（不删文件），内存清空，之后 load 也为空
+test('clear writes empty list and empties memory', async () => {
+  const fs = createMemFs()
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+  await store.add({ ts: NOW, kind: 'success', title: 'a', subtitle: 'b' })
+  assert.equal(store.list().length, 1)
+  assert.equal(await store.clear(), true)
+  assert.deepEqual(store.list(), [])
+  assert.equal(fs.files.has(TARGET), true, 'file kept, not deleted')
+  assert.deepEqual(JSON.parse(fs.files.get(TARGET)), { v: 1, items: [] })
+  assert.deepEqual(await store.load(), { v: 1, items: [] })
+})
+
+// 11. 写入失败（mock 抛错）返回 false 且不 throw，内存不变、临时文件清理
+test('write failure returns false without throwing', async () => {
+  const fs = createMemFs({ [TARGET]: JSON.stringify({ v: 1, items: [
+    { ts: NOW, kind: 'success', title: 'keep', subtitle: '' },
+  ] }) })
+  fs.writeFile = async () => { throw new Error('disk full') }
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+  await store.load() // 先把磁盘基线读进内存，再验证写失败不改内存
+  assert.equal(await store.add({ ts: NOW + 1, kind: 'error', title: 'new', subtitle: '' }), false)
+  assert.deepEqual(store.list().map(i => i.title), ['keep'], 'memory unchanged on failure')
+  assert.equal(await store.clear(), false, 'clear also fails open')
+  assert.deepEqual(store.list().map(i => i.title), ['keep'])
+  assert.ok(![...fs.files.keys()].some(k => k.includes('.tmp-')), 'temp cleaned')
+
+  const fs2 = createMemFs()
+  let failRename = false
+  const origRename = fs2.rename.bind(fs2)
+  fs2.rename = async (...args) => {
+    if (failRename) throw new Error('disk full on rename')
+    return origRename(...args)
+  }
+  const store2 = createHistoryStore({ fs: fs2, path, filePath: TARGET, now: () => NOW })
+  await store2.add({ ts: NOW, kind: 'success', title: 'a', subtitle: 'b' })
+  failRename = true
+  assert.equal(await store2.add({ ts: NOW + 1, kind: 'error', title: 'c', subtitle: 'd' }), false)
+  assert.ok(![...fs2.files.keys()].some(k => k.includes('.tmp-')), 'temp cleaned after rename failure')
+})
+
+// 12. list() 返回降序副本，外部修改不影响内部
+test('list returns a descending copy', async () => {
+  const store = mk()
+  await store.add({ ts: NOW - 10, kind: 'success', title: 'older', subtitle: '' })
+  await store.add({ ts: NOW, kind: 'error', title: 'newer', subtitle: '' })
+  const snapshot = store.list()
+  assert.deepEqual(snapshot.map(i => i.title), ['newer', 'older'])
+  snapshot.length = 0
+  assert.equal(store.list().length, 2)
+})
+
+// 13. 默认路径可在仓库外，且 filePath 可注入
+test('default path is outside repo and injectable', () => {
+  const p = mod.resolveDefaultPath(path, { LOCALAPPDATA: 'C:\\Users\\T\\AppData\\Local' }, 'win32')
+  assert.equal(p, path.join('C:\\Users\\T\\AppData\\Local', 'dsh-notification', 'history.json'))
+  assert.ok(!p.toLowerCase().includes('projects'))
+  const p2 = mod.resolveDefaultPath(path, { XDG_DATA_HOME: '/home/t/.local/share' }, 'linux')
+  assert.equal(p2, path.join('/home/t/.local/share', 'dsh-notification', 'history.json'))
+  const store = createHistoryStore({ fs: createMemFs(), path, filePath: 'D:\\elsewhere\\history.json' })
+  assert.equal(store.filePath, 'D:\\elsewhere\\history.json')
+})

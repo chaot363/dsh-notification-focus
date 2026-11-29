@@ -1,0 +1,59 @@
+# origin: opencode-agent/hy4-flash-free | 2026-11-27T09:08:33+08:00 | Speak notification text via System.Speech (env-only input).
+#
+# Purpose: read DSH_NOTIFICATION_TTS_TEXT (pure-ASCII \uXXXX escapes), decode it to Unicode,
+# and speak it once through System.Speech.Synthesis.SpeechSynthesizer. An optional
+# DSH_NOTIFICATION_TTS_VOICE selects an installed voice by exact VoiceInfo.Name; when the voice
+# is unknown, the script degrades silently to the system default instead of failing.
+#
+# Why ASCII-only: PowerShell 5.1 decodes a BOM-less script as GBK, so any non-ASCII byte here
+# would corrupt the lines after it. Keeping this file plain ASCII removes the BOM requirement.
+#
+# -List only prints installed voice names (one per line, stdout) and never speaks.
+# No network, no credential reads, no URL execution, no registry writes, no popups.
+# Text never comes from the command line: environment variables are the only input channel.
+# Exit codes: 0 = spoken / empty text / listed, 3 = speech engine error.
+param([switch]$List)
+
+$ErrorActionPreference = 'Stop'
+
+function Decode-UE([string]$s) {
+  if ([string]::IsNullOrEmpty($s)) { return '' }
+  return [regex]::Replace($s, '\\u([0-9a-fA-F]{4})', {
+    param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16)
+  })
+}
+
+try {
+  Add-Type -AssemblyName System.Speech
+  $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
+
+  if ($List) {
+    foreach ($iv in $synth.GetInstalledVoices()) {
+      [Console]::WriteLine($iv.VoiceInfo.Name)
+    }
+    $synth.Dispose()
+    exit 0
+  }
+
+  $text = Decode-UE $env:DSH_NOTIFICATION_TTS_TEXT
+  if ([string]::IsNullOrEmpty($text)) {
+    $synth.Dispose()
+    exit 0
+  }
+
+  $voice = $env:DSH_NOTIFICATION_TTS_VOICE
+  if ($voice) {
+    $found = $false
+    foreach ($iv in $synth.GetInstalledVoices()) {
+      if ($iv.VoiceInfo.Name -ceq $voice) { $found = $true; break }
+    }
+    # Unknown voice: ignore it silently and keep the system default.
+    if ($found) { $synth.SelectVoice($voice) }
+  }
+
+  $synth.Speak($text)
+  $synth.Dispose()
+  exit 0
+} catch {
+  exit 3
+}

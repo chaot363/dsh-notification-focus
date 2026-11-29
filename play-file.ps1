@@ -1,0 +1,67 @@
+# origin: opencode-agent/hy4-flash-free | 2026-11-27T09:08:33+08:00 | Play one local audio file (env-only input).
+#
+# Purpose: play a single local notification sound named by DSH_NOTIFICATION_AUDIO_FILE.
+# The path is validated strictly before playback: length, extension whitelist, existence as a
+# real file, and explicit rejection of UNC paths, URL schemes, wildcards, quotes and control
+# characters. Invalid input exits 2; playback failure exits 3.
+#
+# Only local files are played. No network, no URL execution, no credential reads, no registry
+# writes, no popups. Text never comes from the command line: env vars are the only input.
+#
+# Why ASCII-only: PowerShell 5.1 decodes a BOM-less script as GBK, so any non-ASCII byte here
+# would corrupt the lines after it. Keeping this file plain ASCII removes the BOM requirement.
+#
+# Exit codes: 0 = played, 2 = invalid path, 3 = playback failed.
+param()
+
+$ErrorActionPreference = 'Stop'
+
+$path = $env:DSH_NOTIFICATION_AUDIO_FILE
+$ext = ''
+
+try {
+  if ([string]::IsNullOrEmpty($path)) { exit 2 }
+  if ($path.Length -gt 4096) { exit 2 }
+  if ($path.StartsWith('\\')) { exit 2 }
+  if ($path.Contains('://')) { exit 2 }
+  if ($path.Contains('*') -or $path.Contains('?')) { exit 2 }
+  # Quotes (double and single) and C0/DEL control characters must never reach a file API.
+  if ($path -match '[\x00-\x1f\x7f\x22\x27]') { exit 2 }
+
+  $ext = [System.IO.Path]::GetExtension($path).ToLowerInvariant()
+  $allowed = @('.wav', '.mp3', '.m4a', '.wma', '.aac', '.flac')
+  if ($allowed -notcontains $ext) { exit 2 }
+
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { exit 2 }
+  $item = Get-Item -LiteralPath $path -ErrorAction Stop
+  if ($item.PSIsContainer) { exit 2 }
+} catch {
+  exit 2
+}
+
+try {
+  [void][Windows.Media.Playback.MediaPlayer, Windows.Media.Playback, ContentType = WindowsRuntime]
+  [void][Windows.Media.Core.MediaSource, Windows.Media.Core, ContentType = WindowsRuntime]
+  $player = New-Object Windows.Media.Playback.MediaPlayer
+  $player.Source = [Windows.Media.Core.MediaSource]::CreateFromUri((New-Object System.Uri($path)))
+  $player.Play()
+  # Cap the wait at five seconds so a long file cannot hang the notification host.
+  Start-Sleep -Milliseconds 5000
+  $player.Dispose()
+  exit 0
+} catch {
+  # WinRT projections are missing on some systems; .wav has a managed fallback.
+  if ($ext -eq '.wav') {
+    try {
+      $sound = New-Object System.Media.SoundPlayer $path
+      $sound.Play()
+      Start-Sleep -Milliseconds 5000
+      $sound.Stop()
+      $sound.Dispose()
+      exit 0
+    } catch {
+      exit 3
+    }
+  }
+  exit 3
+}

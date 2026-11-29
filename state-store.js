@@ -1,0 +1,344 @@
+// origin: opencode-agent/hy4-flash-free | 2026-11-26T11:29:12+08:00 | 设置持久化模块：fail-open 读取 / 原子写入（已接入 index.js 的 load/config/动作通道）
+
+// 设计目标（详见 docs/SETTINGS-PERSISTENCE.md）：
+//   1. 绝不 throw：文件损坏、权限不足、路径不对一律回退默认值/当前值；
+//   2. 只存白名单字段（enabled/types/sounds/quiet/snoozeUntil/mutedSessions），不存任何凭据；
+//   3. 原子写：临时文件 + rename，且写入串行化，不留半截 JSON；
+//   4. 严格 schema：逐字段校验，非法字段单独丢弃，不整份作废；
+//   5. 默认不接入：本模块只提供能力，集成指引写文档，index.js 保持原样。
+
+import * as nodeFs from 'node:fs'
+import * as nodePath from 'node:path'
+import { homedir } from 'node:os'
+
+export const SCHEMA_VERSION = 1
+
+// 与 index.js 的 VALID / SOUND_CHOICES 对齐（只读常量，来自该分支的 main 8634797）
+export const VALID_TYPES = Object.freeze(['success', 'approval', 'needs-input', 'error', 'idle'])
+export const SOUND_CHOICES = Object.freeze([
+  'Notification.Default', 'Notification.IM', 'Notification.Mail',
+  'Notification.Reminder', 'Notification.LoopingCall', 'Notification.LoopingAlarm',
+  'Notification.LoopingAlarm2', 'Notification.LoopingCall2', 'None',
+])
+
+// 默认值与 index.js 进程内存默认一致：总开关开、类型全开、四种默认音效、无静音、无 snooze。
+export const DEFAULT_STATE = Object.freeze({
+  enabled: true,
+  types: [],
+  sounds: Object.freeze({
+    success: 'Notification.IM',
+    approval: 'Notification.Reminder',
+    'needs-input': 'Notification.Mail',
+    error: 'Notification.Default',
+  }),
+  quiet: Object.freeze({ start: '', end: '' }),
+  snoozeUntil: 0,
+  idleEnabled: false,
+  idleMs: 60 * 1000,
+  approvalGraceMs: 6000,
+  alwaysNotify: false,
+  clickEnabled: false,
+  pauseButtons: false,
+  approvalButtons: false,
+  // 通知内"批准一次"是高级选项，默认关闭：默认只有导航/拒绝，没有授权按钮。
+  approveEnabled: false,
+  ttsEnabled: false,
+  ttsVoice: '',
+  customSounds: Object.freeze({}),
+  historyEnabled: true,
+  // 按会话免打扰（🔔）：sessionId 字符串数组，命中者不弹 toast/不写历史/不播音效。
+  mutedSessions: [],
+})
+
+const VOICE_RE = /^[A-Za-z0-9 .()\-]{0,100}$/
+// 允许中文路径；只挡控制字符/URL/通配符/UNC/引号，要求 Windows 绝对路径
+const LOCAL_PATH_RE = /^[A-Za-z]:[\\\/][^\u0000-\u001f\u007f*?"<>|]+$/
+// 会话 ID 形状与 index.js 的导航/审批键一致；按会话免打扰用它逐元素过滤。
+const SESSION_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/
+const MAX_MUTED_SESSIONS = 200
+
+// 自定义音只接受本地路径的白名单字符；不允许 URL、通配符或引号。
+function validAudioPath(value) {
+  return typeof value === 'string'
+    && value.length <= 4096
+    && LOCAL_PATH_RE.test(value)
+    && !value.includes('://')
+    && !value.startsWith('\\\\')
+    && !/[\u0000-\u001f\u007f*?"<>|]/.test(value)
+}
+
+const HHMM_RE = /^([01]?\d|2[0-3]):([0-5]\d)$/
+const QUIET_RAW_RE = /^(\d{1,2}:\d{2})-(\d{1,2}:\d{2})$/
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
+
+function validHHMM(s) {
+  return typeof s === 'string' && (s === '' || HHMM_RE.test(s))
+}
+
+// quiet 接受两种形状：{start,end} 或 env 风的 'HH:MM-HH:MM'；空串表示关闭。
+function normalizeQuiet(value) {
+  if (typeof value === 'string') {
+    if (value === '') return { start: '', end: '' }
+    const m = QUIET_RAW_RE.exec(value)
+    if (!m || !validHHMM(m[1]) || !validHHMM(m[2])) return null
+    return { start: m[1], end: m[2] }
+  }
+  if (!isPlainObject(value)) return null
+  if (!validHHMM(value.start) || !validHHMM(value.end)) return null
+  return { start: value.start, end: value.end }
+}
+
+// 只保留白名单字段；每个字段独立判断，非法字段丢弃、其余照常保留。
+export function validateState(state) {
+  const out = {}
+  if (!isPlainObject(state)) return out
+
+  if (typeof state.enabled === 'boolean') out.enabled = state.enabled
+
+  if (Array.isArray(state.types)) {
+    const seen = new Set()
+    const types = []
+    for (const t of state.types) {
+      if (typeof t === 'string' && VALID_TYPES.includes(t) && !seen.has(t)) {
+        seen.add(t)
+        types.push(t)
+      }
+    }
+    out.types = types // 空数组合法（= 全开），保留以免被默认值覆盖
+  }
+
+  // 🔔 按会话免打扰：只接受 sessionId 形状的字符串，非法元素单独丢弃、去重、最多 200 个。
+  if (Array.isArray(state.mutedSessions)) {
+    const seen = new Set()
+    const mutedSessions = []
+    for (const sid of state.mutedSessions) {
+      if (typeof sid !== 'string' || !SESSION_ID_RE.test(sid) || seen.has(sid)) continue
+      seen.add(sid)
+      mutedSessions.push(sid)
+      if (mutedSessions.length >= MAX_MUTED_SESSIONS) break
+    }
+    out.mutedSessions = mutedSessions // 空数组合法（= 无人免打扰），保留以免被默认值覆盖
+  }
+
+  if (isPlainObject(state.sounds)) {
+    const sounds = {}
+    // 只遍历白名单 key，天然挡掉 __proto__ / constructor 之类的原型污染
+    for (const k of VALID_TYPES) {
+      if (!Object.prototype.hasOwnProperty.call(state.sounds, k)) continue
+      const v = state.sounds[k]
+      if (typeof v === 'string' && SOUND_CHOICES.includes(v)) sounds[k] = v
+    }
+    // 全无效 → 丢弃整个字段，回退默认音效
+    if (Object.keys(sounds).length > 0) out.sounds = sounds
+  }
+
+  const quiet = normalizeQuiet(state.quiet)
+  if (quiet) out.quiet = quiet
+
+  // 上界必须存在：否则损坏/篡改文件里的 1e300 会让 isSnoozed() 恒真 = 永久静音（对抗审查 P2-2）。
+  // 上限 30 天，远超 snooze 路由自身允许的 1440 分钟。
+  if (Number.isSafeInteger(state.snoozeUntil) && state.snoozeUntil >= 0 && state.snoozeUntil <= 30 * 864e5) {
+    out.snoozeUntil = state.snoozeUntil
+  }
+
+  // 空闲提醒：开关必须 boolean；阈值 1 秒 ~ 24 小时，超界丢弃回默认
+  if (typeof state.idleEnabled === 'boolean') out.idleEnabled = state.idleEnabled
+  const im = Number(state.idleMs)
+  if (state.idleMs !== undefined && Number.isFinite(im) && im >= 1000 && im <= 24 * 60 * 60 * 1000) {
+    out.idleMs = im
+  }
+  const ag = Number(state.approvalGraceMs)
+  if (state.approvalGraceMs !== undefined && Number.isFinite(ag) && ag >= 0 && ag <= 60000) {
+    out.approvalGraceMs = ag
+  }
+  if (typeof state.alwaysNotify === 'boolean') out.alwaysNotify = state.alwaysNotify
+  for (const key of ['clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'historyEnabled']) {
+    if (typeof state[key] === 'boolean') out[key] = state[key]
+  }
+  if (typeof state.ttsVoice === 'string' && VOICE_RE.test(state.ttsVoice)) out.ttsVoice = state.ttsVoice
+  if (isPlainObject(state.customSounds)) {
+    const sounds = {}
+    for (const k of VALID_TYPES) {
+      if (!Object.prototype.hasOwnProperty.call(state.customSounds, k)) continue
+      if (validAudioPath(state.customSounds[k])) sounds[k] = state.customSounds[k]
+    }
+    out.customSounds = sounds
+  }
+
+  return out
+}
+
+// 校验 + 补默认，返回全新的普通对象（调用方改它不会污染 DEFAULT_STATE）。
+export function mergeDefaults(partial) {
+  const clean = validateState(partial)
+  return {
+    version: SCHEMA_VERSION,
+    enabled: clean.enabled !== undefined ? clean.enabled : DEFAULT_STATE.enabled,
+    types: clean.types !== undefined ? clean.types.slice() : DEFAULT_STATE.types.slice(),
+    sounds: clean.sounds !== undefined ? { ...clean.sounds } : { ...DEFAULT_STATE.sounds },
+    quiet: clean.quiet !== undefined ? { ...clean.quiet } : { ...DEFAULT_STATE.quiet },
+    snoozeUntil: clean.snoozeUntil !== undefined ? clean.snoozeUntil : DEFAULT_STATE.snoozeUntil,
+    idleEnabled: clean.idleEnabled !== undefined ? clean.idleEnabled : DEFAULT_STATE.idleEnabled,
+    idleMs: clean.idleMs !== undefined ? clean.idleMs : DEFAULT_STATE.idleMs,
+    approvalGraceMs: clean.approvalGraceMs !== undefined ? clean.approvalGraceMs : DEFAULT_STATE.approvalGraceMs,
+    alwaysNotify: clean.alwaysNotify !== undefined ? clean.alwaysNotify : DEFAULT_STATE.alwaysNotify,
+    clickEnabled: clean.clickEnabled !== undefined ? clean.clickEnabled : DEFAULT_STATE.clickEnabled,
+    pauseButtons: clean.pauseButtons !== undefined ? clean.pauseButtons : DEFAULT_STATE.pauseButtons,
+    approvalButtons: clean.approvalButtons !== undefined ? clean.approvalButtons : DEFAULT_STATE.approvalButtons,
+    approveEnabled: clean.approveEnabled !== undefined ? clean.approveEnabled : DEFAULT_STATE.approveEnabled,
+    ttsEnabled: clean.ttsEnabled !== undefined ? clean.ttsEnabled : DEFAULT_STATE.ttsEnabled,
+    ttsVoice: clean.ttsVoice !== undefined ? clean.ttsVoice : DEFAULT_STATE.ttsVoice,
+    customSounds: clean.customSounds !== undefined ? { ...clean.customSounds } : { ...DEFAULT_STATE.customSounds },
+    historyEnabled: clean.historyEnabled !== undefined ? clean.historyEnabled : DEFAULT_STATE.historyEnabled,
+    mutedSessions: clean.mutedSessions !== undefined ? clean.mutedSessions.slice() : DEFAULT_STATE.mutedSessions.slice(),
+  }
+}
+
+// 默认路径在仓库外：Windows 用 %LOCALAPPDATA%\dsh-notification\settings.json。
+export function resolveDefaultPath(pathImpl, env, platform) {
+  const P = pathImpl || nodePath
+  const E = env || process.env
+  const plat = platform || process.platform
+  let base
+  if (plat === 'win32') {
+    base = E.LOCALAPPDATA
+      || (E.USERPROFILE ? P.join(E.USERPROFILE, 'AppData', 'Local') : P.join(homedir(), 'AppData', 'Local'))
+  } else {
+    base = E.XDG_DATA_HOME || P.join(E.HOME || homedir(), '.local', 'share')
+  }
+  return P.join(base, 'dsh-notification', 'settings.json')
+}
+
+// 同时兼容 promise 风格（fs.promises）和同步替身（内存 fs）。
+function pickFn(fs, asyncName, syncName) {
+  if (!fs) return null
+  if (typeof fs[asyncName] === 'function') return fs[asyncName].bind(fs)
+  if (typeof fs[syncName] === 'function') return fs[syncName].bind(fs)
+  return null
+}
+
+const REAL_FS = {
+  readFile: nodeFs.promises.readFile,
+  writeFile: nodeFs.promises.writeFile,
+  rename: nodeFs.promises.rename,
+  mkdir: nodeFs.promises.mkdir,
+  unlink: nodeFs.promises.unlink,
+}
+
+function looksNotFound(err) {
+  return err && (err.code === 'ENOENT' || /ENOENT|no such file/i.test(String(err.message || err)))
+}
+
+export function createStateStore(options = {}) {
+  const {
+    fs = REAL_FS,
+    path = nodePath,
+    filePath,
+    now = () => Date.now(),
+    pid = process.pid,
+  } = options
+  const target = filePath || resolveDefaultPath(path, process.env, process.platform)
+
+  const readFn = pickFn(fs, 'readFile', 'readFileSync')
+  const writeFn = pickFn(fs, 'writeFile', 'writeFileSync')
+  const renameFn = pickFn(fs, 'rename', 'renameSync')
+  const mkdirFn = pickFn(fs, 'mkdir', 'mkdirSync')
+  const unlinkFn = pickFn(fs, 'unlink', 'unlinkSync')
+
+  let seq = 0
+  let queue = Promise.resolve() // 写入串行化：并发 save 不会互相踩踏
+
+  function stamp() {
+    try {
+      const n = Number(now())
+      return Number.isFinite(n) ? n : 0
+    } catch {
+      return 0
+    }
+  }
+
+  function tempPath() {
+    seq += 1
+    return `${target}.tmp-${pid}-${stamp()}-${seq}`
+  }
+
+  async function ensureDir() {
+    if (!mkdirFn) return // 内存替身不需要建目录
+    await mkdirFn(path.dirname(target), { recursive: true })
+  }
+
+  // 读取：任何错误都返回「调用方给的当前内存基线」，绝不 reject。
+  // 🔴 基线必须是 env 初始化后的当前值：否则文件不存在/损坏时返回 mergeDefaults({})
+  //    会把用户用 DSH_NOTIFICATION_QUIET/TYPES 等设置的配置冲掉（对抗审查 P0）。
+  async function load(fallback = null) {
+    const base = fallback && typeof fallback === 'object' ? fallback : mergeDefaults({})
+    try {
+      if (!readFn) return mergeDefaults(base)
+      const raw = await readFn(target, 'utf8')
+      if (typeof raw !== 'string' || raw.length === 0) return mergeDefaults(base)
+      let parsed
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        return mergeDefaults(base) // 损坏 JSON：fail-open，保留 env 值
+      }
+      // JSON 合法但不是对象（null / [] / 字符串）＝没有可用配置，保留 env 基线
+      if (!isPlainObject(parsed)) return mergeDefaults(base)
+      return mergeDefaults(parsed) // 逐字段校验，非法字段丢弃
+    } catch {
+      return mergeDefaults(base) // 权限/路径/磁盘错误：fail-open，保留 env 值
+    }
+  }
+
+  // 原子写：先写临时文件，再 rename 覆盖；失败清理临时文件并返回 false（不抛）。
+  function save(state) {
+    let json
+    try {
+      json = JSON.stringify(mergeDefaults(state))
+    } catch {
+      return Promise.resolve(false)
+    }
+    const tmp = tempPath()
+    const job = queue.then(async () => {
+      try {
+        if (!writeFn || !renameFn) return false
+        await ensureDir()
+        await writeFn(tmp, json, { encoding: 'utf8', mode: 0o600, flush: true })
+        await renameFn(tmp, target)
+        return true
+      } catch {
+        try { if (unlinkFn) await unlinkFn(tmp) } catch { /* ignore */ }
+        return false
+      }
+    })
+    queue = job.catch(() => true) // 双保险：即便未来改动引入 reject 也不阻塞队列
+    return job
+  }
+
+  // 恢复默认：删掉持久化文件；不存在视为成功，其余错误 fail-open 返回 false。
+  function reset() {
+    const job = queue.then(async () => {
+      if (!unlinkFn) return true
+      try {
+        await unlinkFn(target)
+        return true
+      } catch (err) {
+        return looksNotFound(err) ? true : false
+      }
+    })
+    queue = job.catch(() => true)
+    return job
+  }
+
+  return {
+    filePath: target,
+    load,
+    save,
+    reset,
+    validate: validateState,
+    mergeDefaults,
+  }
+}
