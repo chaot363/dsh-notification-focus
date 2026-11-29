@@ -51,9 +51,12 @@ export function parseProtocolOutput(text) {
 export function decideRepairs(state) {
   const s = state || {}
   const hasShortcut = typeof s.shortcut === 'string' && s.shortcut.length > 0
-  const needsAumid = !hasShortcut
-  const needsProtocol = !s.protocolOk
   const setting = String(s.setting || 'Unknown')
+  // NoIdentity = CreateToastNotifier 返回 null：Windows 还不认这个身份。
+  // 🔴 独立复核 P0：只有"快捷方式在"不够 —— 快捷方式在但翻译不成身份时，旧逻辑不重注册，
+  // 健康判定又给绿色，用户就永远收不到通知。所以 NoIdentity 必须算"缺身份"。
+  const needsAumid = !hasShortcut || setting === 'NoIdentity'
+  const needsProtocol = !s.protocolOk
   // NoIdentity = 还没注册过身份（CreateToastNotifier 返回 null），正是我们要自动补的情况
   const blockedBySystem = !['Enabled', 'Unknown', 'NoIdentity'].includes(setting)
   return {

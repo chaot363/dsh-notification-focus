@@ -6,13 +6,13 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { buildRegCommands, shouldAutoFix, shouldAutoFixGlobal, describeRegFix, APP_KEY } from '../regfix.js'
+import { buildRegCommands, shouldAutoFix, shouldAutoFixGlobal, describeRegFix, APP_KEY, APP_AUMID, appKeyFor } from '../regfix.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-test('app 模式只改本应用的两个值，且都是打开', () => {
+test('app 模式只改本应用的三个值，且都是打开（含横幅）', () => {
   const cmds = buildRegCommands('app')
-  assert.equal(cmds.length, 2)
+  assert.equal(cmds.length, 3)
   for (const args of cmds) {
     assert.equal(args[0], 'add')
     assert.equal(args[1], APP_KEY, '只能动我们自己的 AUMID 键')
@@ -20,7 +20,16 @@ test('app 模式只改本应用的两个值，且都是打开', () => {
     assert.equal(args[7], '1', '必须是打开，不能关')
     assert.equal(args[8], '/f')
   }
-  assert.deepEqual(cmds.map((a) => a[3]), ['Enabled', 'ShowInActionCenter'])
+  assert.deepEqual(cmds.map((a) => a[3]), ['Enabled', 'ShowInActionCenter', 'ShowBanner'])
+})
+
+test('banner 模式只写 ShowBanner=1，不顺手改别的开关', () => {
+  const cmds = buildRegCommands('banner')
+  assert.equal(cmds.length, 1, '只该有一条')
+  assert.equal(cmds[0][1], APP_KEY)
+  assert.equal(cmds[0][3], 'ShowBanner')
+  assert.equal(cmds[0][7], '1')
+  assert.ok(!cmds.some((a) => a[1].includes('PushNotifications')), '横幅问题跟全局开关无关，别碰')
 })
 
 test('global 模式才碰全局键，并且包含本应用', () => {
@@ -30,6 +39,10 @@ test('global 模式才碰全局键，并且包含本应用', () => {
   assert.ok(names.includes('NOC_GLOBAL_SETTING_TOASTS_ENABLED'), '要关掉勿扰/静音的全局抑制')
   assert.ok(cmds.some((a) => a[1] === APP_KEY), '顺手把本应用开关也打开')
   assert.ok(cmds.every((a) => a[7] === '1'), '全部是"打开"，不能误关')
+  // 全局开关的键根是 Notifications\Settings 本身，不是某个 AUMID 子键
+  const noc = cmds.find((a) => a[3] === 'NOC_GLOBAL_SETTING_TOASTS_ENABLED')
+  assert.equal(noc[1], 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings')
+  assert.ok(!names.includes('ShowBanner'), '全局修复不该动某个应用的横幅')
 })
 
 test('未知模式不产生任何命令（不会误改）', () => {
@@ -37,18 +50,57 @@ test('未知模式不产生任何命令（不会误改）', () => {
   assert.deepEqual(buildRegCommands('nonsense'), [])
 })
 
-test('只有"本应用被关掉"才自动改；全局关闭/组策略不自动改', () => {
+// ── AUMID 参数化：键名跟着身份走，默认身份不变 ─────────────────────────
+test('AUMID 可传入，三个模式的路径都跟着变', () => {
+  const other = 'Other.Identity_1234!App'
+  for (const mode of ['app', 'banner', 'global']) {
+    const cmds = buildRegCommands(mode, { aumid: other })
+    const appCmds = cmds.filter((a) => a[1].includes('\\Notifications\\Settings\\'))
+    assert.ok(appCmds.length >= 1, mode + ' 应当写到本应用键')
+    for (const args of appCmds) assert.ok(args[1].endsWith('\\' + other), mode + ' 的键必须用传入的 AUMID：' + args[1])
+  }
+  assert.equal(appKeyFor(other), 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\' + other)
+  // 默认值保持不变（index.js 还在用单参调用）
+  assert.equal(buildRegCommands('app')[0][1], APP_KEY)
+  assert.equal(APP_KEY, 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\' + APP_AUMID)
+  assert.equal(buildRegCommands('app', {})[0][1], APP_KEY)
+})
+
+test('非法 AUMID 退回默认身份，不会把值写到别的键上', () => {
+  for (const bad of ['', '   ', null, undefined, '..\\PushNotifications', 'a/b', 'x"y']) {
+    assert.equal(appKeyFor(bad), APP_KEY, 'AUMID 非法时必须退回默认：' + String(bad))
+  }
+})
+
+test('所有命令都是参数数组（给 spawn 用），没有拼出来的 shell 字符串', () => {
+  for (const mode of ['app', 'banner', 'global']) {
+    for (const args of buildRegCommands(mode)) {
+      assert.ok(Array.isArray(args), '必须是数组')
+      assert.ok(args.every((t) => typeof t === 'string'), '每个元素都是字符串')
+      for (const token of args) {
+        assert.ok(!/[|&<>]/.test(token), '参数里不能出现 shell 元字符：' + token)
+        assert.ok(!/\s/.test(token), '参数不能含空格（含空格的值必须走数组参数，而不是拼接）')
+      }
+      assert.equal(args[args.indexOf('/t') + 1], 'REG_DWORD')
+    }
+  }
+})
+
+test('只有"本应用被关掉"才自动改；全局关闭/组策略/横幅不自动改', () => {
   assert.equal(shouldAutoFix({ setting: 'DisabledForApplication' }, { enabled: true }), true)
   assert.equal(shouldAutoFix({ setting: 'Enabled', appEnabled: 0 }, { enabled: true }), true, '注册表直接写 0 也要修')
   assert.equal(shouldAutoFix({ setting: 'DisabledForUser' }, { enabled: true }), false, '全局关闭是用户决定，不能静默改')
   assert.equal(shouldAutoFix({ setting: 'DisabledByGroupPolicy' }, { enabled: true }), false, '组策略改不动')
   assert.equal(shouldAutoFix({ setting: 'DisabledForApplication' }, { enabled: false }), false, '插件自己是关的，就别动系统')
   assert.equal(shouldAutoFix(null, { enabled: true }), false)
+  assert.equal(shouldAutoFix({ setting: 'Enabled', appShowBanner: 0 }, { enabled: true }), false,
+    '横幅要用户点「自动修复」才改，不能静默抹掉别人的主动选择')
 })
 
 test('修复结果的人话说明覆盖成功/部分失败/空', () => {
   assert.equal(describeRegFix('app', { ok: ['a'], failed: [] }), '已打开被关掉的本应用通知开关')
   assert.equal(describeRegFix('global', { ok: ['a'], failed: [] }), '已打开系统通知总开关')
+  assert.equal(describeRegFix('banner', { ok: ['a'], failed: [] }), '已打开本应用的通知横幅')
   assert.ok(describeRegFix('app', { ok: ['a'], failed: ['b'] }).includes('改不动'))
   assert.equal(describeRegFix('app', { ok: [], failed: [] }), '')
 })
@@ -155,6 +207,20 @@ test('脚本自身也做一次隔离（宿主的清理之外再加一层）', ()
   assert.ok(install.includes("foreach ($evilEnv in 'LIB', 'INCLUDE', 'LIBPATH')"), '安装脚本要自己摘掉')
   const toast = mod.__test.TOAST_SCRIPT
   assert.ok(toast.includes("foreach ($v in 'LIB','INCLUDE','LIBPATH')"), '发通知脚本也要自己摘掉')
-  // 隔离必须在 Add-Type 之前
-  assert.ok(toast.indexOf("'LIB'") < toast.indexOf('Add-Type'), '顺序：先清环境再编译')
+  // 2026-11-29：toast 路径已不再现场编译 C#（实测 CreateToastNotifier(显式AUMID) 不需要声明进程 AUMID），
+  // 所以这里从"隔离必须在 Add-Type 之前"改成"不允许再出现运行期编译"。
+  // 注意断言要用精确形式：注释里仍会提到 "Add-Type" 这个词（历史说明），不能误判。
+  assert.ok(!toast.includes('Add-Type -TypeDefinition'), 'toast 脚本不许再现场编译')
+})
+
+// ── 独立复核 P0（2026-11-29 深夜）────────────────────────────────────────
+test('global 修复必须能排除"本应用"那一条（宿主身份时不许改 DSH 的开关）', () => {
+  const withApp = buildRegCommands('global', { aumid: 'electron.app.DeepSeek Harness', includeApp: true })
+  const withoutApp = buildRegCommands('global', { aumid: 'electron.app.DeepSeek Harness', includeApp: false })
+  assert.equal(withApp.length, 3)
+  assert.equal(withoutApp.length, 2)
+  const flat = withoutApp.map((a) => a.join(' ')).join('\n')
+  assert.ok(!flat.includes('electron.app.DeepSeek Harness'), '不含宿主应用键')
+  assert.ok(flat.includes('ToastEnabled'), '仍要打开全局开关')
+  assert.ok(flat.includes('NOC_GLOBAL_SETTING_TOASTS_ENABLED'), '仍要写全局真值位')
 })

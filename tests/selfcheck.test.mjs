@@ -220,10 +220,13 @@ test('"已自动打开系统通知总开关"的披露不能被 install.ok 门控
   assert.ok(client.includes('安装自检没通过'), '没通过时要如实说，而不是隐藏')
 })
 
-test('安装报告只说Report里有证据的项', () => {
+test('安装报告只报"这一次真的写了什么"（独立复核 P0）', () => {
   const client = readFileSync(resolve(here, '..', 'client.js'), 'utf8').replace(/\r\n/g, '\n')
-  assert.ok(client.includes('if (install.shortcut)'), '身份要说有据才报')
-  assert.ok(client.includes('if (install.protocolOk)'), '协议要说有据才报')
+  // 关键：协议/开关要按 steps（我们真跑过的动作）说，不能拿 probe 的 protocolOk 冒充
+  assert.ok(client.includes("did.indexOf('protocol') >= 0"), '协议要按 steps 说')
+  assert.ok(client.includes("did.indexOf('osapp') >= 0"), '应用开关要按 steps 说')
+  assert.ok(client.includes('install.zeroWrites'), '要区分"复用宿主身份"与"注册了新身份"')
+  assert.ok(!client.includes("if (install.protocolOk) bits.push"), '不许再用探测结果冒充"已注册"')
   assert.ok(client.includes('if (install.ok)'), '测试通知要说有据才报')
 })
 
@@ -239,4 +242,20 @@ test('每个 PowerShell 子进程都要带清理过的环境', () => {
     assert.ok(/env[:,]/.test(window) || window.includes('env: psEnv'), '第 ' + i + ' 处的 spawn 没带 env')
   }
   assert.ok(src.includes('const env = psEnv({'), 'toast 的 env 要由 psEnv 构造')
+})
+
+// ── 独立复核 P0（2026-11-29 深夜）─────────────────────────────────────────
+// "快捷方式在"不等于"Windows 认这个身份"：CreateToastNotifier 返回 null 时探针写 NoIdentity。
+// 旧逻辑不重注册、还判绿 → 用户永远收不到通知。这里守住维修决策。
+test('decideRepairs: NoIdentity 即使快捷方式存在也必须重注册', () => {
+  const state = { shortcut: 'C:\\x\\DSH.lnk', setting: 'NoIdentity', protocolOk: true }
+  const plan = decideRepairs(state)
+  assert.equal(plan.needsAumid, true, '快捷方式在但身份不可用，仍要补')
+  assert.equal(plan.actionable, true)
+})
+
+test('decideRepairs: 正常 Enabled 且快捷方式在时不重注册（不打扰）', () => {
+  const plan = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true })
+  assert.equal(plan.needsAumid, false)
+  assert.equal(plan.actionable, false)
 })

@@ -2,7 +2,7 @@
 //
 // 为什么值得这么测：这条横幅是"用户不卸载"的最后一道防线，而它没法在 CI 里开浏览器。
 // 做法：从 client.js 里把 mountHealthBanner 抠出来，喂一个最小 DOM 桩 + 假 fetch，真跑。
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -86,39 +86,54 @@ const ROUTE_CONSTS = "const STATUS_ROUTE='/api/dsh-notify/status';" +
   "const REPAIR_ROUTE='/api/dsh-notify/repair';" +
   "const EXPORT_ROUTE='/api/dsh-notify/export';"
 
+// 每个 mount() 的返回值都记下来，测试结束统一 dispose：
+// 不释放的话 mountHealthBanner 里的 20 秒轮询会让进程永远不退出
+// （整包跑时每个文件在子进程里，看不出问题；单跑这个文件就会挂住）
+const disposers = []
+function trackMount(fn) {
+  return (...args) => {
+    const dispose = fn(...args)
+    if (typeof dispose === 'function') disposers.push(dispose)
+    return dispose
+  }
+}
+after(() => { for (const d of disposers) { try { d() } catch { /* ignore */ } } })
+
 function buildMount() {
   const fnSrc = extractFn('mountHealthBanner')
   const copySrc = extractFn('copyText')
   // eslint-disable-next-line no-new-func
   const factory = new Function(ROUTE_CONSTS + copySrc + '\n' + fnSrc + '\nreturn mountHealthBanner;')
-  return factory()
+  return trackMount(factory())
 }
 
 // 注意：installDom 会把全局 setTimeout 改成 0 延迟，所以 flush 必须用真实计时器
 const REAL_TIMEOUT = globalThis.setTimeout
 const flush = () => new Promise((r) => REAL_TIMEOUT(r, 40))
 
-test('健康时什么都不挂', async () => {
+test('健康时什么都不挂', async (t) => {
   const dom = installDom()
   try {
     globalThis.fetch = async () => ({ ok: true, json: async () => ({ health: { level: 'ok', code: 'ok', title: '正常', hint: '' } }) })
     const mount = buildMount()
     const dispose = mount()
+    t.after(dispose)
     await flush()
     assert.equal(dom.body.children.length, 0, 'ok 状态不该出现在界面上')
     dispose()
   } finally { dom.restore() }
 })
 
-test('出错时挂一条横幅，带原因和两个动作', async () => {
+test('出错时挂一条横幅，带原因和两个动作', async (t) => {
   const dom = installDom()
   try {
     globalThis.fetch = async () => ({
       ok: true,
-      json: async () => ({ health: { level: 'error', code: 'delivery_failed', title: '通知发不出去：最近一次发送失败', hint: '底层报错：Add-Type 编译失败' } }),
+      json: async () => ({ health: { level: 'error', code: 'delivery_failed', title: '通知发不出去：最近一次发送失败', hint: '底层报错：Add-Type 编译失败', actions: ['repair', 'export'] } }),
     })
     const mount = buildMount()
     const dispose = mount()
+    t.after(dispose)
     await flush()
     assert.equal(dom.body.children.length, 1, '必须挂出来')
     const banner = dom.body.children[0]
@@ -134,13 +149,14 @@ test('出错时挂一条横幅，带原因和两个动作', async () => {
   } finally { dom.restore() }
 })
 
-test('点关闭后同类错误不再打扰，换了错误码才再出现', async () => {
+test('点关闭后同类错误不再打扰，换了错误码才再出现', async (t) => {
   const dom = installDom()
   try {
-    let payload = { health: { level: 'error', code: 'os_disabled_app', title: '系统关了', hint: '' } }
+    let payload = { health: { level: 'error', code: 'os_disabled_app', title: '系统关了', hint: '', actions: ['repair'] } }
     globalThis.fetch = async () => ({ ok: true, json: async () => payload })
     const mount = buildMount()
     const dispose = mount()
+    t.after(dispose)
     await flush()
     assert.equal(dom.body.children.length, 1)
     const banner = dom.body.children[0]
@@ -152,19 +168,20 @@ test('点关闭后同类错误不再打扰，换了错误码才再出现', async
   } finally { dom.restore() }
 })
 
-test('横幅里点了「自动修复」会打 repair 接口并刷新文案', async () => {
+test('横幅里点了「自动修复」会打 repair 接口并刷新文案', async (t) => {
   const dom = installDom()
   try {
     const calls = []
     globalThis.fetch = async (url, opts) => {
       calls.push(url + ':' + ((opts && opts.method) || 'GET'))
       if (url.endsWith('/repair')) {
-        return { ok: true, json: async () => ({ health: { level: 'error', code: 'delivery_failed', title: '还是不行', hint: '仍然失败' } }) }
+        return { ok: true, json: async () => ({ health: { level: 'error', code: 'delivery_failed', title: '还是不行', hint: '仍然失败', actions: ['repair'] } }) }
       }
-      return { ok: true, json: async () => ({ health: { level: 'error', code: 'delivery_failed', title: '第一次', hint: '' } }) }
+      return { ok: true, json: async () => ({ health: { level: 'error', code: 'delivery_failed', title: '第一次', hint: '', actions: ['repair'] } }) }
     }
     const mount = buildMount()
     const dispose = mount()
+    t.after(dispose)
     await flush()
     const banner = dom.body.children[0]
     const row = banner.children[banner.children.length - 1]

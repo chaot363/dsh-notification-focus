@@ -13,6 +13,7 @@ const CONFIG_ROUTE = '/api/dsh-notify/config'
 const TEST_ROUTE = '/api/dsh-notify/test'
 const STATUS_ROUTE = '/api/dsh-notify/status'
 const REPAIR_ROUTE = '/api/dsh-notify/repair'
+const OPEN_SETTINGS_ROUTE = '/api/dsh-notify/open-settings'
 const EXPORT_ROUTE = '/api/dsh-notify/export'
 const REPORT_PATH = '/api/dsh-notify/report'
 const PREVIEW_ROUTE = '/api/dsh-notify/preview'
@@ -49,16 +50,34 @@ function selfCheckNeedsRepair(sc) {
 // 安装自检报告说人话
 function installSummary(install) {
   if (!install) return ''
-  const steps = Array.isArray(install.steps) ? install.steps : []
-  // 只报"报告里真有证据的项"：以前无条件写"已注册身份/协议"，等于替系统打包票
+  const did = Array.isArray(install.steps) ? install.steps : []
+  // 只报"报告里真有证据的项"，而且要分清两件事：
+  //   ① 用的是哪个身份（没注册新的？还是自己注册的？）
+  //   ② 这一次到底**写了什么**（协议 / 应用开关 / 横幅 / 全局开关）
+  // 独立复核 P0：旧写法会出现"没有改动系统设置"和"已注册点击协议"同时成立的矛盾。
   const bits = []
-  if (install.shortcut) bits.push('已注册通知身份')
-  if (install.protocolOk) bits.push('已注册点击协议')
-  if (steps.indexOf('global-on') >= 0) bits.push('已自动打开系统通知总开关')
-  if (install.fallback) bits.push('用了兜底脚本发送')
+  if (install.zeroWrites) bits.push('用 DSH 自带的身份（没有注册新身份）')
+  else if (did.indexOf('aumid') >= 0 || install.shortcut) bits.push('已注册通知身份')
+  if (did.indexOf('aumid') >= 0 && !install.zeroWrites) bits.push('已建开始菜单快捷方式')
+  if (did.indexOf('protocol') >= 0) bits.push('已注册点击协议')
+  if (did.indexOf('osapp') >= 0) bits.push('已打开本应用的通知开关')
+  if (did.indexOf('banner') >= 0) bits.push('已打开通知横幅')
+  if (did.indexOf('global-on') >= 0) bits.push('已自动打开系统通知总开关')
   if (install.ok) bits.push('真发了一条测试通知')
   if (!bits.length) return '本次没有需要改动的地方'
   return bits.join('、')
+}
+
+// 系统侧"静默抑制"的一句话说明（横幅开关 / 全局开关 / 专注免打扰）。
+// 只在有确切证据时说话：null/未知一律不显示，避免制造焦虑。
+function systemStateNote(sc) {
+  const ss = sc && sc.systemState
+  if (!ss) return ''
+  if (ss.globalToasts === false) return '⚠  Windows 的全局通知开关是关的：任何应用都不会弹'
+  if (ss.appBanner === false) return '⚠  本应用的通知横幅被关掉了：通知只会进通知中心，不会在屏幕上弹出'
+  if (ss.qunsName === 'QUIET_TIME') return '💤  系统当前处于免打扰（专注助手）：通知只会进通知中心'
+  if (ss.qunsName === 'NOT_PRESENT') return '🔒  屏幕锁着或会话无人，通知可能不显示'
+  return ''
 }
 
 function selfCheckRepairMode(sc) {
@@ -160,20 +179,38 @@ function mountHealthBanner() {
       b.addEventListener('click', onClick)
       return b
     }
-    const repairMode = (health.actions && health.actions.indexOf('fix-os') >= 0) ? 'global' : ''
-    row.appendChild(btn(repairMode ? '打开系统通知' : '自动修复', async () => {
-      if (busy) return
-      busy = true
-      try {
-        const d = await getJson(REPAIR_ROUTE, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ mode: repairMode }),
-        })
-        if (d && d.health) render(d.health)
-        if (d && d.regFix && d.regFix.note && hint) hint.textContent = d.regFix.note
-      } catch { /* ignore */ } finally { busy = false }
-    }))
+    // 2026-11-29：「打开 Windows 通知设置」原来只是 health 里的一个 action 名，界面从不渲染它 ——
+    // 等于告诉用户"你去解决"却不给他入口。现在有真实按钮 + 后端路由（固定打开 ms-settings:notifications）。
+    if (health.actions && health.actions.indexOf('open-settings') >= 0) {
+      row.appendChild(btn('打开 Windows 通知设置', async () => {
+        try {
+          const d = await getJson(OPEN_SETTINGS_ROUTE, { method: 'POST' })
+          if (hint) hint.textContent = d && d.ok ? '已打开系统通知设置页' : '没能自动打开，请手动打开：设置 → 系统 → 通知'
+        } catch {
+          if (hint) hint.textContent = '没能自动打开，请手动打开：设置 → 系统 → 通知'
+        }
+      }))
+    }
+    // 只在这条 health 真的建议"修"时才给修复按钮（独立复核 P1：以前无条件渲染，
+    // 宿主身份/组策略/PowerShell 被拦时会出现一个点了没用的按钮）。
+    const acts = Array.isArray(health.actions) ? health.actions : []
+    const canRepair = acts.indexOf('repair') >= 0 || acts.indexOf('fix-os') >= 0
+    if (canRepair) {
+      const repairMode = acts.indexOf('fix-os') >= 0 ? 'global' : ''
+      row.appendChild(btn(repairMode ? '打开系统通知' : '自动修复', async () => {
+        if (busy) return
+        busy = true
+        try {
+          const d = await getJson(REPAIR_ROUTE, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ mode: repairMode }),
+          })
+          if (d && d.health) render(d.health)
+          if (d && d.regFix && d.regFix.note && hint) hint.textContent = d.regFix.note
+        } catch { /* ignore */ } finally { busy = false }
+      }))
+    }
     row.appendChild(btn('导出诊断', async () => {
       try {
         const d = await getJson(EXPORT_ROUTE, { method: 'POST' })
@@ -689,9 +726,7 @@ window.__ModuleLoader__.load({
         // 安装自检报告：只要报告存在且（通过 或 真做过改动）就显示。
         // 🔴 不能只用 install.ok 门控：首启那条验证通知失败时 ok=false，
         // 于是"已自动打开系统通知总开关"这句披露永远不会出现 —— 那就成了静默改用户设置。
-        state.enabled && state.selfCheck && state.selfCheck.install &&
-          (state.selfCheck.install.ok || (Array.isArray(state.selfCheck.install.steps) && state.selfCheck.install.steps.length > 0)) &&
-          !state.installDismissed &&
+        state.enabled && state.selfCheck && state.selfCheck.install && !state.installDismissed &&
           h('div', { className: 'dshnotify-row', style: { background: state.selfCheck.install.ok ? 'rgba(26,127,55,0.08)' : 'rgba(255,180,0,0.10)', borderRadius: 8, padding: '8px 10px' } },
             h('div', null,
               h('div', { className: 'dshnotify-rowtitle', style: { color: state.selfCheck.install.ok ? 'var(--dsw-alias-state-success-primary,#1a7f37)' : '#b8860b' } },
@@ -709,8 +744,26 @@ window.__ModuleLoader__.load({
               (state.selfCheck && state.selfCheck.health && state.selfCheck.health.title) || (state.selfCheck && state.selfCheck.text) || '正在检查…'),
             (state.selfCheck && state.selfCheck.health && state.selfCheck.health.hint)
               ? h('div', { className: 'dshnotify-rowdesc' }, state.selfCheck.health.hint)
+              : null,
+            // 2026-11-29：身份披露与系统抑制说明。都是"有确切证据才显示"，没有就整行不出现。
+            (state.selfCheck && state.selfCheck.identity && state.selfCheck.identity.text)
+              ? h('div', { className: 'dshnotify-rowdesc' }, state.selfCheck.identity.text)
+              : null,
+            systemStateNote(state.selfCheck)
+              ? h('div', { className: 'dshnotify-rowdesc' }, systemStateNote(state.selfCheck))
               : null),
           h('div', { style: { display: 'flex', gap: 8 } },
+            // 宿主身份的通知开关/横幅不归我们改 → 给"打开系统设置"入口（见后端 selfCheckPayload 的动作改写）
+            state.selfCheck && state.selfCheck.health && Array.isArray(state.selfCheck.health.actions) &&
+              state.selfCheck.health.actions.indexOf('open-settings') >= 0 && h('button', {
+                type: 'button', className: 'dshnotify-save',
+                onClick: () => {
+                  void fetch(OPEN_SETTINGS_ROUTE, { method: 'POST' })
+                    .then(r => r.ok ? r.json() : null)
+                    .then(d => setState(s => ({ ...s, autoStatus: d && d.ok ? '已打开 Windows 通知设置' : '没能自动打开，请手动打开：设置 → 系统 → 通知' })))
+                    .catch(() => setState(s => ({ ...s, autoStatus: '没能自动打开，请手动打开：设置 → 系统 → 通知' })))
+                },
+              }, '打开 Windows 通知设置'),
             selfCheckNeedsRepair(state.selfCheck) && h('button', {
               type: 'button', className: 'dshnotify-save',
               onClick: () => {

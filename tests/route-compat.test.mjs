@@ -53,7 +53,7 @@ test('every locally imported module is in both package manifests', () => {
     if (publishPkg) assert.ok(publishPkg.files.includes(f), 'package.publish.json files missing ' + f)
   }
   // 暂停协议脚本是运行时依赖（handler + 注册/卸载），发布包必须带上
-  for (const f of ['notify-action-handler.ps1', 'install-notify-protocol.ps1', 'uninstall-notify-protocol.ps1', 'notify-state.ps1', 'install-aumid.ps1', 'uninstall-aumid.ps1', 'diagnose.ps1']) {
+  for (const f of ['notify-action-handler.ps1', 'install-notify-protocol.ps1', 'uninstall-notify-protocol.ps1', 'notify-state.ps1', 'install-aumid.ps1', 'uninstall-aumid.ps1', 'diagnose.ps1', 'resolve-identity.ps1']) {
     if (publishPkg) assert.ok(publishPkg.files.includes(f), 'publish files missing ' + f)
   }
 })
@@ -100,4 +100,29 @@ test('persistence is the single source of truth for enable/snooze writes', () =>
   const calls = (src.match(/persistSettings\(\)/g) || []).length
   assert.ok(calls >= 4, 'expected config/snooze/quiet/pause-write hooks, got ' + calls)
   assert.ok(src.includes('if (settingsGeneration !== 0) return'))
+})
+
+// 2026-11-29：health 一直会给 'open-settings' 动作，但界面从来没渲染过它 ——
+// 等于"告诉用户去解决，却不给入口"。现在补了后端路由 + 两个入口的按钮，这里守住。
+test('open-settings：后端路由存在，且只打开固定系统页（不接受用户输入）', () => {
+  assert.ok(src.includes("const OPEN_SETTINGS_PATH = '/api/dsh-notify/open-settings'"))
+  assert.ok(src.includes("'ms-settings:notifications'"), '必须打开固定的系统通知页')
+  // 目标写死：spawn 的第二个参数里不能出现变量插值
+  assert.ok(src.includes("spawn('explorer.exe', ['ms-settings:notifications']"), '参数必须写死，避免注入')
+  assert.ok(src.includes("req.method !== 'POST'"), '只接受 POST')
+})
+
+test('open-settings：设置页与错误横幅都渲染了入口按钮', () => {
+  const client = readFileSync(resolve(root, 'client.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(client.includes("const OPEN_SETTINGS_ROUTE = '/api/dsh-notify/open-settings'"))
+  const hits = (client.match(/打开 Windows 通知设置/g) || []).length
+  assert.ok(hits >= 2, '横幅与状态行都要有按钮，实际出现 ' + hits + ' 次')
+  assert.ok(client.includes("actions.indexOf('open-settings') >= 0"), '必须由 health 的 actions 驱动')
+})
+
+test('宿主身份下不替用户改 DSH 自己的通知开关', () => {
+  assert.ok(src.includes("const hostPerAppOff = identity.mode === 'host'"), '必须识别"宿主身份被关"的场景')
+  assert.ok(src.includes('host identity per-app disabled -> fall back to own identity'), '必须降级到自己的身份')
+  assert.ok(src.includes("if (identity.mode !== 'host')"), '自动修开关必须排除宿主身份')
+  assert.ok(src.includes("health.actions = [ACTIONS.OPEN_SETTINGS]"), '宿主身份给"打开设置"而不是假修复按钮')
 })

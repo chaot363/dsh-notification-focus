@@ -202,6 +202,8 @@ export function resolveDefaultPath(pathImpl, env, platform) {
   const P = pathImpl || nodePath
   const E = env || process.env
   const plat = platform || process.platform
+  // 显式覆盖：测试/排障把状态放别处（不要用重定向 LOCALAPPDATA 的办法，那会影响 Get-StartApps）
+  if (E.DSH_NOTIFICATION_STATE_DIR) return P.join(E.DSH_NOTIFICATION_STATE_DIR, 'settings.json')
   let base
   if (plat === 'win32') {
     base = E.LOCALAPPDATA

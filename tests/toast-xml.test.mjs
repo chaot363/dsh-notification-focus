@@ -93,28 +93,30 @@ test('pause: five buttons render with single-escaped ampersands', () => {
   assert.ok(xml.includes('op=snooze&amp;m=10'))
   assert.ok(!xml.includes('&amp;amp;'))
 })
-// ── 兜底脚本（2026-11-29 真机反馈驱动）─────────────────────────────────────
-// 用户机器上 Add-Type（现场编译 C# 声明进程 AUMID）失败会让整条脚本停、一条通知都不弹。
-// 因此：完整脚本里那段必须包在 try/catch 里；另有一个不含 C# 的等价脚本作为兜底。
+// ── 不再现场编译 C#（2026-11-29 架构调整）──────────────────────────────────
+// 旧版脚本第一段用 Add-Type 编译 C# 只为了 SetCurrentProcessExplicitAppUserModelID。
+// 实测（干净进程，未声明进程 AUMID）：CreateToastNotifier(显式AUMID) 直接就能用，
+// 那段编译是多余的 —— 而它正是用户机器上失败的那一步（LIB/INCLUDE 指向已删除的 VC98）。
+// 现在 AUMID 由 Host 解析后经环境变量注入：优先用 DSH 自带的身份。
 
-test('AUMID 的 C# 编译必须包在 try/catch 里（编不出来也要发通知）', () => {
-  assert.match(TOAST_SCRIPT, /try \{\s*\r?\nAdd-Type -TypeDefinition/, 'Add-Type 必须可失败而不中断')
-  assert.ok(TOAST_SCRIPT.includes('#<AUMID-BLOCK>'), '标记块用于生成兜底脚本')
+test('toast 脚本不再依赖运行期 C# 编译', () => {
+  assert.ok(!TOAST_SCRIPT.includes('Add-Type -TypeDefinition'), '不许再现场编译 C#')
+  assert.ok(!TOAST_SCRIPT.includes('#<AUMID-BLOCK>'), '标记块已删除')
+  assert.ok(TOAST_SCRIPT.includes('$notifier.Show($toast)'), '仍要真的 Show')
+  assert.ok(TOAST_SCRIPT.includes('$doc.LoadXml($xml)'), '仍要构建 XML')
 })
 
-test('兜底脚本不带任何现场编译，仍然渲染同一份 toast', () => {
-  const basic = __test.TOAST_SCRIPT_BASIC
-  assert.ok(!basic.includes('Add-Type'), '兜底脚本不能再依赖 C# 编译器')
-  assert.ok(!basic.includes('#<AUMID-BLOCK>'), '标记块必须被整段剔除')
-  assert.ok(basic.includes('$notifier.Show($toast)'), '兜底脚本仍要真的 Show')
-  assert.ok(basic.includes('$doc.LoadXml($xml)'), '兜底脚本仍要构建 XML')
+test('toast 脚本的 AUMID 来自环境变量，且缺省时退回自己的身份', () => {
+  assert.ok(TOAST_SCRIPT.includes('$env:DSH_TOAST_AUMID'), 'AUMID 必须由 Host 注入')
+  assert.ok(/if \(-not \$aumid\) \{ \$aumid = 'DshNotification' \}/.test(TOAST_SCRIPT), '缺省退回 DshNotification')
+  assert.ok(TOAST_SCRIPT.includes('CreateToastNotifier($aumid)'), 'CreateToastNotifier 必须用解析出来的 AUMID')
 })
 
-test('兜底脚本在真 PowerShell 里能跑出合法 toast XML', () => {
-  const basic = __test.TOAST_SCRIPT_BASIC
+test('注入的 AUMID 真的会被拿去做 CreateToastNotifier', () => {
   const script = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n'
-    + basic.replace('$notifier.Show($toast)', 'Write-Output $xml')
-  const path = join(process.env.TEMP || process.cwd(), `dsh-toast-basic-test-${process.pid}.ps1`)
+    + TOAST_SCRIPT
+      .replace('$notifier.Show($toast)', 'Write-Output ("AUMID=" + $aumid)')
+  const path = join(process.env.TEMP || process.cwd(), `dsh-toast-aumid-test-${process.pid}.ps1`)
   writeFileSync(path, '\uFEFF' + script, 'utf8')
   try {
     const out = execFileSync('powershell.exe', [
@@ -123,7 +125,8 @@ test('兜底脚本在真 PowerShell 里能跑出合法 toast XML', () => {
       encoding: 'utf8',
       env: {
         ...process.env,
-        DSH_TOAST_TITLE: esc('任务完成 · 兜底'),
+        DSH_TOAST_AUMID: 'electron.app.DeepSeek Harness',
+        DSH_TOAST_TITLE: esc('任务完成'),
         DSH_TOAST_SUBTITLE: esc('一轮工作已正常结束'),
         DSH_TOAST_BODY: esc('测试'),
         DSH_TOAST_AUDIO: 'Notification.IM',
@@ -131,10 +134,14 @@ test('兜底脚本在真 PowerShell 里能跑出合法 toast XML', () => {
         DSH_TOAST_STICKY: '0',
       },
     })
-    assert.ok(out.includes('<toast>'), '必须是 toast XML')
-    assert.ok(out.includes('任务完成 · 兜底'), '中文必须正确解码')
+    assert.ok(out.includes('AUMID=electron.app.DeepSeek Harness'), '必须使用注入的 AUMID，实际输出: ' + out.slice(0, 200))
     assert.ok(!out.includes('Add-Type'), '不应该有编译痕迹')
   } finally {
     try { unlinkSync(path) } catch { /* ignore */ }
   }
 })
+
+test('脚本自身仍然摘掉 LIB/INCLUDE（历史根因，保留防御）', () => {
+  assert.ok(TOAST_SCRIPT.includes("foreach ($v in 'LIB','INCLUDE','LIBPATH')"), '发通知脚本要自己摘掉')
+})
+

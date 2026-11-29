@@ -21,8 +21,9 @@ import {
 } from './approval-actions.js'
 import { createIdleTracker, DEFAULT_IDLE_THRESHOLD_MS } from './idle-prompt.js'
 import { parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson } from './selfcheck.js'
-import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, buildIssueUrl, ACTIONS } from './health.js'
+import { evaluateHealth, buildDiagnosticReport, buildIssueUrl, ACTIONS } from './health.js'
 import { buildRegCommands, shouldAutoFix, shouldAutoFixGlobal, describeRegFix } from './regfix.js'
+import { OWN_AUMID, HOST_AUMID_HINTS, pickIdentity, describeIdentity, parseResolveOutput, buildIdentityInput } from './identity.js'
 
 // 诊断开关（默认关）：排障时设 DSH_NOTIFICATION_DIAG=1 重启即可开。
 const DIAGNOSTICS = process.env.DSH_NOTIFICATION_DIAG === '1'
@@ -51,12 +52,14 @@ const VOICES_PATH = '/api/dsh-notify/voices'
 // 现在：启动时自动探、缺什么补什么，并把结论显示在设置页。
 const STATUS_PATH = '/api/dsh-notify/status'
 const REPAIR_PATH = '/api/dsh-notify/repair'
+const OPEN_SETTINGS_PATH = '/api/dsh-notify/open-settings'
 const EXPORT_PATH = '/api/dsh-notify/export'
 const REPORT_PATH = '/api/dsh-notify/report'
 // 从自己的 package.json 读版本：诊断报告里写死版本号迟早会漂
 let PLUGIN_VERSION = 'unknown'
 try { PLUGIN_VERSION = JSON.parse(readFileSync(fileURLToPath(new URL('./package.json', import.meta.url)), 'utf8')).version } catch { /* ignore */ }
 const STATE_SCRIPT = fileURLToPath(new URL('./notify-state.ps1', import.meta.url))
+const RESOLVE_SCRIPT = fileURLToPath(new URL('./resolve-identity.ps1', import.meta.url))
 const INSTALL_AUMID_SCRIPT = fileURLToPath(new URL('./install-aumid.ps1', import.meta.url))
 const INSTALL_PROTOCOL_SCRIPT = fileURLToPath(new URL('./install-notify-protocol.ps1', import.meta.url))
 // 关掉自动注册的开关：测试期（NO_TOAST=1）一律不跑，避免测试往真机写注册表；
@@ -705,27 +708,17 @@ function formatIdle(sessionTitle) {
 // 🔴 故意不放 <image>：appLogoOverride 会变成正文大圆圈；鲸鱼改由 AUMID 身份链
 //    （纯路径 IconUri + 带 AUMID 属性的快捷方式 + 进程声明）显示在标题栏左侧小图标位。
 const TOAST_SCRIPT = `$ErrorActionPreference = 'Stop'
-# 摘掉外部编译器的库路径：用户机器上 LIB/INCLUDE 可能指向已删除的 VC98 目录，
+# 摘掉外部编译器的库路径：用户机器上 LIB/INCLUDE 可能指向已删除的 旧版 VC 目录，
 # 会让下面那步现场编译直接失败，整条通知脚本就中止了（真机根因，2026-11-29）。
 foreach ($v in 'LIB','INCLUDE','LIBPATH') { try { Remove-Item -Path ('Env:' + $v) -ErrorAction SilentlyContinue } catch { } }
 # 让 stderr 走 UTF-8：Node 侧按 UTF-8 解码，否则中文报错会变成一堆 ◆◆（实测踩过）
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
-#<AUMID-BLOCK>
-# 声明进程 AUMID：只影响通知图标的归属。**必须 best-effort**——这段要在用户机器上现场编译 C#，
-# 而 Add-Type 依赖 .NET Framework 的 csc 与干净的 PATH；实测有机器上它直接失败（PATH 里混进
-# VC98 之类），一失败整条脚本就停，通知一条都不弹。编不出来就不做，通知照发。
-try {
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class DshAumid {
-  [DllImport("shell32.dll", SetLastError = true)]
-  public static extern void SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string AppID);
-}
-'@
-[DshAumid]::SetCurrentProcessExplicitAppUserModelID('DshNotification')
-} catch { }
-#</AUMID-BLOCK>
+# 通知身份：由 Host 侧解析后注入（优先用 DSH 自带身份，见 identity.js）。
+# 实测（2026-11-29）：CreateToastNotifier(显式 AUMID) **不需要**先声明进程 AUMID，
+# 所以这里不再现场编译 C# —— 那段编译依赖 csc 与干净的 PATH，正是用户机器上失败的那一步
+# （用户的 LIB/INCLUDE 指向已删除的 旧版 VC 目录 → Add-Type 失败 → 整条脚本中止 → 一条都不弹）。
+$aumid = $env:DSH_TOAST_AUMID
+if (-not $aumid) { $aumid = 'DshNotification' }
 function Decode-UE([string]$s) {
   if (-not $s) { return '' }
   return [regex]::Replace($s, '\\\\u([0-9a-fA-F]{4})', {
@@ -768,12 +761,13 @@ $xml = @"
 $doc = New-Object Windows.Data.Xml.Dom.XmlDocument
 $doc.LoadXml($xml)
 $toast = New-Object Windows.UI.Notifications.ToastNotification($doc)
-$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('DshNotification')
+$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid)
 $notifier.Show($toast)
 `
-// 兜底脚本：把标记块（现场编译 C# 的 AUMID 声明）整段删掉，其余逐字相同。
-// 用于"Add-Type 在用户机器上失败"的场景——通知照发，只是通知图标归属退化。
-const TOAST_SCRIPT_BASIC = TOAST_SCRIPT.replace(/^#<AUMID-BLOCK>\r?\n[\s\S]*?^#<\/AUMID-BLOCK>\r?\n/m, '')
+// 兜底脚本的概念已取消（2026-11-29）：旧版这里会"去掉现场编译 C# 的标记块再发一次"，
+// 但现在 toast 路径不再编译任何东西，失败只可能来自 WinRT/系统侧，重试同一脚本没有意义。
+// 保留这个导出名是为了让 __test 与旧测试不炸；它现在与 TOAST_SCRIPT 完全相同。
+const TOAST_SCRIPT_BASIC = TOAST_SCRIPT
 
 // 统一投递入口：类型白名单过滤 + per-event 音效。三处通知共用。
 // onDelivered 仅在类型通过白名单、真的要投递时调用——用于冷却窗标记（修审计 A：
@@ -1012,11 +1006,16 @@ async function deliver(title, subtitle, body, opts = {}) {
   const actionsXml = opts.actionsXml || '' // 已由调用方生成并转义；空串=无按钮
   // 测试开关：设 DSH_NOTIFICATION_NO_TOAST=1 时跳过 spawn（避免测试时真弹窗污染）
   if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') return
-  // psEnv()：去掉 LIB/INCLUDE 之类的编译器库路径，否则用户机器上 Add-Type 会失败
+  // 身份解析可能还没完成（启动竞态）：最多等 3 秒，拿不到就退到自己的 AUMID（旧行为）。
+  await ensureIdentity()
+  const aumid = activeAumid()
+  // psEnv()：去掉 LIB/INCLUDE 之类的编译器库路径（历史根因；现在 toast 路径已不编译，
+  // 但 PowerShell 仍可能被这些变量影响，保留清理没有坏处）
   const env = psEnv({
     DSH_TOAST_TITLE: toUnicodeEscapes(title),
     DSH_TOAST_SUBTITLE: toUnicodeEscapes(subtitle || ''),
     DSH_TOAST_BODY: toUnicodeEscapes(body),
+    DSH_TOAST_AUMID: aumid,
     DSH_TOAST_AUDIO: audio || 'Notification.IM',
     DSH_TOAST_CLICK: CLICK_ENABLED ? '1' : '0',
     DSH_TOAST_LAUNCH: opts.launch || 'dsh://open',
@@ -1031,21 +1030,11 @@ async function deliver(title, subtitle, body, opts = {}) {
     // TTS / 本地自定义音：与 toast 并行、不等待；音频由脚本自己校验，失败不影响通知。
     spawnExternalAudio(opts)
     let result = await runToastScript(TOAST_SCRIPT, env)
-    // 兜底（2026-11-29，真机反馈驱动）：完整脚本第一段要现场编译 C#（声明进程 AUMID），
-    // 用户机器上 Add-Type 可能直接失败（PATH 里混进 VC98、缺 .NET Framework 组件、杀软拦 csc），
-    // 那样整条脚本就停、一条通知都不弹。这里用**不含 C# 的等价脚本**再发一次，
-    // 代价只是通知图标归属退化，通知本身照常出现。
-    if (!result.ok && process.env.DSH_NOTIFICATION_NO_FALLBACK !== '1') {
-      const basic = await runToastScript(TOAST_SCRIPT_BASIC, env)
-      if (basic.ok) {
-        result = { ...basic, fallback: true }
-      } else {
-        result.stderrTail = ((result.stderrTail || '') + ' || fallback: ' + (basic.stderrTail || '')).slice(-2000)
-      }
-    }
+    // 兜底重试已取消（2026-11-29）：脚本不再现场编译 C#，同样的脚本再跑一次不会变好。
+    // lastDelivery.fallback 保留字段（界面/诊断还引用它），恒为 false。
     lastDelivery = {
       at: Date.now(), kind: 'toast', ok: result.ok, code: result.code,
-      stderr: (result.stderrTail || '').slice(0, 800), fallback: Boolean(result.fallback),
+      stderr: (result.stderrTail || '').slice(0, 800), fallback: false,
     }
     // 证据面：成功清零、失败累加；spawn 层面直接失败（找不到 powershell / 被拦）时记下来，
     // 免得自检还去跑注册脚本、然后报一堆误导性的错误。
@@ -1083,6 +1072,76 @@ let selfRunning = null
 let failStreak = 0      // 连续投递失败次数
 let psOk = null         // 能不能 spawn powershell.exe（null = 还没测）
 
+// ── 通知身份（2026-11-29）───────────────────────────────────────────────────
+// 旧方案：每个用户机器上都现场编译 C# 建一个带 AUMID 的快捷方式。这条路会被 VC 环境变量、
+// 杀软拦编译、AppLocker 打断，用户侧表现是"一条通知都不弹"。实测 DSH 自己的开始菜单快捷方式
+// 就带了一个可用的 AUMID —— 直接用它即可：不写注册表、不建快捷方式、不编译任何东西。
+// 顺序（见 identity.js）：自己已注册过 > 指向当前程序的快捷方式 > 已知线索 > 都没有。
+const IDENTITY_OVERRIDE = String(process.env.DSH_NOTIFICATION_IDENTITY || 'auto').toLowerCase()
+let identity = { mode: 'unknown', aumid: OWN_AUMID, source: '', zeroWrites: false, matched: 'none' }
+let identityReady = null
+let identityResolvedAt = 0
+
+function activeAumid() { return identity.aumid || OWN_AUMID }
+
+function applyIdentityOverride(picked) {
+  if (IDENTITY_OVERRIDE === 'own') {
+    // 验证/排障用：强制走"自己的身份"（会注册）。默认 auto 不会走到这里。
+    return { ...picked, mode: 'own', aumid: OWN_AUMID, zeroWrites: false, matched: 'forced-own', forced: true }
+  }
+  if (IDENTITY_OVERRIDE === 'host') {
+    if (picked.mode === 'host') return { ...picked, forced: true }
+    return { ...picked, mode: 'none', aumid: null, zeroWrites: false, matched: 'forced-host-unavailable', forced: true, reason: '宿主通知身份不可用' }
+  }
+  return picked
+}
+
+// 解析一次身份。失败不抛：通知逻辑必须 fail-open（退到自己的 AUMID，反正旧路径还在）。
+async function resolveIdentity(trigger = 'startup') {
+  const started = Date.now()
+  let picked = null
+  try {
+    const run = await runPsFile(RESOLVE_SCRIPT, [], 20000, {
+      DSH_RESOLVE_EXEC: process.execPath || '',
+      DSH_RESOLVE_IDS: [OWN_AUMID, ...HOST_AUMID_HINTS].join('|'),
+    })
+    const parsed = parseResolveOutput(run.out)
+    if (!parsed) {
+      deliveryLog('identity probe returned no JSON code=' + run.code +
+        (run.err ? ' err=' + String(run.err).replace(/\s+/g, ' ').slice(0, 200) : ''))
+    } else {
+      // DSH_NOTIFICATION_IDENTITY=host 时把"自己的身份"从候选里剔除，模拟"全新机器"：
+      // 这样才能验证"没有任何旧身份时，是否真的会自动用上 DSH 自带的身份"。
+      const identityOpts = IDENTITY_OVERRIDE === 'host'
+        ? { execPath: process.execPath || '', ownAumid: null }
+        : { execPath: process.execPath || '' }
+      picked = pickIdentity(buildIdentityInput(parsed, identityOpts))
+      deliveryLog('identity raw matched=' + (parsed.matched || []).length +
+        ' probes=' + JSON.stringify((parsed.probes || []).map((p) => [p.id, p.setting, p.registered])).slice(0, 400))
+    }
+  } catch (e) {
+    deliveryLog('identity resolve threw: ' + String(e?.message || e).slice(0, 200))
+  }
+  if (!picked) picked = { mode: 'none', aumid: null, source: '', zeroWrites: false, matched: 'probe-failed' }
+  // 排障用：把"候选 → 结论"留痕（不含通知正文）。用户报"用了别人的身份/没识别出来"时先看这行。
+  deliveryLog('identity picked=' + JSON.stringify(picked).slice(0, 300) + ' override=' + IDENTITY_OVERRIDE)
+  identity = applyIdentityOverride(picked)
+  identityResolvedAt = Date.now()
+  deliveryLog('identity mode=' + identity.mode + ' aumid=' + (identity.aumid || '-') +
+    ' matched=' + identity.matched + ' source=' + String(identity.source || '-').slice(0, 120) +
+    ' trigger=' + trigger + ' ms=' + (Date.now() - started))
+  return identity
+}
+
+// 已解析过就直接用；没解析过就等（最多等 3 秒，绝不因为探测慢而卡住通知）。
+async function ensureIdentity() {
+  if (identity.mode !== 'unknown') return identity
+  if (!identityReady) identityReady = resolveIdentity('lazy')
+  const timeout = new Promise((resolve) => setTimeout(() => resolve(identity), 3000))
+  await Promise.race([identityReady, timeout])
+  return identity
+}
+
 function deliveryLog(line) {
   if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') return // 测试期不写生产日志
   try { appendFileSync(DELIVERY_LOG, `[${new Date().toISOString()}] ${line}\n`, 'utf8') } catch { /* ignore */ }
@@ -1100,13 +1159,13 @@ function psEnv(extra = {}) {
   return { ...e, ...extra }
 }
 
-function runPsFile(file, args = [], timeoutMs = 25000) {
+function runPsFile(file, args = [], timeoutMs = 25000, extraEnv = null) {
   return new Promise((resolve) => {
     let out = ''
     let err = ''
     let child
     try {
-      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, ...args], { windowsHide: true, env: psEnv() })
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, ...args], { windowsHide: true, env: psEnv(extraEnv || {}) })
     } catch (e) {
       resolve({ code: -1, out: '', err: String(e?.message || e) })
       return
@@ -1164,7 +1223,8 @@ function runRegCommand(args, timeoutMs = 8000) {
 async function applyRegFix(mode) {
   // 测试模式绝不写注册表（否则跑一次测试就改了本机真实配置）
   if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') return { ok: [], failed: [], skipped: true }
-  const cmds = buildRegCommands(mode)
+  // 宿主身份时绝不写"本应用"那一条：那会改到 DSH 自己的通知开关（独立复核 P0）。
+  const cmds = buildRegCommands(mode, { aumid: activeAumid(), includeApp: identity.mode !== 'host' })
   const ok = []
   const failed = []
   for (const args of cmds) {
@@ -1179,11 +1239,13 @@ async function applyRegFix(mode) {
   return { ok, failed }
 }
 
-async function probeNotificationState() {  const run = await runPsFile(STATE_SCRIPT, [], 20000)
+async function probeNotificationState() {
+  // -Aumid：探针要检查"当前实际使用的这个身份"的开关与快捷方式，不再写死 DshNotification。
+  const run = await runPsFile(STATE_SCRIPT, ['-Aumid', activeAumid()], 20000)
   const parsed = extractJson(run.out)
   if (!parsed) {
     return {
-      aumid: 'DshNotification', shortcut: null, setting: 'Unknown', protocolOk: false,
+      aumid: activeAumid(), shortcut: null, setting: 'Unknown', protocolOk: false,
       error: (run.err || run.out || 'probe produced no output').replace(/\s+/g, ' ').slice(0, 200),
     }
   }
@@ -1193,8 +1255,10 @@ async function probeNotificationState() {  const run = await runPsFile(STATE_SCR
 
 // 探一次 → 缺通知身份就注册 → 缺协议就注册 → 再探一次确认。只补缺的，绝不重跑已有的事。
 async function ensureNotificationReady(trigger) {
+  // 身份先定下来：探针、投递、注册决策全部依赖"当前用的是哪个 AUMID"。
+  await ensureIdentity()
   if (!AUTOREG) {
-    const state = { aumid: 'DshNotification', setting: 'Unknown', shortcut: null, protocolOk: false, error: '自动注册已关闭（DSH_NOTIFICATION_NO_AUTOREG=1 或测试模式）' }
+    const state = { aumid: activeAumid(), setting: 'Unknown', shortcut: null, protocolOk: false, error: '自动注册已关闭（DSH_NOTIFICATION_NO_AUTOREG=1 或测试模式）' }
     selfState = { state, repair: { done: [], at: Date.now(), trigger, skipped: true } }
     selfCheckAt = Date.now()
     return selfState
@@ -1205,24 +1269,51 @@ async function ensureNotificationReady(trigger) {
   // 而且会给出误导性的"注册失败"。这里先探一次，直接给用户正确的原因。
   if (psOk === null) psOk = await probePowerShell()
   if (psOk === false) {
-    const state = { aumid: 'DshNotification', setting: 'Unknown', shortcut: null, protocolOk: false, error: 'powershell.exe 无法启动（被安全软件或组策略拦截）' }
+    const state = { aumid: activeAumid(), setting: 'Unknown', shortcut: null, protocolOk: false, error: 'powershell.exe 无法启动（被安全软件或组策略拦截）' }
     selfState = { state, repair: { done: [], at: Date.now(), trigger, psBlocked: true } }
     selfCheckAt = Date.now()
     deliveryLog('selfcheck aborted: powershell not spawnable')
     return selfState
   }
   let state = await probeNotificationState()
+  // 独立审查（2026-11-29）指出的边界：用宿主身份时，"本应用通知被关掉"改动的是 **DSH 自己的**
+  // 通知开关（会连带影响 DSH 原生通知）。那属于别的应用的意图，我们不能替用户改。
+  // 处理方式：改为注册本插件自己的身份（只影响我们自己这个条目）。
+  // 注意：全局禁用（DisabledForUser / 组策略 / 清单）不走这条路 —— 自己注册也同样被禁。
+  const hostPerAppOff = identity.mode === 'host' &&
+    (String(state.setting) === 'DisabledForApplication' || state.appEnabled === 0)
+  if (hostPerAppOff) {
+    deliveryLog('host identity per-app disabled -> fall back to own identity (do not touch DSH switch)')
+    identity = {
+      ...identity, mode: 'none', aumid: null, zeroWrites: false,
+      matched: 'host-disabled-fallback', source: identity.source, reason: 'DSH 的通知开关被关掉了，改用本插件自己的身份',
+    }
+    state = await probeNotificationState() // 这次探的是自己的 AUMID
+  }
   // 系统把本应用的通知关掉了？这个开关在 HKCU 下，插件自己就能打开 —— 不必让用户去设置页找。
-  if (shouldAutoFix(state, { enabled })) {
-    const fix = await applyRegFix('app')
-    if (fix.ok.length) done.push('osapp')
-    state = await probeNotificationState()
+  // （2026-11-29 起 regfix 的 'app' 模式同时补 ShowBanner=1：横幅被关掉时通知只进通知中心、
+  //   屏幕上看不到，这是用户报"没弹"最常见的一种。）
+  // 🔴 只在"这个身份是我们自己的"时才自动改；宿主身份的开关绝不代用户翻动。
+  if (identity.mode !== 'host') {
+    const needApp = shouldAutoFix(state, { enabled })
+    const needBanner = state.appShowBanner === 0
+    if (needApp || needBanner) {
+      const fix = await applyRegFix(needApp ? 'app' : 'banner')
+      if (fix.ok.length) done.push(needApp ? 'osapp' : 'banner')
+      state = await probeNotificationState()
+    }
   }
   let plan = decideRepairs(state)
+  // 用的是宿主自带的身份（零写入）：**绝不去注册自己的快捷方式** —— 那正是旧版最脆的一步。
+  if (plan.needsAumid && identity.mode === 'host') plan = { ...plan, needsAumid: false }
   if (plan.needsAumid) {
     const run = await runPsFile(INSTALL_AUMID_SCRIPT, [], 30000)
     const parsed = parseInstallOutput(run.out)
-    if (parsed.registered) done.push('aumid')
+    if (parsed.registered) {
+      done.push('aumid')
+      // 注册成功后身份就变成"自己的"，后续探针/投递都用它。
+      identity = { ...identity, mode: 'own', aumid: OWN_AUMID, zeroWrites: false, matched: 'installed' }
+    }
     deliveryLog('autoreg aumid code=' + run.code + ' registered=' + parsed.registered +
       (parsed.conflictNote ? ' conflict=' + parsed.conflictNote : '') +
       (run.err ? ' err=' + run.err.replace(/\s+/g, ' ').slice(0, 200) : ''))
@@ -1247,7 +1338,13 @@ async function ensureNotificationReady(trigger) {
 
 // 首次安装的主动验证（0.4.3）：装完就真发一条，用户立刻知道通不通，不必等到某天发现"怎么没弹"。
 // 每台机器只做一次（marker 记在 %LOCALAPPDATA%），失败也不反复打扰。
-const FIRST_RUN_FILE = join(process.env.LOCALAPPDATA || process.env.TEMP || process.cwd(), 'dsh-notification', 'first-run.json')
+// 插件自己的状态目录（settings/history/first-run 都在这里）。
+// DSH_NOTIFICATION_STATE_DIR 让测试与排障把状态挪走而不必重定向 LOCALAPPDATA ——
+// 重定向 LOCALAPPDATA 会让 Get-StartApps 返回错误的用户应用列表（实测 308 → 51），
+// 进而把通知身份误判成"没注册"。
+const STATE_DIR = process.env.DSH_NOTIFICATION_STATE_DIR ||
+  join(process.env.LOCALAPPDATA || process.env.TEMP || process.cwd(), 'dsh-notification')
+const FIRST_RUN_FILE = join(STATE_DIR, 'first-run.json')
 
 function readFirstRun() {
   try { return JSON.parse(readFileSync(FIRST_RUN_FILE, 'utf8')) } catch { return null }
@@ -1255,21 +1352,47 @@ function readFirstRun() {
 
 function writeFirstRun(obj) {
   try {
-    mkdirSync(join(process.env.LOCALAPPDATA || process.env.TEMP || process.cwd(), 'dsh-notification'), { recursive: true })
+    mkdirSync(STATE_DIR, { recursive: true })
     writeFileSync(FIRST_RUN_FILE, JSON.stringify(obj), 'utf8')
   } catch { /* ignore */ }
 }
 
 // 安装时的一次性体检：**先修再验**，最后写一份报告给界面显示。
 // 用户的要求（2026-11-29）：装的时候就该检测并配置好，不该让人装完自己一项项查。
+// 2026-11-29 续：失败要**允许重试**。旧实现一旦写过 testedAt 就永久不再验证，于是
+// "第一次启动恰好赶上 explorer 还没认识新快捷方式"这种瞬时失败会变成永久失败。
+const FIRST_RUN_MAX_ATTEMPTS = 3
+const FIRST_RUN_RETRY_GAP_MS = 10 * 60 * 1000
+
+/** 这次启动要不要跑安装体检？（纯决策，便于单测） */
+export function shouldRunSetupAgain(marker, { enabled = true, noToast = false, now = Date.now() } = {}) {
+  if (!enabled || noToast) return false
+  if (!marker || !marker.testedAt) return true
+  if (marker.ok) return false // 成功过就不再打扰
+  const attempts = Number(marker.attempts) || 1
+  if (attempts >= FIRST_RUN_MAX_ATTEMPTS) return false // 最多试 3 次
+  const last = Number(marker.testedAt) || 0
+  return now - last > FIRST_RUN_RETRY_GAP_MS
+}
+
 async function firstRunSetup() {
   const marker = readFirstRun()
   const noToast = process.env.DSH_NOTIFICATION_NO_TOAST === '1'
-  if (!shouldRunFirstCheck(marker, { enabled, noToast })) return
-  const steps = []
+  if (!shouldRunSetupAgain(marker, { enabled, noToast })) return
+  // 报告要如实列出**这一次真的写了什么**：登录协议、注册身份、开开关都算写。
+  // 独立复核 P0：之前 steps 只有 global-on，界面上会出现"没有改动系统设置"与"已注册点击协议"
+  // 同时成立的矛盾说法。这里把自检阶段的 done 合并进来。
+  const repairDone = Array.isArray(selfState?.repair?.done) ? selfState.repair.done : []
+  const steps = [...new Set(repairDone.filter((x) => typeof x === 'string' && x))]
   if (psOk === null) psOk = await probePowerShell()
   if (psOk === false) {
-    writeFirstRun({ testedAt: Date.now(), ok: false, steps: ['powershell-blocked'] })
+    writeFirstRun({
+      testedAt: Date.now(), ok: false, steps: ['powershell-blocked'],
+      attempts: (Number(marker && marker.attempts) || 0) + 1,
+      identityMode: identity.mode, identityAumid: identity.aumid || '',
+      identityText: describeIdentity(identity), zeroWrites: Boolean(identity.zeroWrites),
+      pluginVersion: PLUGIN_VERSION,
+    })
     deliveryLog('first-run: powershell blocked, abort setup')
     return
   }
@@ -1285,15 +1408,25 @@ async function firstRunSetup() {
   const report = {
     testedAt: Date.now(),
     ok: Boolean(r && r.ok),
-    fallback: Boolean(r && r.fallback),
+    fallback: false,
     steps,
     setting: state.setting,
     shortcut: Boolean(state.shortcut),
     protocolOk: Boolean(state.protocolOk),
     globalFixedAt: steps.includes('global-on') ? Date.now() : (marker && marker.globalFixedAt) || null,
+    // 身份披露（2026-11-29）：用户有权知道"到底动了什么"。
+    // zeroWrites 只描述**通知身份**这一项；steps 才是本次真实的写入清单（协议/开关也算）。
+    identityMode: identity.mode,
+    identityAumid: identity.aumid || '',
+    identityText: describeIdentity(identity),
+    zeroWrites: Boolean(identity.zeroWrites),
+    writes: steps.slice(),
+    attempts: (Number(marker && marker.attempts) || 0) + 1,
+    pluginVersion: PLUGIN_VERSION,
   }
   writeFirstRun(report)
-  deliveryLog('first-run setup ok=' + report.ok + ' steps=' + (steps.join('+') || 'none') + ' setting=' + report.setting)
+  deliveryLog('first-run setup ok=' + report.ok + ' steps=' + (steps.join('+') || 'none') +
+    ' identity=' + report.identityMode + ' attempts=' + report.attempts)
 }
 function selfCheckPayload() {
   const state = selfState?.state || null
@@ -1301,6 +1434,15 @@ function selfCheckPayload() {
   const desc = describeSelfCheck(state || {}, repair)
   const plan = decideRepairs(state || {})
   const health = evaluateHealth({ probe: state, psOk, lastDelivery, failStreak, enabled, install: readFirstRun() })
+  // 2026-11-29：用宿主身份时，"本应用通知/横幅被关掉"动的是 **DSH 自己的**设置。
+  // 我们不替用户改别人的应用条目 —— 把动作换成"打开 Windows 设置"，并说清楚原因。
+  // 否则界面会给一个点了也不动的「自动修复」按钮（独立审查指出的坑）。
+  const hostMode = identity.mode === 'host'
+  if (hostMode && (health.code === 'os_disabled_app' || health.code === 'banner_off')) {
+    health.actions = [ACTIONS.OPEN_SETTINGS]
+    health.hint = '这是 DSH 自己的通知条目，插件不会替你改它。请点「打开 Windows 通知设置」，' +
+      '在「' + (identity.aumid || 'DeepSeek Harness') + '」那一项里打开通知/横幅。'
+  }
   return {
     ok: Boolean(desc.ok),
     // 用户真正需要的：一眼看到「能不能发、为什么不能发、下一步点什么」
@@ -1319,6 +1461,23 @@ function selfCheckPayload() {
     protocolOk: Boolean(state?.protocolOk),
     error: state?.error || null,
     autoRegister: AUTOREG,
+    // 身份披露（2026-11-29）：用的是 DSH 自带身份还是自己注册的，以及有没有改动系统。
+    // client 的安装卡片与状态行据此显示"没有改动你的系统设置"。
+    identity: {
+      mode: identity.mode,
+      aumid: identity.aumid || '',
+      source: identity.source || '',
+      zeroWrites: Boolean(identity.zeroWrites),
+      text: describeIdentity(identity),
+      checkedAt: identityResolvedAt || null,
+    },
+    // 系统侧的"静默抑制"事实（横幅开关 / 全局开关 / 专注免打扰）。缺失时是 null，不是 false。
+    systemState: {
+      quns: typeof state?.quns === 'number' ? state.quns : null,
+      qunsName: state?.qunsName || 'UNKNOWN',
+      globalToasts: typeof state?.globalToastsEnabled === 'number' ? state.globalToastsEnabled !== 0 : null,
+      appBanner: typeof state?.appShowBanner === 'number' ? state.appShowBanner !== 0 : null,
+    },
     // 安装时那份一次性体检报告：界面用它显示"装的时候已经自动配好了什么"
     install: readFirstRun(),
     // 最近一次投递的现场（不含正文）：用户说"没弹"时先看这个
@@ -1330,8 +1489,13 @@ export function apply(ctx) {
   cleanupStaleToastScripts()
   wireOptionalGateway(ctx)
   // 启动即自检：缺通知身份 / 缺协议就自动补，用户不用先问"怎么开始用"。
+  // 2026-11-29：先解析"用哪个通知身份"——优先复用 DSH 自带的身份（零写入、零编译）。
   // 异步、不阻塞加载；失败只写日志，绝不抛进 cordis fiber。
-  void ensureNotificationReady('startup').then(() => firstRunSetup()).catch((e) => { diag('selfcheck failed: ' + (e?.message || e)) })
+  identityReady = resolveIdentity('startup')
+  void identityReady
+    .then(() => ensureNotificationReady('startup'))
+    .then(() => firstRunSetup())
+    .catch((e) => { diag('selfcheck failed: ' + (e?.message || e)) })
   // 启动时加载持久化设置：文件不存在/损坏时用 env 当前值作基线（对抗审查 P0 修复）。
   const envBaseline = {
     enabled,
@@ -1892,12 +2056,13 @@ export function apply(ctx) {
             const why = lastDelivery?.stderr ? String(lastDelivery.stderr).replace(/\s+/g, ' ').slice(0, 160) : ('退出码 ' + lastDelivery?.code)
             note = '调用成功了，但发送失败：' + why
           } else {
-            note = '已发出（脚本退出码 0）。注意：Windows 是否真的显示不在插件的可控范围，若没看到请看上面的状态行'
+            note = '已发出（脚本退出码 0）。注意：Windows 是否真的显示不在插件的可控范围，若没看到请看上面的状态行' +
+              (identity.zeroWrites ? '（本次用的是 DSH 自带通知身份，没有改动系统设置）' : '')
           }
         }
         res.statusCode = 200
         res.setHeader('content-type', 'application/json')
-        res.end(JSON.stringify({ ok: true, delivered, setting: state.setting, note, check: selfCheckPayload() }))
+        res.end(JSON.stringify({ ok: true, delivered, setting: state.setting, note, aumid: activeAumid(), identity, check: selfCheckPayload() }))
       } catch (e) {
         try {
           res.statusCode = 500
@@ -1973,6 +2138,31 @@ export function apply(ctx) {
       }
     },
   }), 'dsh-notification: repair route')
+
+  // 「打开 Windows 通知设置」：有些状态只能由用户自己决定（宿主身份的通知开关、组策略、免打扰）。
+  // 只做一件事：用系统设置协议打开通知页。目标写死、不接受任何用户输入 → 没有注入面。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: OPEN_SETTINGS_PATH,
+    handler: async (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        let ok = false
+        // 测试模式不真的弹系统设置（否则跑一次测试就抢焦点）
+        if (process.env.DSH_NOTIFICATION_NO_TOAST !== '1') {
+          try {
+            spawn('explorer.exe', ['ms-settings:notifications'], { windowsHide: true, stdio: 'ignore', detached: true }).unref()
+            ok = true
+          } catch { ok = false }
+        }
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ ok, opened: ok ? 'ms-settings:notifications' : 'skipped' }))
+      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+    },
+  }), 'dsh-notification: open-settings route')
 
   // 「报告问题」：生成一条预填好的 GitHub issue 链接（诊断摘要塞进 body）。
   // 不做任何静默上传——发不发、发什么，由用户在浏览器里看到并确认。

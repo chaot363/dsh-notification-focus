@@ -22,7 +22,7 @@ const a2 = fmt.formatApproval('Write', 'some other reason without prefix');
 ck('approval no-prefix fallback', a2.subtitle.length > 0 && a2.body.includes('some other reason'), JSON.stringify(a2));
 
 // 用户真机反馈的流水账：黑话 + 长路径 + "你再次要求提权" → 应输出固定模板，无黑话无路径
-const a2b = fmt.formatApproval('pwsh', 'escalate sandbox to danger-full-access: 你再次要求提权：需要写到工作区之外的桌面 C:\\Users\\you\\Desktop，所以要一次 danger-full-access 批准。');
+const a2b = fmt.formatApproval('pwsh', 'escalate sandbox to danger-full-access: 你再次要求提权：需要写到工作区之外的桌面 C:\\Users\\Lenovo\\Desktop，所以要一次 danger-full-access 批准。');
 ck('approval no jargon', !/danger|提权|批准|escalat/i.test(a2b.body), a2b.body);
 ck('approval no raw path', !a2b.body.includes('Users') && !a2b.body.includes('Desktop\\'), a2b.body);
 ck('approval fixed desktop template', a2b.body.includes('桌面'), a2b.body);
@@ -90,4 +90,3 @@ if (typeof sub === 'function') {
 
 console.log(`FORMAT TEST: ${fail} failed`);
 process.exit(fail ? 1 : 0);
-

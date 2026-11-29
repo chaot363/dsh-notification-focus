@@ -5,12 +5,14 @@ import assert from 'node:assert/strict'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
-import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, buildIssueUrl, ACTIONS } from '../health.js'
+import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, buildIssueUrl, ACTIONS, QUNS_NAMES, describeQuns } from '../health.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const goodProbe = {
   aumid: 'DshNotification', shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true,
   toastEnabled: null, appEnabled: null,
+  // 新增字段的"正常"取值：没设过（null）+ 系统接受通知（5）
+  appShowBanner: null, globalToastsEnabled: null, quns: 5, qunsName: 'ACCEPTS_NOTIFICATIONS',
 }
 
 // ── 判定优先级：每条都要归到"用户能照着做"的那一档 ──────────────────────
@@ -52,6 +54,105 @@ test('缺身份 → 给「自动修复」动作', () => {
   const h = evaluateHealth({ probe: { ...goodProbe, shortcut: null }, psOk: true, lastDelivery: null })
   assert.equal(h.code, 'no_identity')
   assert.ok(h.actions.includes(ACTIONS.REPAIR))
+})
+
+// ── 系统抑制面：横幅 / 全局开关 / 专注免打扰 / 锁屏 ────────────────────
+test('全局通知开关（注册表真值）=0 → error + 一键修复，不静默改', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, globalToastsEnabled: 0 }, psOk: true })
+  assert.equal(h.code, 'os_toasts_off')
+  assert.equal(h.level, 'error')
+  assert.ok(h.title.includes('全局'), '要说清是全局，不是这个应用')
+  assert.ok(h.actions.includes(ACTIONS.FIX_OS), '影响整机，必须用户点一下')
+  assert.ok(h.actions.includes(ACTIONS.OPEN_SETTINGS))
+})
+
+test('横幅被关 → error + 自动修复（最像"历史里有、屏幕上没弹"的那条）', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, appShowBanner: 0 }, psOk: true })
+  assert.equal(h.code, 'banner_off')
+  assert.equal(h.level, 'error')
+  assert.ok(h.title.includes('横幅'), '标题要点明横幅')
+  assert.ok(h.title.includes('通知中心'), '要解释"去哪了"')
+  assert.deepEqual(h.actions, [ACTIONS.REPAIR])
+  assert.ok(h.hint.includes('自动修复'))
+})
+
+test('横幅判定排在 no_identity 之前：两条都指向同一个 REPAIR，先报更具体的现象', () => {
+  const withId = evaluateHealth({ probe: { ...goodProbe, appShowBanner: 0 }, psOk: true })
+  assert.equal(withId.code, 'banner_off')
+  const noId = evaluateHealth({ probe: { ...goodProbe, shortcut: null, appShowBanner: 0 }, psOk: true })
+  assert.equal(noId.code, 'banner_off', '横幅先报；修复动作与缺身份相同，不会把人带偏')
+  assert.deepEqual(noId.actions, [ACTIONS.REPAIR])
+})
+
+test('免打扰/专注（quns=6）→ warn，不能让界面报正常', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, quns: 6 }, psOk: true, lastDelivery: { ok: true, code: 0 } })
+  assert.equal(h.code, 'suppressed_dnd')
+  assert.equal(h.level, 'warn')
+  assert.ok(h.title.includes('免打扰') || h.title.includes('专注'))
+  assert.ok(h.title.includes('通知中心'))
+  assert.ok(h.actions.includes(ACTIONS.OPEN_SETTINGS) && h.actions.includes(ACTIONS.TEST))
+})
+
+test('锁屏/无人会话（quns=1）→ warn + 测试', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, quns: 1 }, psOk: true, lastDelivery: { ok: true, code: 0 } })
+  assert.equal(h.code, 'suppressed_locked')
+  assert.equal(h.level, 'warn')
+  assert.deepEqual(h.actions, [ACTIONS.TEST])
+})
+
+test('quns 2/3/4/5 一律不判定（本机空闲时就返回 2，误报风险没排除）', () => {
+  for (const q of [2, 3, 4, 5]) {
+    const h = evaluateHealth({ probe: { ...goodProbe, quns: q }, psOk: true, lastDelivery: { ok: true, code: 0 } })
+    assert.equal(h.code, 'ok', 'quns=' + q + ' 不该改判定')
+    assert.equal(h.level, 'ok')
+  }
+})
+
+test('quns 缺失/null 不会被当成 0 或误判（Number(null)===0 的坑）', () => {
+  for (const q of [null, undefined, '']) {
+    const h = evaluateHealth({ probe: { ...goodProbe, quns: q }, psOk: true, lastDelivery: { ok: true, code: 0 } })
+    assert.equal(h.code, 'ok', 'quns=' + String(q) + ' 应当完全忽略')
+  }
+})
+
+test('探针把 quns 写成字符串 "6" 也要认（序列化差异不该漏判）', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, quns: '6' }, psOk: true, lastDelivery: { ok: true, code: 0 } })
+  assert.equal(h.code, 'suppressed_dnd')
+})
+
+test('横幅/全局开关"没设过"或"开着"都不触发新判定', () => {
+  for (const v of [null, undefined, 1]) {
+    const h = evaluateHealth({
+      probe: { ...goodProbe, appShowBanner: v, globalToastsEnabled: v },
+      psOk: true, lastDelivery: { ok: true, code: 0 },
+    })
+    assert.equal(h.code, 'ok', 'value=' + String(v) + ' 不该触发')
+  }
+})
+
+test('真发失败比环境抑制更硬：delivery_failed 优先于免打扰', () => {
+  const h = evaluateHealth({
+    probe: { ...goodProbe, quns: 6 }, psOk: true,
+    lastDelivery: { ok: false, code: 1, stderr: 'boom' },
+  })
+  assert.equal(h.code, 'delivery_failed', '发不出去是更硬的证据')
+})
+
+test('配置面错误仍然优先于系统抑制（先修发不出去的）', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, quns: 6, appShowBanner: 0 }, psOk: true })
+  assert.equal(h.code, 'banner_off')
+})
+
+test('quns 枚举表覆盖 1..7 且名字唯一', () => {
+  assert.deepEqual(Object.keys(QUNS_NAMES).map(Number), [1, 2, 3, 4, 5, 6, 7])
+  assert.equal(new Set(Object.values(QUNS_NAMES)).size, 7)
+  assert.equal(describeQuns(6), 'QUIET_TIME')
+  assert.equal(describeQuns(1), 'NOT_PRESENT')
+  assert.equal(describeQuns(0), 'UNKNOWN')
+  assert.equal(describeQuns(99), 'UNKNOWN')
+  assert.equal(describeQuns(null), 'UNKNOWN')
+  assert.equal(describeQuns(undefined), 'UNKNOWN')
+  assert.equal(describeQuns('5'), 'ACCEPTS_NOTIFICATIONS', '字符串数字也要认')
 })
 
 test('配置全对但从没真发过 → 不算 ok，要提示去验证', () => {
@@ -110,6 +211,38 @@ test('诊断报告包含关键事实，且不包含通知正文/会话 id', () =
   assert.ok(text.includes('boom'), '要带底层报错尾巴')
   assert.ok(text.includes('AUMID'), '要有探针信息')
   assert.ok(!/session-|对话|通知正文/.test(text.replace(/\n/g, ' ')) || text.includes('不含通知正文'), '要么不含内容，要么写明不含')
+})
+
+// ── 诊断报告的"系统抑制状态"段 ──────────────────────────────────────────
+test('诊断报告包含系统抑制状态：横幅 OFF / 全局 not-set / quns 带名字', () => {
+  const text = buildDiagnosticReport({
+    health: { code: 'banner_off', level: 'error', title: '横幅关了' },
+    probe: { ...goodProbe, appShowBanner: 0, globalToastsEnabled: null, quns: 6, qunsName: 'QUIET_TIME' },
+    psOk: true, lastDelivery: null,
+  })
+  assert.ok(text.includes('== 系统抑制状态 =='), '要有独立一段')
+  assert.ok(/应用横幅\(appShowBanner\): OFF/.test(text))
+  assert.ok(/全局通知\(globalToastsEnabled\): not-set/.test(text), '没设过要写 not-set，不能写 OFF')
+  assert.ok(/系统状态\(quns\): 6 QUIET_TIME/.test(text))
+})
+
+test('探针完全没有新字段时报告也不崩，三项都写 not-set', () => {
+  const text = buildDiagnosticReport({
+    health: { code: 'ok', level: 'ok', title: '' },
+    probe: { aumid: 'DshNotification' }, psOk: true, lastDelivery: null,
+  })
+  assert.ok(text.includes('== 系统抑制状态 =='))
+  assert.equal((text.match(/not-set/g) || []).length, 3, '三个值都缺失 → 三个 not-set')
+})
+
+test('qunsName 缺失时用枚举表补，抑制段不含正文/会话 id', () => {
+  const text = buildDiagnosticReport({
+    health: { code: 'suppressed_dnd', level: 'warn', title: '免打扰' },
+    probe: { ...goodProbe, quns: 6, qunsName: null }, psOk: true, lastDelivery: null,
+  })
+  assert.ok(text.includes('6 QUIET_TIME'), '名字缺失也要能翻译')
+  const section = text.split('== 系统抑制状态 ==')[1].split('\n\n')[0]
+  assert.ok(!/sess-|对话|正文/.test(section), '这一段不能带会话 id 或通知正文')
 })
 
 // ── 路由 ────────────────────────────────────────────────────────────────
@@ -222,4 +355,13 @@ test('report 路由返回 issue 链接', async () => {
   const j = JSON.parse(r.body)
   assert.equal(j.ok, true)
   assert.ok(j.url.includes('/issues/new?'), '要给出可点的链接')
+})
+
+// ── 独立复核 P0/P1（2026-11-29 深夜）─────────────────────────────────────
+test('health: NoIdentity + 快捷方式在 → 必须报错，不能判绿（实测反例）', () => {
+  const probe = { aumid: 'DshNotification', shortcut: 'C:\\x\\DSH.lnk', setting: 'NoIdentity', protocolOk: true, explorerInSession: true }
+  const h = evaluateHealth({ probe, psOk: true, lastDelivery: { ok: true, code: 0 }, failStreak: 0, enabled: true, install: { ok: true } })
+  assert.equal(h.level, 'error', 'NoIdentity 不能判绿')
+  assert.equal(h.code, 'no_identity')
+  assert.ok(h.actions.includes('repair'), '要能一键修')
 })

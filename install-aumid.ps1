@@ -139,13 +139,28 @@ function Get-LnkAumid([string]$lnkPath) {
 try {
   if (-not $env:LOCALAPPDATA) { Stop-WithReason 'LOCALAPPDATA 为空，无法保存安装标记（请用当前用户身份运行）' }
 
-    # 2026-11-29 真机根因：用户的 LIB/INCLUDE 指向已不存在的编译器目录（如 E:\VC98），
+    # 2026-11-29 真机根因：用户的 LIB/INCLUDE 指向已不存在的编译器目录（如 旧版 VC 目录），
   # Add-Type 编译 C# 时会继承它们并失败 → 整个注册脚本失败 → 通知身份从来没注册上。
   # 这里只影响本进程，不会改动用户的环境变量。
   foreach ($evilEnv in 'LIB', 'INCLUDE', 'LIBPATH') {
     try { Remove-Item -Path ('Env:' + $evilEnv) -ErrorAction SilentlyContinue } catch { }
   }
-  Add-Type -TypeDefinition $src -Language CSharp
+  # 2026-11-29：优先加载**开发期预编译**的 assets\ShortcutAumid.dll —— 它不调用 csc，
+  # 所以对 LIB/INCLUDE/被杀软拦编译 完全免疫。加载失败才退回现场编译（保底）。
+  $dllPath = Join-Path $PSScriptRoot 'assets\ShortcutAumid.dll'
+  $typeSource = 'none'
+  if (Test-Path -LiteralPath $dllPath) {
+    try {
+      Add-Type -Path $dllPath -ErrorAction Stop
+      $typeSource = 'dll'
+    } catch {
+      $typeSource = 'dll-failed'
+    }
+  }
+  if ($typeSource -ne 'dll') {
+    Add-Type -TypeDefinition $src -Language CSharp
+    $typeSource = 'compile'
+  }
 
   $iconPath = Join-Path $PSScriptRoot 'assets\icon.ico'
   if (-not (Test-Path -LiteralPath $iconPath)) { Stop-WithReason "找不到图标文件：$iconPath" }
@@ -221,6 +236,7 @@ try {
   if ($conflictNote) { Write-Output "CONFLICT_NOTE=$conflictNote" }
   Write-Output "SHORTCUT=$res"
   Write-Output "AUMID_REGISTERED aumid=$AUMID display=$DISPLAY"
+  Write-Output "TYPE_SOURCE=$typeSource"
   Write-Output "ICON_URI=$($verify.IconUri)"
   Write-Output "SHORTCUT_PATH=$lnk"
   Write-Output "MARKER_PATH=$markerFile"

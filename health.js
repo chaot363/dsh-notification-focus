@@ -9,6 +9,23 @@
 //     2) 证据面（最近一次真实投递的成败、连续失败次数、能不能 spawn PowerShell）
 //   并且给每个状态配一句人话 + 一个能点的动作，用户不需要来问人。
 
+/** SHQueryUserNotificationState 的枚举名（探针里的 qunsName 用同一套字符串） */
+export const QUNS_NAMES = {
+  1: 'NOT_PRESENT',       // 屏幕锁着 / 会话无人
+  2: 'BUSY',              // 用户被标记为忙碌（本机会空闲时返回 2，误报风险未排除 → 不判定）
+  3: 'D3D_FULL_SCREEN',   // 有 D3D 全屏程序在跑
+  4: 'PRESENTATION_MODE', // 演示模式
+  5: 'ACCEPTS_NOTIFICATIONS', // 正常
+  6: 'QUIET_TIME',        // 免打扰 / 专注助手
+  7: 'APP',               // 某个应用在前台
+}
+
+/** quns 数字 → 名字；缺失/未知一律 UNKNOWN（只给诊断报告用，不参与判定） */
+export function describeQuns(quns) {
+  if (quns === null || quns === undefined || quns === '') return 'UNKNOWN'
+  return QUNS_NAMES[Number(quns)] || 'UNKNOWN'
+}
+
 /** 动作 id（client 据此渲染按钮） */
 export const ACTIONS = {
   REPAIR: 'repair',      // 补注册（缺身份/缺协议）
@@ -34,6 +51,9 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   const setting = String(p.setting || 'Unknown')
   const hasShortcut = Boolean(p.shortcut)
   const protocolOk = Boolean(p.protocolOk)
+  // 探针给的是 JSON 数字，这里再 Number() 一次：万一中间层把 6 写成 "6"，判定不能漏。
+  // null/undefined/'' 明确表示"探针没拿到"，绝不能当成 0（Number(null) === 0 会误判）。
+  const quns = p.quns === null || p.quns === undefined || p.quns === '' ? null : Number(p.quns)
 
   if (!enabled) {
     return {
@@ -97,6 +117,44 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
       actions: [ACTIONS.FIX_OS, ACTIONS.OPEN_SETTINGS],
     }
   }
+  // 注册表里 NOC_GLOBAL_SETTING_TOASTS_ENABLED=0：这是"全局通知被关"的另一种真值。
+  // 为什么单列一条：ToastNotifier.Setting 会缓存（2026-11-29 真机实测过缓存行为），
+  // 用户刚关掉全局开关时它仍可能报 Enabled，只有注册表这个 0 骗不了人。
+  if (p.globalToastsEnabled === 0) {
+    return {
+      level: 'error', code: 'os_toasts_off',
+      title: 'Windows 的全局通知开关被关掉了，任何应用都不会弹',
+      hint: '点「打开系统通知」由插件改注册表打开（只改 HKCU）；也可以自己去设置里开',
+      actions: [ACTIONS.FIX_OS, ACTIONS.OPEN_SETTINGS],
+    }
+  }
+  // 横幅被关（ShowBanner=0）：通知照样进通知中心、历史里也留着，就是不在屏幕上弹 ——
+  // 用户嘴里"历史里有、屏幕上没弹"最常见的成因，而且只影响本应用，改它不需要管理员。
+  //
+  // 顺序选择（放在 no_identity 之前，按需求方指示）：横幅给出的是"为什么看不见"的具体解释，
+  // 对得上用户描述的现象；缺身份时 Windows 会整条丢弃通知，而两条都收敛到同一个 REPAIR 动作上，
+  // 所以先报横幅不会把人引到别的修法上。反过来的话，用户修好身份还会再撞一次横幅。
+  // 注：真正写 ShowBanner=1 由 regfix 的 mode='banner' 负责；index.js 的 repair 路由目前
+  // 只跑 mode='app'/'global'，把 'banner' 接进去是 Host 侧（index.js）的活，不在本文件范围。
+  if (p.appShowBanner === 0) {
+    return {
+      level: 'error', code: 'banner_off',
+      title: '这个应用的通知横幅被关掉了——通知只会进通知中心，不会在屏幕上弹出',
+      hint: '点「自动修复」由插件把「显示通知横幅」打开（只改 HKCU，不需要管理员）',
+      actions: [ACTIONS.REPAIR],
+    }
+  }
+  // 🔴 独立复核 P0：快捷方式存在 ≠ 身份可用。CreateToastNotifier 返回 null 时探针写
+  // 'NoIdentity'，而旧判定只看"快捷方式在不在"，于是一个"快捷方式在、身份却翻译不出来"的
+  // 机器会被判成绿色、还不会触发重注册 —— 用户永远收不到通知。这里必须单列一级。
+  if (setting === 'NoIdentity') {
+    return {
+      level: 'error', code: 'no_identity',
+      title: 'Windows 不认这个通知身份（通知会被静默丢弃，不报错）',
+      hint: '点「自动修复」重新注册一次通知身份；若反复出现，点「导出诊断」把报告发给作者',
+      actions: [ACTIONS.REPAIR, ACTIONS.EXPORT],
+    }
+  }
   if (!hasShortcut) {
     return {
       level: 'error', code: 'no_identity',
@@ -113,6 +171,28 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
       title: '通知发不出去：最近一次发送失败' + (failStreak >= 3 ? '（已连续 ' + failStreak + ' 次）' : ''),
       hint: why ? '底层报错：' + why : '点「发送测试通知」再试一次，或点「导出诊断」把报告发给作者',
       actions: [ACTIONS.TEST, ACTIONS.EXPORT],
+    }
+  }
+  // —— 系统抑制面：配置和投递都正常，但 Windows 现在就是不往屏幕上弹 ——
+  // 位置：在 delivery_failed 之后（真发失败是更硬的证据，先报它），但在 ok 分支之前 ——
+  // 免打扰开着时"发送成功"也只进通知中心，这时候报绿色等于骗人。
+  // 也必须早于"去点测试通知"那几条：免打扰下测试通知同样不弹，先让用户把免打扰关掉。
+  // 只判 6(QUIET_TIME) 和 1(NOT_PRESENT)。2/3/4 不判：本机空闲时就会返回 2（实测），
+  // 误报风险没排除，它们只出现在诊断报告里。
+  if (quns === 6) {
+    return {
+      level: 'warn', code: 'suppressed_dnd',
+      title: 'Windows 正开着免打扰（专注助手），通知只会进通知中心',
+      hint: '点「打开系统通知」去关掉专注助手；想先确认链路也可以点「发送测试通知」，但它同样只会进通知中心',
+      actions: [ACTIONS.OPEN_SETTINGS, ACTIONS.TEST],
+    }
+  }
+  if (quns === 1) {
+    return {
+      level: 'warn', code: 'suppressed_locked',
+      title: '屏幕锁着或会话无人，通知可能不显示',
+      hint: '解锁后再点「发送测试通知」确认一次；锁屏期间的通知会在解锁后进通知中心',
+      actions: [ACTIONS.TEST],
     }
   }
   if (!protocolOk) {
@@ -183,6 +263,17 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
   put('本应用开关', probe?.appEnabled === 0 ? 'OFF' : 'on/default')
   put('协议已注册', probe?.protocolOk ? 'yes' : 'NO')
   put('探针报错', probe?.error || '')
+  lines.push('')
+  // 系统抑制状态：这三项决定"通知进了通知中心但屏幕上没弹"。
+  // 缺值一律写 not-set（不是 OFF）：没设过 = 用系统默认，不能当成"用户关掉了"。
+  lines.push('== 系统抑制状态 ==')
+  const tri = (v) => (v === 0 || v === '0' ? 'OFF' : v === 1 || v === '1' ? 'on' : 'not-set')
+  put('应用横幅(appShowBanner)', tri(probe?.appShowBanner))
+  put('全局通知(globalToastsEnabled)', tri(probe?.globalToastsEnabled))
+  const qunsText = probe?.quns === null || probe?.quns === undefined || probe?.quns === ''
+    ? 'not-set'
+    : String(probe.quns) + ' ' + (probe.qunsName || describeQuns(probe.quns))
+  put('系统状态(quns)', qunsText)
   lines.push('')
   lines.push('== 最近一次真实投递 ==')
   if (lastDelivery) {

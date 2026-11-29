@@ -18,24 +18,51 @@ const PUSH = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotificati
 export const APP_KEY = NOTIF_SETTINGS + '\\' + APP_AUMID
 
 /**
+ * 合法的 AUMID → 注册表子键名。
+ * AUMID 来自调用方（未来可能是打包身份），拼进注册表路径前必须挡掉路径分隔符和引号，
+ * 否则一条参数数组会把值写到别的键上。非法值一律退回默认身份，绝不猜。
+ */
+export function appKeyFor(aumid) {
+  const raw = aumid === null || aumid === undefined ? '' : String(aumid).trim()
+  const safe = raw && !/[\\/"]/.test(raw) ? raw : APP_AUMID
+  return NOTIF_SETTINGS + '\\' + safe
+}
+
+/** 一条 reg add 参数数组。全部走数组形式交给 spawn，绝不拼命令字符串。 */
+const dword = (key, name) => ['add', key, '/v', name, '/t', 'REG_DWORD', '/d', '1', '/f']
+
+/**
  * 生成 reg.exe 的参数列表（纯函数，便于单测）。
  * mode:
- *   'app'    —— 只打开本应用的通知开关（可自动执行）
- *   'global' —— 打开全局通知总开关（必须由用户点按钮触发）
+ *   'app'    —— 打开本应用的通知开关（Enabled / 通知中心 / 横幅），可自动执行
+ *   'banner' —— 只打开本应用的横幅（用户只被横幅挡住时，别顺手改别的）
+ *   'global' —— 打开全局通知总开关 + 清掉全局抑制位（必须由用户点按钮触发）
+ * @param {'app'|'banner'|'global'|string} mode
+ * @param {{aumid?: string}} [opts]
  */
-export function buildRegCommands(mode) {
+export function buildRegCommands(mode, { aumid = APP_AUMID, includeApp = true } = {}) {
+  const key = appKeyFor(aumid)
   if (mode === 'app') {
     return [
-      ['add', APP_KEY, '/v', 'Enabled', '/t', 'REG_DWORD', '/d', '1', '/f'],
-      ['add', APP_KEY, '/v', 'ShowInActionCenter', '/t', 'REG_DWORD', '/d', '1', '/f'],
+      dword(key, 'Enabled'),
+      dword(key, 'ShowInActionCenter'),
+      // 横幅是这个应用独有的开关：Enabled=1 只保证"进通知中心"，ShowBanner=1 才保证"屏幕上弹"。
+      dword(key, 'ShowBanner'),
     ]
   }
+  if (mode === 'banner') {
+    return [dword(key, 'ShowBanner')]
+  }
   if (mode === 'global') {
-    return [
-      ['add', PUSH, '/v', 'ToastEnabled', '/t', 'REG_DWORD', '/d', '1', '/f'],
-      ['add', NOTIF_SETTINGS, '/v', 'NOC_GLOBAL_SETTING_TOASTS_ENABLED', '/t', 'REG_DWORD', '/d', '1', '/f'],
-      ['add', APP_KEY, '/v', 'Enabled', '/t', 'REG_DWORD', '/d', '1', '/f'],
+    const cmds = [
+      dword(PUSH, 'ToastEnabled'),
+      // 注册表里"全局通知"的真值位，和 ToastEnabled 是两个开关，缺一个仍可能不弹
+      dword(NOTIF_SETTINGS, 'NOC_GLOBAL_SETTING_TOASTS_ENABLED'),
     ]
+    // includeApp=false：用宿主（DSH 自己的）身份时，绝不顺手打开 DSH 的通知开关
+    // （独立复核 P0：那等于替用户改了别的应用的决定）
+    if (includeApp) cmds.push(dword(key, 'Enabled'))
+    return cmds
   }
   return []
 }
@@ -51,6 +78,8 @@ export function shouldAutoFix(probe, { enabled = true } = {}) {
   if (setting === 'DisabledForApplication') return true
   // 有的系统不报 DisabledForApplication，而是直接把本应用键写成 Enabled=0
   if (probe && probe.appEnabled === 0) return true
+  // 横幅（ShowBanner=0）**故意不在这里自动改**：有人就是只要通知中心、不要横幅，
+  // 静默改会把用户的主动选择抹掉。横幅只在用户点了「自动修复」时用 mode='banner' 修。
   return false
 }
 
@@ -60,7 +89,9 @@ export function describeRegFix(mode, result) {
   const failCount = Array.isArray(result?.failed) ? result.failed.length : 0
   if (okCount === 0 && failCount === 0) return ''
   if (failCount === 0) {
-    return mode === 'global' ? '已打开系统通知总开关' : '已打开被关掉的本应用通知开关'
+    if (mode === 'global') return '已打开系统通知总开关'
+    if (mode === 'banner') return '已打开本应用的通知横幅'
+    return '已打开被关掉的本应用通知开关'
   }
   return '有 ' + failCount + ' 项改不动（可能需要管理员权限）'
 }
