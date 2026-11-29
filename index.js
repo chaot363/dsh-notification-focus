@@ -21,7 +21,7 @@ import {
 } from './approval-actions.js'
 import { createIdleTracker, DEFAULT_IDLE_THRESHOLD_MS } from './idle-prompt.js'
 import { parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson } from './selfcheck.js'
-import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, ACTIONS } from './health.js'
+import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, buildIssueUrl, ACTIONS } from './health.js'
 import { buildRegCommands, shouldAutoFix, shouldAutoFixGlobal, describeRegFix } from './regfix.js'
 
 // 诊断开关（默认关）：排障时设 DSH_NOTIFICATION_DIAG=1 重启即可开。
@@ -52,6 +52,7 @@ const VOICES_PATH = '/api/dsh-notify/voices'
 const STATUS_PATH = '/api/dsh-notify/status'
 const REPAIR_PATH = '/api/dsh-notify/repair'
 const EXPORT_PATH = '/api/dsh-notify/export'
+const REPORT_PATH = '/api/dsh-notify/report'
 // 从自己的 package.json 读版本：诊断报告里写死版本号迟早会漂
 let PLUGIN_VERSION = 'unknown'
 try { PLUGIN_VERSION = JSON.parse(readFileSync(fileURLToPath(new URL('./package.json', import.meta.url)), 'utf8')).version } catch { /* ignore */ }
@@ -61,6 +62,10 @@ const INSTALL_PROTOCOL_SCRIPT = fileURLToPath(new URL('./install-notify-protocol
 // 关掉自动注册的开关：测试期（NO_TOAST=1）一律不跑，避免测试往真机写注册表；
 // 用户也可以显式 DSH_NOTIFICATION_NO_AUTOREG=1 关掉。
 const AUTOREG = process.env.DSH_NOTIFICATION_NO_AUTOREG !== '1' && process.env.DSH_NOTIFICATION_NO_TOAST !== '1'
+// 自检结论的缓存时长：超过就重探，避免界面卡在旧状态
+const SELF_TTL_MS = 15000
+// 单次自检/修复的总超时：脚本挂住时也必须给界面一个答复，不能永远转圈
+const SELF_TIMEOUT_MS = 45000
 // 投递结果日志**常开**（不受 DIAGNOSTICS 控制）：这是"用户说没弹"时唯一的现场证据。
 // 只记成败与 PowerShell 的 stderr 尾巴，不记通知正文。
 const DELIVERY_LOG = join(process.env.TEMP || process.cwd(), 'dsh-notification-delivery.log')
@@ -256,6 +261,7 @@ export const __test = {
   dedupeKey, isQuietNow, isSnoozed, priorityOf, shouldNotifyNow, shouldSkipAsCompletion,
   isTypeAllowed, audioFor, isFocusSuppressed, SOUND_CHOICES, DEFAULT_AUDIO_MAP,
   dismissInAppApproval, // 仅测试：验证卡片卸载只依赖网关那一个形状
+  psEnv, // 仅测试：验证子进程环境里不会带外部编译器的库路径
   get TOAST_SCRIPT() { return TOAST_SCRIPT }, // getter：TOAST_SCRIPT 在本对象之后才初始化
   get TOAST_SCRIPT_BASIC() { return TOAST_SCRIPT_BASIC }, // 兜底脚本（不含 C# 编译段）
   // 仅供测试：模拟一次已通过令牌校验的拒绝点击，验证 prepend answerer 的 veto 真的生效
@@ -699,6 +705,9 @@ function formatIdle(sessionTitle) {
 // 🔴 故意不放 <image>：appLogoOverride 会变成正文大圆圈；鲸鱼改由 AUMID 身份链
 //    （纯路径 IconUri + 带 AUMID 属性的快捷方式 + 进程声明）显示在标题栏左侧小图标位。
 const TOAST_SCRIPT = `$ErrorActionPreference = 'Stop'
+# 摘掉外部编译器的库路径：用户机器上 LIB/INCLUDE 可能指向已删除的 VC98 目录，
+# 会让下面那步现场编译直接失败，整条通知脚本就中止了（真机根因，2026-11-29）。
+foreach ($v in 'LIB','INCLUDE','LIBPATH') { try { Remove-Item -Path ('Env:' + $v) -ErrorAction SilentlyContinue } catch { } }
 # 让 stderr 走 UTF-8：Node 侧按 UTF-8 解码，否则中文报错会变成一堆 ◆◆（实测踩过）
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 #<AUMID-BLOCK>
@@ -1003,8 +1012,8 @@ async function deliver(title, subtitle, body, opts = {}) {
   const actionsXml = opts.actionsXml || '' // 已由调用方生成并转义；空串=无按钮
   // 测试开关：设 DSH_NOTIFICATION_NO_TOAST=1 时跳过 spawn（避免测试时真弹窗污染）
   if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') return
-  const env = {
-    ...process.env,
+  // psEnv()：去掉 LIB/INCLUDE 之类的编译器库路径，否则用户机器上 Add-Type 会失败
+  const env = psEnv({
     DSH_TOAST_TITLE: toUnicodeEscapes(title),
     DSH_TOAST_SUBTITLE: toUnicodeEscapes(subtitle || ''),
     DSH_TOAST_BODY: toUnicodeEscapes(body),
@@ -1014,7 +1023,7 @@ async function deliver(title, subtitle, body, opts = {}) {
     DSH_TOAST_STICKY: opts.sticky ? '1' : '0',
     // 关闭时连变量都不写入，保证默认态 env 与改动前一致
     ...(actionsXml ? { DSH_TOAST_ACTIONS: toUnicodeEscapes(actionsXml) } : {}),
-  }
+  })
   // 整个函数体都在 try 里：任何同步抛错（含 spawn 本身）都不能冲进 cordis fiber，
   // 否则 Host 会 fatal load failure（已踩两次坑：inject 缺失、subprocess spec 形状）。
   try {
@@ -1080,13 +1089,24 @@ function deliveryLog(line) {
 }
 
 // 跑一个 ps1，收 stdout/stderr/退出码。超时就 kill，绝不让自检把 Host 挂住。
+// 每个 PowerShell 子进程都用的干净环境：摘掉外部编译器的库路径。
+// 为什么在宿主侧也做一次：脚本里的清理要等脚本跑起来才生效，而"起不来"也要防。
+function psEnv(extra = {}) {
+  const e = { ...process.env }
+  for (const k of ['LIB', 'INCLUDE', 'LIBPATH', 'CL', '_CL_']) {
+    delete e[k]
+    delete e[k.toLowerCase()]
+  }
+  return { ...e, ...extra }
+}
+
 function runPsFile(file, args = [], timeoutMs = 25000) {
   return new Promise((resolve) => {
     let out = ''
     let err = ''
     let child
     try {
-      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, ...args], { windowsHide: true })
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, ...args], { windowsHide: true, env: psEnv() })
     } catch (e) {
       resolve({ code: -1, out: '', err: String(e?.message || e) })
       return
@@ -1111,7 +1131,7 @@ function probePowerShell(timeoutMs = 12000) {
     let child
     try {
       child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', 'exit 0'], {
-        windowsHide: true, stdio: 'ignore',
+        windowsHide: true, stdio: 'ignore', env: psEnv(),
       })
     } catch (e) {
       deliveryLog('powershell spawn threw: ' + String(e?.message || e).slice(0, 200))
@@ -1280,7 +1300,7 @@ function selfCheckPayload() {
   const repair = selfState?.repair || { done: [] }
   const desc = describeSelfCheck(state || {}, repair)
   const plan = decideRepairs(state || {})
-  const health = evaluateHealth({ probe: state, psOk, lastDelivery, failStreak, enabled })
+  const health = evaluateHealth({ probe: state, psOk, lastDelivery, failStreak, enabled, install: readFirstRun() })
   return {
     ok: Boolean(desc.ok),
     // 用户真正需要的：一眼看到「能不能发、为什么不能发、下一步点什么」
@@ -1860,9 +1880,19 @@ export function apply(ctx) {
         } else {
           await deliverTyped(formatCompletion('测试通知（来自设置页）', '看到这条说明通知链路是通的。'), { skipTypeFilter: true })
           delivered = Boolean(lastDelivery?.ok)
-          if (!delivered) {
+          // 🔴 2026-11-29 外部用户指出的缺陷：脚本退出码 0 只代表"PowerShell 跑完了"，
+          // 不代表团建/显示成功。身份没注册或系统开关关着时 Windows 会**静默丢弃**。
+          // 知道这一点还敢报"已发送"，就是把"没弹"伪装成"发了"——所以这里必须降级成"未验证"。
+          const identityOk = Boolean(state.shortcut) && state.appEnabled !== 0 &&
+            !['DisabledForApplication', 'DisabledForUser', 'DisabledByGroupPolicy', 'DisabledForManifest'].includes(String(state.setting))
+          if (delivered && !identityOk) {
+            delivered = false
+            note = '脚本跑完了，但通知身份没生效（' + (!state.shortcut ? '快捷方式缺失' : '系统开关关闭') + '），Windows 会静默丢弃——这不算发送成功'
+          } else if (!delivered) {
             const why = lastDelivery?.stderr ? String(lastDelivery.stderr).replace(/\s+/g, ' ').slice(0, 160) : ('退出码 ' + lastDelivery?.code)
             note = '调用成功了，但发送失败：' + why
+          } else {
+            note = '已发出（脚本退出码 0）。注意：Windows 是否真的显示不在插件的可控范围，若没看到请看上面的状态行'
           }
         }
         res.statusCode = 200
@@ -1887,7 +1917,10 @@ export function apply(ctx) {
         const rejection = ctx.connection.requestRejection(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
-        if (!selfState) { try { await ensureNotificationReady('status') } catch { /* ignore */ } }
+        // 2026-11-29 真机事故：只用 `!selfState` 判断，会让界面永远显示旧结论
+        // （探针修好了、环境修好了，状态还是红的）。超过 TTL 就重新探一次。
+        const stale = !selfState || (Date.now() - selfCheckAt > SELF_TTL_MS)
+        if (stale) { try { await ensureNotificationReady('status') } catch { /* ignore */ } }
         res.statusCode = 200
         res.setHeader('content-type', 'application/json')
         res.end(JSON.stringify(selfCheckPayload()))
@@ -1916,16 +1949,22 @@ export function apply(ctx) {
         let mode = ''
         try { mode = String(JSON.parse(raw || '{}').mode || '') } catch { /* ignore */ }
         selfState = null
+        // 整体超时保护：任何一步（探针/注册脚本/reg）挂住，都必须给界面一个答复，
+        // 否则按钮永远停在"修复中…"（2026-11-29 用户真机遇到）
+        const withTimeout = (p) => Promise.race([
+          p,
+          new Promise((resolve) => setTimeout(() => resolve(null), SELF_TIMEOUT_MS)),
+        ])
         if (mode === 'global') {
-          const fix = await applyRegFix('global')
+          const fix = (await withTimeout(applyRegFix('global'))) || { ok: [], failed: ['timeout'] }
           const note = describeRegFix('global', fix)
-          await ensureNotificationReady('repair')
+          await withTimeout(ensureNotificationReady('repair'))
           res.statusCode = 200
           res.setHeader('content-type', 'application/json')
           res.end(JSON.stringify({ ...selfCheckPayload(), regFix: { mode: 'global', note, ok: fix.ok.length, failed: fix.failed.length } }))
           return
         }
-        await ensureNotificationReady('repair')
+        await withTimeout(ensureNotificationReady('repair'))
         res.statusCode = 200
         res.setHeader('content-type', 'application/json')
         res.end(JSON.stringify(selfCheckPayload()))
@@ -1934,6 +1973,36 @@ export function apply(ctx) {
       }
     },
   }), 'dsh-notification: repair route')
+
+  // 「报告问题」：生成一条预填好的 GitHub issue 链接（诊断摘要塞进 body）。
+  // 不做任何静默上传——发不发、发什么，由用户在浏览器里看到并确认。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: REPORT_PATH,
+    handler: async (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        const payload = selfCheckPayload()
+        const text = buildDiagnosticReport({
+          health: payload.health,
+          probe: selfState?.state || null,
+          psOk,
+          lastDelivery,
+          pluginVersion: PLUGIN_VERSION,
+          failStreak,
+          platform: process.platform + ' ' + (typeof process.getSystemVersion === 'function' ? process.getSystemVersion() : ''),
+          nodeVersion: process.version,
+        })
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ ok: true, url: buildIssueUrl(text) }))
+      } catch (e) {
+        try { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: String(e?.message || e) })) } catch { /* ignore */ }
+      }
+    },
+  }), 'dsh-notification: report route')
 
   // 「导出诊断」：把结论 + 探针 + 最近一次真实投递拼成纯文本，界面复制给用户贴到 issue。
   // 不含通知正文、不含会话 id、不发网络请求、不读凭据。

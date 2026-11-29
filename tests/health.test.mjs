@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
-import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, ACTIONS } from '../health.js'
+import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, buildIssueUrl, ACTIONS } from '../health.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const goodProbe = {
@@ -182,4 +182,44 @@ test('注册表 Enabled=0 但系统仍报 Enabled 时，也必须认定"本应�
   const h = evaluateHealth({ probe: { ...goodProbe, setting: 'Enabled', appEnabled: 0 }, psOk: true })
   assert.equal(h.code, 'os_disabled_app')
   assert.ok(h.actions.includes(ACTIONS.REPAIR))
+})
+// ── 设备/会话环境：这一类"不能用"根本不是插件的问题 ────────────────────
+test('没有桌面 shell 的会话 → 直接说明"无处显示"，别再让用户查插件', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, explorerInSession: false }, psOk: true, lastDelivery: { ok: false } })
+  assert.equal(h.code, 'no_desktop_session')
+  assert.ok(h.hint.includes('桌面'))
+})
+
+test('PowerShell 受限语言模式 → 警告并说明会绕开一部分', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, languageMode: 'ConstrainedLanguage' }, psOk: true, lastDelivery: { ok: true } })
+  assert.equal(h.code, 'ps_constrained')
+  assert.equal(h.level, 'warn')
+})
+
+test('正常的会话不会被误判成"没有桌面"', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, explorerInSession: true, languageMode: 'FullLanguage' }, psOk: true, lastDelivery: { ok: true } })
+  assert.equal(h.code, 'ok')
+})
+
+// ── 一键报错：只生成链接，不上传 ────────────────────────────────────────
+test('一键报错生成预填好的 issue 链接，且把内容编码进去', () => {
+  const url = buildIssueUrl('DSH Notification 诊断报告\n状态: delivery_failed')
+  assert.ok(url.startsWith('https://github.com/chaot363/dsh-notification-focus/issues/new?'), '指向作者仓库的 issues')
+  assert.ok(url.includes('title=') && url.includes('body='))
+  const body = decodeURIComponent(url.split('&body=')[1])
+  assert.ok(body.includes('delivery_failed'), '诊断内容要带上')
+  assert.ok(!url.includes('\n'), 'URL 里不能有裸换行')
+})
+
+test('超长诊断会被截断，避免 URL 过长导致 GitHub 拒绝', () => {
+  const url = buildIssueUrl('x'.repeat(20000))
+  assert.ok(url.length < 12000, 'URL 不能无限长')
+})
+
+test('report 路由返回 issue 链接', async () => {
+  const r = await call('/api/dsh-notify/report', 'POST')
+  assert.equal(r.status, 200)
+  const j = JSON.parse(r.body)
+  assert.equal(j.ok, true)
+  assert.ok(j.url.includes('/issues/new?'), '要给出可点的链接')
 })

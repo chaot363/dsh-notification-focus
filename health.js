@@ -29,7 +29,7 @@ export const ACTIONS = {
  * @param {boolean} input.enabled      插件总开关
  * @returns {{level:'ok'|'warn'|'error', code:string, title:string, hint:string, actions:string[]}}
  */
-export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enabled = true }) {
+export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enabled = true, install = null }) {
   const p = probe || {}
   const setting = String(p.setting || 'Unknown')
   const hasShortcut = Boolean(p.shortcut)
@@ -52,6 +52,24 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   }
   // 注意（2026-11-29 真机实测）：用户把本应用通知关掉后，ToastNotifier.Setting 仍可能返回
   // Enabled（系统缓存），**只有注册表 Enabled=0 是真值**。所以两个信号都要看。
+  // 环境面：没有桌面 shell 的会话，toast 根本没有地方显示（服务会话 / 远程断开 / Server Core）
+  if (p.explorerInSession === false) {
+    return {
+      level: 'error', code: 'no_desktop_session',
+      title: '这个会话没有桌面（找不到 explorer），Windows 无处显示通知',
+      hint: '常见于：以服务方式启动、远程会话已断开、Windows Server 无桌面体验。请在有桌面的登录会话里运行 DSH',
+      actions: [ACTIONS.EXPORT],
+    }
+  }
+  // PowerShell 受限语言模式：注册脚本会被拒绝；注册表那条路仍可用，所以只是警告
+  if (String(p.languageMode || '') === 'ConstrainedLanguage') {
+    return {
+      level: 'warn', code: 'ps_constrained',
+      title: 'PowerShell 处于受限语言模式，配置脚本可能被拒绝',
+      hint: '插件会用 reg.exe 直接改注册表绕开一部分；若仍失败，需要管理员放开 AppLocker/策略',
+      actions: [ACTIONS.TEST, ACTIONS.EXPORT],
+    }
+  }
   if (setting === 'DisabledForApplication' || p.appEnabled === 0) {
     // 这个开关就在 HKCU 下，属于本用户权限内的事：**插件自己改**，不用用户去设置页找。
     return {
@@ -103,6 +121,15 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
       title: '通知能弹，但点正文/点按钮不会有反应（协议没注册）',
       hint: '点「自动修复」注册一次即可',
       actions: [ACTIONS.REPAIR],
+    }
+  }
+  // 安装时刚验证通过、进程又刚重启（还没有本进程的投递记录）：别一上来就报黄制造焦虑
+  if (!lastDelivery && install && install.ok) {
+    return {
+      level: 'ok', code: 'ok',
+      title: '安装时已验证通过；之后每条通知的结果都会记录',
+      hint: '',
+      actions: [ACTIONS.TEST],
     }
   }
   if (!lastDelivery) {
@@ -179,4 +206,13 @@ export function shouldRunFirstCheck(marker, { enabled = true, noToast = false } 
   if (!enabled || noToast) return false
   if (marker && marker.testedAt) return false
   return true
+}
+/**
+ * 生成"一键报错"的 GitHub issue 链接：把诊断摘要塞进 body，用户点一下就到作者仓库。
+ * 不做任何网络上传——是否发出去由用户在浏览器里确认。
+ */
+export function buildIssueUrl(text, repo = 'chaot363/dsh-notification-focus') {
+  const title = '[自动诊断] 通知无法显示'
+  const clipped = String(text || '').slice(0, 6000)
+  return 'https://github.com/' + repo + '/issues/new?title=' + encodeURIComponent(title) + '&body=' + encodeURIComponent(clipped)
 }

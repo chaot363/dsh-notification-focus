@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { buildRegCommands, shouldAutoFix, shouldAutoFixGlobal, describeRegFix, APP_KEY } from '../regfix.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -128,4 +129,32 @@ test('状态载荷里带安装报告，界面才能说"装的时候配了什么"
   const r = await get('/api/dsh-notify/status')
   const j = JSON.parse(r.body)
   assert.ok('install' in j, '必须带 install 字段')
+})
+// ── 编译器环境变量污染（用户真机根因，2026-11-29）──────────────────────
+// 现场：LIB/INCLUDE 指向已不存在的 E:\VC98 → Add-Type 编译 C# 失败 → 注册脚本失败
+//       → 通知身份从来没注册上 → Windows 静默丢弃所有 toast。
+test('子进程环境里必须摘掉外部编译器的库路径', () => {
+  const saved = { LIB: process.env.LIB, INCLUDE: process.env.INCLUDE, LIBPATH: process.env.LIBPATH }
+  process.env.LIB = 'E:\\VC98\\lib'
+  process.env.INCLUDE = 'E:\\VC98\\include'
+  process.env.LIBPATH = 'E:\\VC98\\lib'
+  try {
+    const env = mod.__test.psEnv({ DSH_TOAST_TITLE: 'x' })
+    assert.equal(env.LIB, undefined, 'LIB 必须被摘掉')
+    assert.equal(env.INCLUDE, undefined, 'INCLUDE 必须被摘掉')
+    assert.equal(env.LIBPATH, undefined, 'LIBPATH 必须被摘掉')
+    assert.equal(env.DSH_TOAST_TITLE, 'x', '调用方传入的变量要保留')
+    assert.ok(env.PATH || env.Path || env.path, '其它环境变量不能丢')
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
+  }
+})
+
+test('脚本自身也做一次隔离（宿主的清理之外再加一层）', () => {
+  const install = readFileSync(resolve(here, '..', 'install-aumid.ps1'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(install.includes("foreach ($evilEnv in 'LIB', 'INCLUDE', 'LIBPATH')"), '安装脚本要自己摘掉')
+  const toast = mod.__test.TOAST_SCRIPT
+  assert.ok(toast.includes("foreach ($v in 'LIB','INCLUDE','LIBPATH')"), '发通知脚本也要自己摘掉')
+  // 隔离必须在 Add-Type 之前
+  assert.ok(toast.indexOf("'LIB'") < toast.indexOf('Add-Type'), '顺序：先清环境再编译')
 })

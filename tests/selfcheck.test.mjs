@@ -201,3 +201,9 @@ test('client labels the button per health actions and keeps both names', () => {
   assert.ok(client.includes("'导出诊断'"), '必须有一键导出诊断')
   assert.ok(client.includes('function selfCheckNeedsRepair'), '判定函数要在客户端')
 })
+test('「发送测试通知」不许把"系统静默丢弃"说成已发送', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes('const identityOk'), '要判断身份是否真的生效')
+  assert.ok(src.includes('这不算发送成功'), '身份没生效时不能报成功')
+  assert.ok(src.includes('Windows 是否真的显示不在插件的可控范围'), '成功时也要说清能验证到哪一步')
+})

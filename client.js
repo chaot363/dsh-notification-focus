@@ -14,6 +14,7 @@ const TEST_ROUTE = '/api/dsh-notify/test'
 const STATUS_ROUTE = '/api/dsh-notify/status'
 const REPAIR_ROUTE = '/api/dsh-notify/repair'
 const EXPORT_ROUTE = '/api/dsh-notify/export'
+const REPORT_PATH = '/api/dsh-notify/report'
 const PREVIEW_ROUTE = '/api/dsh-notify/preview'
 const IDLE_ROUTE = '/api/dsh-notify/idle'
 const HISTORY_ROUTE = '/api/dsh-notify/history'
@@ -174,6 +175,15 @@ function mountHealthBanner() {
         const d = await getJson(EXPORT_ROUTE, { method: 'POST' })
         const text = (d && d.text) || ''
         if (text && copyText(text)) { if (hint) hint.textContent = '诊断已复制到剪贴板，直接粘给作者即可' }
+      } catch { /* ignore */ }
+    }))
+    row.appendChild(btn('报告问题', async () => {
+      try {
+        const d = await getJson(REPORT_PATH, { method: 'POST' })
+        if (d && d.url) {
+          try { window.open(d.url, '_blank', 'noopener') } catch { /* ignore */ }
+          if (hint) hint.textContent = '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）'
+        }
       } catch { /* ignore */ }
     }))
     box.appendChild(row)
@@ -695,6 +705,8 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'dshnotify-save',
               onClick: () => {
                 setState(s => ({ ...s, checking: true }))
+                // 看门狗：后端若挂住，界面也不能永远停在「修复中…」
+                setTimeout(() => setState(s => (s.checking ? { ...s, checking: false, saveError: '自检超时，请完全退出 DSH 后重试' } : s)), 60000)
                 void fetch(REPAIR_ROUTE, {
                   method: 'POST',
                   headers: { 'content-type': 'application/json' },
@@ -731,7 +743,19 @@ window.__ModuleLoader__.load({
                   })
                   .catch(() => setState(s => ({ ...s, checking: false, saveError: '导出诊断失败' })))
               },
-            }, '导出诊断'))),
+            }, '导出诊断'),
+            h('button', {
+              type: 'button', className: 'dshnotify-save',
+              onClick: () => {
+                void fetch(REPORT_PATH, { method: 'POST' })
+                  .then(r => r.ok ? r.json() : null)
+                  .then(d => {
+                    if (d && d.url) { try { window.open(d.url, '_blank', 'noopener') } catch { /* ignore */ } }
+                    setState(s => ({ ...s, autoStatus: d && d.url ? '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）' : '生成报告链接失败' }))
+                  })
+                  .catch(() => setState(s => ({ ...s, saveError: '生成报告链接失败' })))
+              },
+            }, '报告问题'))),
         // 测试入口：发一条示例提醒，并把真实结果（成功 / 失败原因）回显出来
         state.enabled && h('div', { className: 'dshnotify-row' },
           h('div', null,

@@ -1,24 +1,51 @@
-# origin: lead/deepseek-v4.1-flash | 2026-11-29T16:55:00+08:00 | self-check probe: prints one JSON line describing whether DSH toasts can be shown
+# origin: lead/deepseek-v4.1-flash | 2026-11-29T21:30:00+08:00 | self-check probe: one JSON line describing whether DSH toasts can be shown
 #
-# ASCII ONLY on purpose: no BOM needed, no codepage trap.
-# Output (single line JSON): aumid, shortcut, shortcutConflict, setting, toastEnabled,
-# appEnabled, protocolCommand, protocolOk, psVersion, error
+# ASCII ONLY on purpose: no BOM needed, no codepage trap. Do NOT add non-ASCII here.
+# Fields: aumid, shortcut, shortcutConflict, setting, toastEnabled, appEnabled,
+#         protocolCommand, protocolOk, psVersion, osBuild, sessionName, sessionId,
+#         explorerInSession, languageMode, error
 $ErrorActionPreference = 'Continue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 try { $OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 $AUMID = 'DshNotification'
+
+# ---- environment facts first (plain scalars, no hashtable yet) -------------------
+# Rationale: "cannot work on this device" is often not the plugin's fault but the
+# session having no desktop shell (service session / headless / RDP disconnected).
+$mySid = $null
+try { $mySid = (Get-Process -Id $PID).SessionId } catch { }
+
+$hasExplorer = $false
+try {
+  $explorerProcs = @(Get-Process explorer -ErrorAction SilentlyContinue)
+  foreach ($proc in $explorerProcs) {
+    if ([int]$proc.SessionId -eq [int]$mySid) { $hasExplorer = $true }
+  }
+} catch { }
+
+$langMode = $null
+try { $langMode = [string]$ExecutionContext.SessionState.LanguageMode } catch { }
+
+$osBuild = $null
+try { $osBuild = [string][Environment]::OSVersion.Version.Build } catch { }
+
 $r = [ordered]@{
-  aumid           = $AUMID
-  shortcut        = $null
+  aumid            = $AUMID
+  shortcut         = $null
   shortcutConflict = $false
-  setting         = 'Unknown'
-  toastEnabled    = $null
-  appEnabled      = $null
-  protocolCommand = $null
-  protocolOk      = $false
-  psVersion       = $PSVersionTable.PSVersion.ToString()
-  error           = $null
+  setting          = 'Unknown'
+  toastEnabled     = $null
+  appEnabled       = $null
+  protocolCommand  = $null
+  protocolOk       = $false
+  psVersion        = $PSVersionTable.PSVersion.ToString()
+  osBuild          = $osBuild
+  sessionName      = $env:SESSIONNAME
+  sessionId        = $mySid
+  explorerInSession = $hasExplorer
+  languageMode     = $langMode
+  error            = $null
 }
 
 # 1) Start Menu shortcuts whose AppUserModelID is ours
@@ -48,7 +75,7 @@ try {
   if (-not $n) {
     $r.setting = 'NoIdentity'
   } else {
-    # 刚注册的通知身份，Setting 可能还是 $null（系统要等第一条通知才落定判据）——不能直接 .ToString()
+    # A freshly registered identity may still report $null here; do not assume Enabled.
     $settingValue = $n.Setting
     if ($null -eq $settingValue) { $r.setting = 'Unknown' } else { $r.setting = [string]$settingValue }
   }
