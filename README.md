@@ -1,8 +1,16 @@
 # dsh-notification-focus
 
+[![npm](https://img.shields.io/npm/v/dsh-notification-focus)](https://www.npmjs.com/package/dsh-notification-focus)
+[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
+
 Windows 原生通知插件，用于 DSH Desktop。它把四类事件做成清晰的中文系统通知：任务完成、需要批准、等你回答、执行出错；还可以选配空闲提醒。
 
 它只负责提醒你。可选开启通知里的操作按钮：**拒绝**（只走失败方向）、**去 DSH 确认**（只把窗口切回前台）。**批准一次**是默认关闭的高级选项，需要你在设置页单独开启；只有在通知里能看到这次请求的实际命令时才会出现；点它会放行该请求，令牌 120 秒内有效。所有裁决都只针对当前这一次请求。
+
+![审批通知：拒绝 / 去 DSH 确认 / 批准一次](assets/screenshots/screenshot-approval.png)
+
+![任务完成通知](assets/screenshots/screenshot-complete.png)
 
 ## 你会得到什么
 
