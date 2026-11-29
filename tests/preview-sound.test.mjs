@@ -2,21 +2,19 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve, join } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
-const hostSrc = readFileSync(resolve(root, 'index.js'), 'utf8')
-const clientSrc = readFileSync(resolve(root, 'client.js'), 'utf8')
+const hostSrc = readFileSync(resolve(root, 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+const clientSrc = readFileSync(resolve(root, 'client.js'), 'utf8').replace(/\r\n/g, '\n')
 const scriptPath = resolve(root, 'preview-sound.ps1')
 const scriptSrc = readFileSync(scriptPath, 'utf8')
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
-const publishPkg = existsSync(resolve(root, 'package.publish.json'))
-  ? JSON.parse(readFileSync(resolve(root, 'package.publish.json'), 'utf8'))
-  : JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
+const publishPkg = JSON.parse(readFileSync(resolve(root, 'package.publish.json'), 'utf8'))
 
 const SOUNDS = [
   'Notification.Default', 'Notification.IM', 'Notification.Mail', 'Notification.Reminder',
@@ -98,5 +96,3 @@ test('both manifests ship the preview script', () => {
     assert.ok(manifest.files.includes('preview-sound.ps1'), 'missing preview-sound.ps1 in ' + manifest.name)
   }
 })
-
-

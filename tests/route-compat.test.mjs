@@ -2,7 +2,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 import { ALLOWED_OPS as APPROVAL_OPS, FOCUS_PROTOCOL_URL } from '../approval-actions.js'
@@ -10,11 +10,9 @@ import { ALLOWED_OPS as PAUSE_OPS } from '../pause-actions.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
-const src = readFileSync(resolve(root, 'index.js'), 'utf8')
+const src = readFileSync(resolve(root, 'index.js'), 'utf8').replace(/\r\n/g, '\n')
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
-const publishPkg = existsSync(resolve(root, 'package.publish.json'))
-  ? JSON.parse(readFileSync(resolve(root, 'package.publish.json'), 'utf8'))
-  : JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
+const publishPkg = JSON.parse(readFileSync(resolve(root, 'package.publish.json'), 'utf8'))
 
 test('approval and pause op namespaces are disjoint', () => {
   for (const op of APPROVAL_OPS) assert.ok(!PAUSE_OPS.includes(op), op + ' collides')
@@ -66,7 +64,7 @@ test('quiet hours, approval grace and always-notify are user-configurable', () =
   assert.ok(src.includes("body.approvalGraceMs !== undefined"))
   assert.ok(src.includes("typeof body.alwaysNotify === 'boolean'"))
   // 界面两个入口共用 SettingsView
-  const client = readFileSync(resolve(root, 'client.js'), 'utf8')
+  const client = readFileSync(resolve(root, 'client.js'), 'utf8').replace(/\r\n/g, '\n')
   for (const label of ['静音时段', '审批等待（秒）', '在场也提醒']) {
     assert.ok(client.includes(label), 'missing UI control: ' + label)
   }
@@ -80,7 +78,7 @@ test('remaining experimental buttons are configurable; pause buttons are removed
     assert.ok(src.includes(key + ': ' + value), 'host config missing ' + key)
     assert.ok(src.includes("typeof body." + key + " === 'boolean'"), 'host POST missing ' + key)
   }
-  const client = readFileSync(resolve(root, 'client.js'), 'utf8')
+  const client = readFileSync(resolve(root, 'client.js'), 'utf8').replace(/\r\n/g, '\n')
   for (const label of ['点通知回到 DSH', '审批通知显示操作按钮']) {
     assert.ok(client.includes(label), 'missing UI control: ' + label)
   }
@@ -101,5 +99,3 @@ test('persistence is the single source of truth for enable/snooze writes', () =>
   assert.ok(calls >= 4, 'expected config/snooze/quiet/pause-write hooks, got ' + calls)
   assert.ok(src.includes('if (settingsGeneration !== 0) return'))
 })
-
-

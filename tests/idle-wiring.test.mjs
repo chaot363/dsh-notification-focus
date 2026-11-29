@@ -9,8 +9,8 @@ import { __test } from '../index.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
-const host = readFileSync(resolve(root, 'index.js'), 'utf8')
-const client = readFileSync(resolve(root, 'client.js'), 'utf8')
+const host = readFileSync(resolve(root, 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+const client = readFileSync(resolve(root, 'client.js'), 'utf8').replace(/\r\n/g, '\n')
 
 test('idle toast copy is fixed human text, no internal jargon', () => {
   const f = __test.format

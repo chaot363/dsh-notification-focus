@@ -1,0 +1,5 @@
+# origin: lead/deepseek-v4.1-flash | 2026-11-29T12:05:00+08:00 | 固定检出为 LF，避免 Windows autocrlf 让按源码文本做断言的多行测试假失败
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.tgz binary

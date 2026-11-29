@@ -14,7 +14,7 @@ process.env.DSH_NOTIFICATION_NO_TOAST = '1'
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
 const A = await import('file://' + resolve(root, 'approval-actions.js').replace(/\\/g, '/'))
-const hostSrc = readFileSync(resolve(root, 'index.js'), 'utf8')
+const hostSrc = readFileSync(resolve(root, 'index.js'), 'utf8').replace(/\r\n/g, '\n')
 const { MAX_TTL_MS } = A
 
 function makeStore() {
