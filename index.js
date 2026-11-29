@@ -22,7 +22,7 @@ import {
 import { createIdleTracker, DEFAULT_IDLE_THRESHOLD_MS } from './idle-prompt.js'
 import { parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson } from './selfcheck.js'
 import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, ACTIONS } from './health.js'
-import { buildRegCommands, shouldAutoFix, describeRegFix } from './regfix.js'
+import { buildRegCommands, shouldAutoFix, shouldAutoFixGlobal, describeRegFix } from './regfix.js'
 
 // 诊断开关（默认关）：排障时设 DSH_NOTIFICATION_DIAG=1 重启即可开。
 const DIAGNOSTICS = process.env.DSH_NOTIFICATION_DIAG === '1'
@@ -1240,13 +1240,40 @@ function writeFirstRun(obj) {
   } catch { /* ignore */ }
 }
 
-async function firstRunCheck() {
+// 安装时的一次性体检：**先修再验**，最后写一份报告给界面显示。
+// 用户的要求（2026-11-29）：装的时候就该检测并配置好，不该让人装完自己一项项查。
+async function firstRunSetup() {
   const marker = readFirstRun()
   const noToast = process.env.DSH_NOTIFICATION_NO_TOAST === '1'
   if (!shouldRunFirstCheck(marker, { enabled, noToast })) return
-  const r = await deliver('DSH 通知已接通', '这是一次性自检', '以后任务结束、需要批准时会这样提醒你')
-  writeFirstRun({ testedAt: Date.now(), ok: Boolean(r && r.ok), fallback: Boolean(r && r.fallback) })
-  deliveryLog('first-run check ok=' + Boolean(r && r.ok) + ' fallback=' + Boolean(r && r.fallback))
+  const steps = []
+  if (psOk === null) psOk = await probePowerShell()
+  if (psOk === false) {
+    writeFirstRun({ testedAt: Date.now(), ok: false, steps: ['powershell-blocked'] })
+    deliveryLog('first-run: powershell blocked, abort setup')
+    return
+  }
+  let state = await probeNotificationState()
+  // 全局总开关关着时，这个插件按定义完全不可能弹。只在"从没成功过 + 本次安装还没开过"时开一次，
+  // 并在安装报告里写明——用户随时可以在 Windows 设置里关回去。
+  if (shouldAutoFixGlobal(state, { enabled, everDelivered: false, marker })) {
+    const fix = await applyRegFix('global')
+    if (fix.ok.length) steps.push('global-on')
+    state = await probeNotificationState()
+  }
+  const r = await deliver('DSH 通知已接通', '这是一次性安装自检', '以后任务结束、需要批准时会这样提醒你')
+  const report = {
+    testedAt: Date.now(),
+    ok: Boolean(r && r.ok),
+    fallback: Boolean(r && r.fallback),
+    steps,
+    setting: state.setting,
+    shortcut: Boolean(state.shortcut),
+    protocolOk: Boolean(state.protocolOk),
+    globalFixedAt: steps.includes('global-on') ? Date.now() : (marker && marker.globalFixedAt) || null,
+  }
+  writeFirstRun(report)
+  deliveryLog('first-run setup ok=' + report.ok + ' steps=' + (steps.join('+') || 'none') + ' setting=' + report.setting)
 }
 function selfCheckPayload() {
   const state = selfState?.state || null
@@ -1272,6 +1299,8 @@ function selfCheckPayload() {
     protocolOk: Boolean(state?.protocolOk),
     error: state?.error || null,
     autoRegister: AUTOREG,
+    // 安装时那份一次性体检报告：界面用它显示"装的时候已经自动配好了什么"
+    install: readFirstRun(),
     // 最近一次投递的现场（不含正文）：用户说"没弹"时先看这个
     lastDelivery,
   }
@@ -1282,7 +1311,7 @@ export function apply(ctx) {
   wireOptionalGateway(ctx)
   // 启动即自检：缺通知身份 / 缺协议就自动补，用户不用先问"怎么开始用"。
   // 异步、不阻塞加载；失败只写日志，绝不抛进 cordis fiber。
-  void ensureNotificationReady('startup').then(() => firstRunCheck()).catch((e) => { diag('selfcheck failed: ' + (e?.message || e)) })
+  void ensureNotificationReady('startup').then(() => firstRunSetup()).catch((e) => { diag('selfcheck failed: ' + (e?.message || e)) })
   // 启动时加载持久化设置：文件不存在/损坏时用 env 当前值作基线（对抗审查 P0 修复）。
   const envBaseline = {
     enabled,

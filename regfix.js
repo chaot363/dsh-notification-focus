@@ -64,3 +64,22 @@ export function describeRegFix(mode, result) {
   }
   return '有 ' + failCount + ' 项改不动（可能需要管理员权限）'
 }
+/**
+ * 装的时候要不要连"全局通知总开关"一起打开？
+ * 判断依据很窄，避免乱动用户的系统设置：
+ *   - 插件自己是开着的；
+ *   - 全局确实关着（EnabledForUser / ToastEnabled=0）；
+ *   - **这台机器从来没成功投递过**（说明不是"用户故意关掉但还是想要弹窗"的奇怪状态）；
+ *   - 本次安装还没自动开过（globalFixedAt 空）。
+ * 满足了才动，而且会在安装报告里写明"已自动打开系统通知总开关"。
+ */
+export function shouldAutoFixGlobal(probe, { enabled = true, everDelivered = false, marker = null } = {}) {
+  if (!enabled) return false
+  if (everDelivered) return false
+  if (marker && marker.globalFixedAt) return false
+  const setting = String(probe?.setting || '')
+  if (setting === 'DisabledByGroupPolicy' || setting === 'DisabledForManifest') return false // 改不动
+  if (setting === 'DisabledForUser') return true
+  if (probe && probe.toastEnabled === 0) return true
+  return false
+}

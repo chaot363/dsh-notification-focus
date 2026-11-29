@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
-import { buildRegCommands, shouldAutoFix, describeRegFix, APP_KEY } from '../regfix.js'
+import { buildRegCommands, shouldAutoFix, shouldAutoFixGlobal, describeRegFix, APP_KEY } from '../regfix.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -66,8 +66,21 @@ const ctx = {
 const mod = await import('file://' + resolve(here, '..', 'index.js').replace(/\\/g, '/'))
 mod.apply(ctx)
 
-function post(path, body) {
+function get(path) {
   const handler = routes.get(path)
+  assert.ok(handler, 'route missing: ' + path)
+  return new Promise((done) => {
+    const req = new EventEmitter()
+    req.method = 'GET'
+    req.headers = {}
+    let out = ''
+    const res = { statusCode: 200, setHeader() { }, end(c) { if (c) out += String(c); done({ status: this.statusCode, body: out }) } }
+    handler(req, res)
+    req.emit('end')
+  })
+}
+
+function post(path, body) {  const handler = routes.get(path)
   assert.ok(handler, 'route missing: ' + path)
   return new Promise((done) => {
     const req = new EventEmitter()
@@ -98,4 +111,21 @@ test('repair 不带 mode 时走普通自检，不会碰全局开关', async () =
   const j = JSON.parse(r.body)
   assert.equal(j.regFix, undefined, '普通修复不该有 regFix 字段')
   assert.ok(j.health)
+})
+// ── 装的时候连全局开关一起配：边界必须窄 ────────────────────────────────
+test('只在"从没成功过 + 没自动开过 + 确实关着"时才自动开全局开关', () => {
+  const off = { setting: 'DisabledForUser' }
+  assert.equal(shouldAutoFixGlobal(off, { enabled: true, everDelivered: false }), true, '装的时候该开，否则插件等于废的')
+  assert.equal(shouldAutoFixGlobal(off, { enabled: true, everDelivered: true }), false, '成功后就不再动系统设置')
+  assert.equal(shouldAutoFixGlobal(off, { enabled: true, everDelivered: false, marker: { globalFixedAt: 1 } }), false, '开过一次就不再动')
+  assert.equal(shouldAutoFixGlobal(off, { enabled: false }), false, '插件自己是关的，别动系统')
+  assert.equal(shouldAutoFixGlobal({ setting: 'DisabledByGroupPolicy' }, { enabled: true }), false, '组策略改不动')
+  assert.equal(shouldAutoFixGlobal({ setting: 'Enabled', toastEnabled: 0 }, { enabled: true }), true, 'ToastEnabled=0 也算全局关')
+  assert.equal(shouldAutoFixGlobal({ setting: 'Enabled', toastEnabled: null }, { enabled: true }), false, '正常状态不要乱开')
+})
+
+test('状态载荷里带安装报告，界面才能说"装的时候配了什么"', async () => {
+  const r = await get('/api/dsh-notify/status')
+  const j = JSON.parse(r.body)
+  assert.ok('install' in j, '必须带 install 字段')
 })

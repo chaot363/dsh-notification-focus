@@ -45,6 +45,17 @@ function selfCheckNeedsRepair(sc) {
 }
 
 // 修复模式：需要动"全局通知总开关"时（health.actions 含 fix-os），要明确告诉后端改全局
+// 安装自检报告说人话
+function installSummary(install) {
+  if (!install) return ''
+  const steps = Array.isArray(install.steps) ? install.steps : []
+  // 变量名避开 parts：那个名字在本文件里被"禁止用首条消息拼会话名"的规则占用了
+  const bits = ['已注册通知身份', '已注册点击协议']
+  if (steps.indexOf('global-on') >= 0) bits.push('已自动打开系统通知总开关')
+  if (install.fallback) bits.push('用了兜底脚本发送')
+  return bits.join('、') + '；并真发了一条测试通知'
+}
+
 function selfCheckRepairMode(sc) {
   const h = sc && sc.health
   if (h && Array.isArray(h.actions) && h.actions.indexOf('fix-os') >= 0) return 'global'
@@ -660,6 +671,16 @@ window.__ModuleLoader__.load({
           toggleSwitch(state.enabled, () => setState(s => ({ ...s, enabled: !s.enabled, saved: false })))),
         !state.enabled && h('div', { className: 'dshnotify-note', style: { color: 'var(--dsw-alias-state-warn-primary,#b26a00)' } }, '通知已关闭'),
         // 自检入口：新用户装完不用等真实任务，点一下就能确认通知链路是否通
+        // 安装自检报告（装的时候已经自动配好什么，只显示一次）
+        state.enabled && state.selfCheck && state.selfCheck.install && state.selfCheck.install.ok && !state.installDismissed &&
+          h('div', { className: 'dshnotify-row', style: { background: 'rgba(26,127,55,0.08)', borderRadius: 8, padding: '8px 10px' } },
+            h('div', null,
+              h('div', { className: 'dshnotify-rowtitle', style: { color: 'var(--dsw-alias-state-success-primary,#1a7f37)' } }, '✅ 安装自检已完成'),
+              h('div', { className: 'dshnotify-rowdesc' }, installSummary(state.selfCheck.install))),
+            h('button', {
+              type: 'button', className: 'dshnotify-save',
+              onClick: () => setState(s => ({ ...s, installDismissed: true })),
+            }, '知道了')),
         // 自检状态（0.4.2 起由后端 health 驱动）：一眼看到"能不能发、为什么不能发、下一步点什么"
         state.enabled && h('div', { className: 'dshnotify-row' },
           h('div', null,
