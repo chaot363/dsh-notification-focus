@@ -186,3 +186,18 @@ test('NoIdentity is repairable, not treated as a system block', () => {
   const d = describeSelfCheck({ shortcut: null, setting: 'NoIdentity', protocolOk: true }, { done: [] })
   assert.ok(d.text.includes('通知身份'))
 })
+test('status payload tells the client whether the button can actually repair', async () => {
+  const r = await call('/api/dsh-notify/status', 'GET')
+  const j = JSON.parse(r.body)
+  assert.equal(typeof j.repairable, 'boolean', '界面要据此把按钮叫「自动修复」还是「重新检查」')
+})
+
+test('client labels the button per health actions and keeps both names', () => {
+  const client = readFileSync(resolve(here, '..', 'client.js'), 'utf8').replace(/\r\n/g, '\n')
+  // 0.4.2 起按钮由后端 health.actions 驱动（repair / test / export），不再只看 repairable
+  assert.ok(client.includes('selfCheckNeedsRepair(state.selfCheck)'), '按钮显示要由 health 决定')
+  assert.ok(client.includes("'自动修复'"), '需要修时按钮应为「自动修复」')
+  assert.ok(client.includes("'重新检查'"), '已就绪时按钮应为「重新检查」')
+  assert.ok(client.includes("'导出诊断'"), '必须有一键导出诊断')
+  assert.ok(client.includes('function selfCheckNeedsRepair'), '判定函数要在客户端')
+})

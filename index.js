@@ -21,6 +21,7 @@ import {
 } from './approval-actions.js'
 import { createIdleTracker, DEFAULT_IDLE_THRESHOLD_MS } from './idle-prompt.js'
 import { parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson } from './selfcheck.js'
+import { evaluateHealth, buildDiagnosticReport, ACTIONS } from './health.js'
 
 // 诊断开关（默认关）：排障时设 DSH_NOTIFICATION_DIAG=1 重启即可开。
 const DIAGNOSTICS = process.env.DSH_NOTIFICATION_DIAG === '1'
@@ -49,6 +50,10 @@ const VOICES_PATH = '/api/dsh-notify/voices'
 // 现在：启动时自动探、缺什么补什么，并把结论显示在设置页。
 const STATUS_PATH = '/api/dsh-notify/status'
 const REPAIR_PATH = '/api/dsh-notify/repair'
+const EXPORT_PATH = '/api/dsh-notify/export'
+// 从自己的 package.json 读版本：诊断报告里写死版本号迟早会漂
+let PLUGIN_VERSION = 'unknown'
+try { PLUGIN_VERSION = JSON.parse(readFileSync(fileURLToPath(new URL('./package.json', import.meta.url)), 'utf8')).version } catch { /* ignore */ }
 const STATE_SCRIPT = fileURLToPath(new URL('./notify-state.ps1', import.meta.url))
 const INSTALL_AUMID_SCRIPT = fileURLToPath(new URL('./install-aumid.ps1', import.meta.url))
 const INSTALL_PROTOCOL_SCRIPT = fileURLToPath(new URL('./install-notify-protocol.ps1', import.meta.url))
@@ -1032,6 +1037,13 @@ async function deliver(title, subtitle, body, opts = {}) {
       at: Date.now(), kind: 'toast', ok: result.ok, code: result.code,
       stderr: (result.stderrTail || '').slice(0, 800), fallback: Boolean(result.fallback),
     }
+    // 证据面：成功清零、失败累加；spawn 层面直接失败（找不到 powershell / 被拦）时记下来，
+    // 免得自检还去跑注册脚本、然后报一堆误导性的错误。
+    if (result.ok) { failStreak = 0 } else { failStreak += 1 }
+    if (!result.ok && result.code === null) {
+      const why = String(result.stderrTail || '') + ' ' + String(result.error || '')
+      if (/ENOENT|EPERM|EACCES|spawn/i.test(why)) psOk = false
+    }
     if (!result.ok) {
       deliveryLog('FAILED code=' + result.code + (result.timeout ? ' (timeout)' : '') +
         (result.stderrTail ? ' stderr=' + result.stderrTail.replace(/\s+/g, ' ').slice(0, 300) : ''))
@@ -1055,6 +1067,11 @@ let lastDelivery = null   // 最近一次投递结果（只留成败与 stderr �
 let selfState = null      // 最近一次自检：{ state, repair }
 let selfCheckAt = 0
 let selfRunning = null
+// 证据面（2026-11-29 真机教训）：自检说「配置正常」不等于真能发出去。
+// 一个用户 AUMID / 协议 / 开关全对，但发通知的脚本第一行就崩了 —— 自检绿、投递死。
+// 所以健康判定必须同时看「最近一次真实投递的成败」与「能不能 spawn PowerShell」。
+let failStreak = 0      // 连续投递失败次数
+let psOk = null         // 能不能 spawn powershell.exe（null = 还没测）
 
 function deliveryLog(line) {
   if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') return // 测试期不写生产日志
@@ -1086,8 +1103,27 @@ function runPsFile(file, args = [], timeoutMs = 25000) {
   })
 }
 
-async function probeNotificationState() {
-  const run = await runPsFile(STATE_SCRIPT, [], 20000)
+// 能不能 spawn PowerShell：这是"通知发不出去"最常见的一类（安全软件 / AppLocker / 组策略）。
+// 单独一个小探针，比"发一条试试"便宜，也不弹窗。
+function probePowerShell(timeoutMs = 12000) {
+  return new Promise((resolve) => {
+    let child
+    try {
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', 'exit 0'], {
+        windowsHide: true, stdio: 'ignore',
+      })
+    } catch (e) {
+      deliveryLog('powershell spawn threw: ' + String(e?.message || e).slice(0, 200))
+      resolve(false)
+      return
+    }
+    const timer = setTimeout(() => { try { child.kill() } catch { /* ignore */ } resolve(false) }, timeoutMs)
+    child.on('error', (e) => { clearTimeout(timer); deliveryLog('powershell probe error: ' + String(e?.message || e).slice(0, 200)); resolve(false) })
+    child.on('exit', (code) => { clearTimeout(timer); resolve(code === 0) })
+  })
+}
+
+async function probeNotificationState() {  const run = await runPsFile(STATE_SCRIPT, [], 20000)
   const parsed = extractJson(run.out)
   if (!parsed) {
     return {
@@ -1109,6 +1145,16 @@ async function ensureNotificationReady(trigger) {
   }
   const started = Date.now()
   const done = []
+  // 先确认 PowerShell 本身能不能用：被安全软件/组策略拦掉时，后面所有脚本都会失败，
+  // 而且会给出误导性的"注册失败"。这里先探一次，直接给用户正确的原因。
+  if (psOk === null) psOk = await probePowerShell()
+  if (psOk === false) {
+    const state = { aumid: 'DshNotification', setting: 'Unknown', shortcut: null, protocolOk: false, error: 'powershell.exe 无法启动（被安全软件或组策略拦截）' }
+    selfState = { state, repair: { done: [], at: Date.now(), trigger, psBlocked: true } }
+    selfCheckAt = Date.now()
+    deliveryLog('selfcheck aborted: powershell not spawnable')
+    return selfState
+  }
   let state = await probeNotificationState()
   let plan = decideRepairs(state)
   if (plan.needsAumid) {
@@ -1142,8 +1188,12 @@ function selfCheckPayload() {
   const repair = selfState?.repair || { done: [] }
   const desc = describeSelfCheck(state || {}, repair)
   const plan = decideRepairs(state || {})
+  const health = evaluateHealth({ probe: state, psOk, lastDelivery, failStreak, enabled })
   return {
     ok: Boolean(desc.ok),
+    // 用户真正需要的：一眼看到「能不能发、为什么不能发、下一步点什么」
+    health,
+    evidence: { failStreak, psOk, lastDelivery },
     // 能不能"一键修好"由后端判定：缺身份/缺协议=能修；系统禁用=只能告诉用户去开
     repairable: Boolean(plan.actionable),
     level: desc.level,
@@ -1771,6 +1821,36 @@ export function apply(ctx) {
     },
   }), 'dsh-notification: repair route')
 
+  // 「导出诊断」：把结论 + 探针 + 最近一次真实投递拼成纯文本，界面复制给用户贴到 issue。
+  // 不含通知正文、不含会话 id、不发网络请求、不读凭据。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: EXPORT_PATH,
+    handler: async (req, res) => {
+      try {
+        const rejection = ctx.connection.requestRejection(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        if (!selfState) { try { await ensureNotificationReady('export') } catch { /* ignore */ } }
+        const payload = selfCheckPayload()
+        const text = buildDiagnosticReport({
+          health: payload.health,
+          probe: selfState?.state || null,
+          psOk,
+          lastDelivery,
+          pluginVersion: PLUGIN_VERSION,
+          failStreak,
+          platform: process.platform + ' ' + (typeof process.getSystemVersion === 'function' ? process.getSystemVersion() : ''),
+          nodeVersion: process.version,
+        })
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ ok: true, text }))
+      } catch (e) {
+        try { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: String(e?.message || e) })) } catch { /* ignore */ }
+      }
+    },
+  }), 'dsh-notification: export route')
   // 试听：设置页改提示音时让用户立刻听到"这是什么声音"。只播声音，不产生通知。
   // 与其它路由同一套鉴权围栏；只接受已知音效，非法值 400，绝不把用户输入拼进命令行。
   ctx.effect(() => ctx.webServer.register({

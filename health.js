@@ -1,0 +1,158 @@
+// origin: lead/deepseek-v4.1-flash | 2026-11-29T19:00:00+08:00 | 健康判定：把"不同机器上完全不同的失败"归一成一个用户看得懂的状态 + 一条可执行的动作
+//
+// 为什么要有这个文件（2026-11-29，真实教训）：
+//   一个用户在 0.4.0 上"历史有记录、屏幕上没弹、通知中心也没有"。当时自检只看
+//   AUMID / 协议 / 注册表开关，全部正常 → 状态显示绿色，但真正发通知的 PowerShell
+//   脚本第一行（现场编译 C#）就在他机器上失败了。**自检说"好的"，投递说"坏的"。**
+//   所以健康判定必须同时看两件事：
+//     1) 配置面（身份、协议、系统开关）
+//     2) 证据面（最近一次真实投递的成败、连续失败次数、能不能 spawn PowerShell）
+//   并且给每个状态配一句人话 + 一个能点的动作，用户不需要来问人。
+
+/** 动作 id（client 据此渲染按钮） */
+export const ACTIONS = {
+  REPAIR: 'repair',      // 补注册（缺身份/缺协议）
+  TEST: 'test',          // 真发一条测试通知
+  OPEN_SETTINGS: 'open-settings', // 去 Windows 设置里打开通知
+  EXPORT: 'export',      // 导出诊断文件
+  RELOAD: 'reload',      // 重启 DSH（改了系统设置之后）
+}
+
+/**
+ * 判定健康状态。
+ * @param {object} input
+ * @param {object|null} input.probe    notify-state.ps1 的结果（失败时可为 null）
+ * @param {boolean} input.psOk         能不能 spawn powershell.exe（null = 还没测）
+ * @param {object|null} input.lastDelivery  最近一次真实投递 { ok, code, stderr, fallback, at }
+ * @param {number} input.failStreak    连续失败次数
+ * @param {boolean} input.enabled      插件总开关
+ * @returns {{level:'ok'|'warn'|'error', code:string, title:string, hint:string, actions:string[]}}
+ */
+export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enabled = true }) {
+  const p = probe || {}
+  const setting = String(p.setting || 'Unknown')
+  const hasShortcut = Boolean(p.shortcut)
+  const protocolOk = Boolean(p.protocolOk)
+
+  if (!enabled) {
+    return {
+      level: 'warn', code: 'disabled', title: '通知总开关是关的，现在不会提醒你',
+      hint: '打开上面的「启用通知提醒」即可', actions: [],
+    }
+  }
+  // —— 配置面：这些不修就永远发不出去 ——
+  if (psOk === false) {
+    return {
+      level: 'error', code: 'powershell_blocked',
+      title: '系统不允许插件调用 PowerShell，通知发不出去',
+      hint: '常见原因：安全软件拦截、AppLocker/组策略限制、PowerShell 被移除。把本插件的 powershell.exe 调用加白后点「重新检查」',
+      actions: [ACTIONS.TEST, ACTIONS.EXPORT],
+    }
+  }
+  if (setting === 'DisabledForApplication') {
+    return {
+      level: 'error', code: 'os_disabled_app',
+      title: 'Windows 把「DSH」这个应用的通知关掉了',
+      hint: '设置 → 系统 → 通知 → 找到 DSH → 打开。改完点「重新检查」',
+      actions: [ACTIONS.OPEN_SETTINGS, ACTIONS.REPAIR],
+    }
+  }
+  if (setting === 'DisabledForUser' || setting === 'DisabledByGroupPolicy' || setting === 'DisabledForManifest') {
+    return {
+      level: 'error', code: 'os_disabled_' + setting.replace('DisabledFor', '').replace('DisabledBy', '').toLowerCase(),
+      title: '系统层面禁止了通知（' + setting + '）',
+      hint: '「设置 → 系统 → 通知」顶部总开关打开；公司/学校电脑可能被组策略锁死',
+      actions: [ACTIONS.OPEN_SETTINGS, ACTIONS.EXPORT],
+    }
+  }
+  if (!hasShortcut) {
+    return {
+      level: 'error', code: 'no_identity',
+      title: '通知身份还没注册（Windows 会静默丢弃通知，不报错）',
+      hint: '点「自动修复」即可，插件会自动跑一次注册脚本',
+      actions: [ACTIONS.REPAIR],
+    }
+  }
+  // —— 证据面：配置看着对，但真发不出去 / 从没真发过 ——
+  if (lastDelivery && lastDelivery.ok === false) {
+    const why = String(lastDelivery.stderr || '').replace(/\s+/g, ' ').slice(0, 140)
+    return {
+      level: 'error', code: 'delivery_failed',
+      title: '通知发不出去：最近一次发送失败' + (failStreak >= 3 ? '（已连续 ' + failStreak + ' 次）' : ''),
+      hint: why ? '底层报错：' + why : '点「发送测试通知」再试一次，或点「导出诊断」把报告发给作者',
+      actions: [ACTIONS.TEST, ACTIONS.EXPORT],
+    }
+  }
+  if (!protocolOk) {
+    return {
+      level: 'warn', code: 'no_protocol',
+      title: '通知能弹，但点正文/点按钮不会有反应（协议没注册）',
+      hint: '点「自动修复」注册一次即可',
+      actions: [ACTIONS.REPAIR],
+    }
+  }
+  if (!lastDelivery) {
+    return {
+      level: 'warn', code: 'never_verified',
+      title: '配置看着正常，但还没真发过一条通知',
+      hint: '点「发送测试通知」验证一次。它同时会验证身份、协议和 PowerShell 调用',
+      actions: [ACTIONS.TEST],
+    }
+  }
+  if (failStreak > 0) {
+    return {
+      level: 'warn', code: 'recovered',
+      title: '最近这条发出去了，但之前失败过 ' + failStreak + ' 次',
+      hint: '如果还有"该弹没弹"的情况，点「导出诊断」把报告发我',
+      actions: [ACTIONS.EXPORT],
+    }
+  }
+  return {
+    level: 'ok', code: 'ok',
+    title: lastDelivery.fallback ? '通知正常（本次用了兜底脚本：图标可能不是鲸鱼）' : '通知正常：身份已注册，最近一条真发成功',
+    hint: '',
+    actions: [ACTIONS.TEST],
+  }
+}
+
+/** 给「导出诊断」用的纯文本报告：不含通知正文、不含凭据、不含会话 id */
+export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, pluginVersion, failStreak, platform, nodeVersion }) {
+  const lines = []
+  // 中文是双宽字符，padEnd 按字符数会在终端里歪掉；直接 key: value 最稳
+  const put = (k, v) => lines.push(String(k) + ': ' + String(v))
+  lines.push('DSH Notification 诊断报告（可整段贴给作者，不含通知正文与会话内容）')
+  lines.push('生成时间: ' + new Date().toISOString())
+  lines.push('')
+  lines.push('== 结论 ==')
+  put('状态码', health?.code || 'unknown')
+  put('级别', health?.level || 'unknown')
+  put('说明', health?.title || '')
+  lines.push('')
+  lines.push('== 环境 ==')
+  put('插件版本', pluginVersion || 'unknown')
+  put('Node', nodeVersion || '')
+  put('平台', platform || '')
+  put('PowerShell', psOk === true ? 'available' : psOk === false ? 'BLOCKED' : 'not-tested')
+  lines.push('')
+  lines.push('== 通知配置（探针） ==')
+  put('AUMID', probe?.aumid || '')
+  put('快捷方式', probe?.shortcut ? 'yes' : 'NO')
+  put('系统判定', probe?.setting || 'Unknown')
+  put('总开关', probe?.toastEnabled === 0 ? 'OFF' : 'on/default')
+  put('本应用开关', probe?.appEnabled === 0 ? 'OFF' : 'on/default')
+  put('协议已注册', probe?.protocolOk ? 'yes' : 'NO')
+  put('探针报错', probe?.error || '')
+  lines.push('')
+  lines.push('== 最近一次真实投递 ==')
+  if (lastDelivery) {
+    put('成功', lastDelivery.ok ? 'yes' : 'NO')
+    put('退出码', String(lastDelivery.code))
+    put('兜底脚本', lastDelivery.fallback ? 'yes' : 'no')
+    put('时间', new Date(lastDelivery.at).toISOString())
+    put('报错尾巴', String(lastDelivery.stderr || '').replace(/\s+/g, ' ').slice(0, 400))
+  } else {
+    lines.push('（还没真发过）')
+  }
+  put('连续失败', String(failStreak || 0))
+  return lines.join('\n')
+}

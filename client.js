@@ -13,6 +13,7 @@ const CONFIG_ROUTE = '/api/dsh-notify/config'
 const TEST_ROUTE = '/api/dsh-notify/test'
 const STATUS_ROUTE = '/api/dsh-notify/status'
 const REPAIR_ROUTE = '/api/dsh-notify/repair'
+const EXPORT_ROUTE = '/api/dsh-notify/export'
 const PREVIEW_ROUTE = '/api/dsh-notify/preview'
 const IDLE_ROUTE = '/api/dsh-notify/idle'
 const HISTORY_ROUTE = '/api/dsh-notify/history'
@@ -36,11 +37,37 @@ const FIELD_LABELS = {
   approvalButtons: '审批按钮', approveEnabled: '允许批准一次', ttsEnabled: '语音播报', ttsVoice: '播报音色',
   customSounds: '自定义音效', historyEnabled: '通知历史', mutedSessions: '会话免打扰', snoozeUntil: '临时静音',
 }
+// 后端 health 说"需要修"时才显示「自动修复」；已就绪就只显示「重新检查」
+function selfCheckNeedsRepair(sc) {
+  const h = sc && sc.health
+  if (!h || !Array.isArray(h.actions)) return Boolean(sc && sc.repairable)
+  return h.actions.indexOf('repair') >= 0 || h.actions.indexOf('test') >= 0
+}
+
+// 复制诊断文本：优先 clipboard API，失败退到 execCommand（Electron 里两条都可用）
+function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) { void navigator.clipboard.writeText(text); return true }
+  } catch { /* fall through */ }
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
+  } catch { return false }
+}
+
 // 自检结论的配色：绿=能用、黄=能用但有缺陷、红=不能用
 function selfCheckColor(sc) {
   if (!sc) return 'inherit'
-  if (sc.level === 'ok') return 'var(--dsw-alias-state-success-primary,#1a7f37)'
-  if (sc.level === 'warn') return 'var(--dsw-alias-state-warn-primary,#b26a00)'
+  const level = (sc.health && sc.health.level) || sc.level || 'ok'
+  if (level === 'ok') return 'var(--dsw-alias-state-success-primary,#1a7f37)'
+  if (level === 'warn') return 'var(--dsw-alias-state-warn-primary,#b26a00)'
   return 'var(--dsw-alias-state-error-primary,#c62828)'
 }
 const SOUND_LABELS = {
@@ -506,23 +533,53 @@ window.__ModuleLoader__.load({
           toggleSwitch(state.enabled, () => setState(s => ({ ...s, enabled: !s.enabled, saved: false })))),
         !state.enabled && h('div', { className: 'dshnotify-note', style: { color: 'var(--dsw-alias-state-warn-primary,#b26a00)' } }, '通知已关闭'),
         // 自检入口：新用户装完不用等真实任务，点一下就能确认通知链路是否通
-        // 自检状态：装完就知道"通知能不能用、不能用是为什么"，不用翻 README 或问人
+        // 自检状态（0.4.2 起由后端 health 驱动）：一眼看到"能不能发、为什么不能发、下一步点什么"
         state.enabled && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '通知状态'),
             h('div', { className: 'dshnotify-rowdesc', style: { color: selfCheckColor(state.selfCheck) } },
-              state.selfCheck ? state.selfCheck.text : '正在检查…'),
-            state.selfCheck && state.selfCheck.hint ? h('div', { className: 'dshnotify-rowdesc' }, state.selfCheck.hint) : null),
-          h('button', {
-            type: 'button', className: 'dshnotify-save',
-            onClick: () => {
-              setState(s => ({ ...s, checking: true }))
-              void fetch(REPAIR_ROUTE, { method: 'POST' })
-                .then(r => r.ok ? r.json() : null)
-                .then(d => setState(s => ({ ...s, checking: false, selfCheck: d || s.selfCheck, autoStatus: d && d.text ? d.text : '已重新检查' })))
-                .catch(() => setState(s => ({ ...s, checking: false, saveError: '自检失败' })))
-            },
-          }, state.checking ? '检查中…' : '重新检查')),
+              (state.selfCheck && state.selfCheck.health && state.selfCheck.health.title) || (state.selfCheck && state.selfCheck.text) || '正在检查…'),
+            (state.selfCheck && state.selfCheck.health && state.selfCheck.health.hint)
+              ? h('div', { className: 'dshnotify-rowdesc' }, state.selfCheck.health.hint)
+              : null),
+          h('div', { style: { display: 'flex', gap: 8 } },
+            selfCheckNeedsRepair(state.selfCheck) && h('button', {
+              type: 'button', className: 'dshnotify-save',
+              onClick: () => {
+                setState(s => ({ ...s, checking: true }))
+                void fetch(REPAIR_ROUTE, { method: 'POST' })
+                  .then(r => r.ok ? r.json() : null)
+                  .then(d => setState(s => ({ ...s, checking: false, selfCheck: d || s.selfCheck, autoStatus: '已重新检查' })))
+                  .catch(() => setState(s => ({ ...s, checking: false, saveError: '自检失败' })))
+              },
+            }, state.checking ? '修复中…' : '自动修复'),
+            !selfCheckNeedsRepair(state.selfCheck) && h('button', {
+              type: 'button', className: 'dshnotify-save',
+              onClick: () => {
+                setState(s => ({ ...s, checking: true }))
+                void fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
+                  .then(r => r.ok ? r.json() : null)
+                  .then(d => setState(s => ({ ...s, checking: false, selfCheck: d || s.selfCheck, autoStatus: '已重新检查' })))
+                  .catch(() => setState(s => ({ ...s, checking: false, saveError: '自检失败' })))
+              },
+            }, state.checking ? '检查中…' : '重新检查'),
+            h('button', {
+              type: 'button', className: 'dshnotify-save',
+              onClick: () => {
+                setState(s => ({ ...s, checking: true }))
+                void fetch(EXPORT_ROUTE, { method: 'POST' })
+                  .then(r => r.ok ? r.json() : null)
+                  .then(d => {
+                    const text = (d && d.text) || ''
+                    const copied = text ? copyText(text) : false
+                    setState(s => ({
+                      ...s, checking: false, saveError: '',
+                      autoStatus: copied ? '诊断已复制到剪贴板，直接粘给作者即可' : '诊断已生成（复制失败，请到 %TEMP% 找 dsh-notification-delivery.log）',
+                    }))
+                  })
+                  .catch(() => setState(s => ({ ...s, checking: false, saveError: '导出诊断失败' })))
+              },
+            }, '导出诊断'))),
         // 测试入口：发一条示例提醒，并把真实结果（成功 / 失败原因）回显出来
         state.enabled && h('div', { className: 'dshnotify-row' },
           h('div', null,
