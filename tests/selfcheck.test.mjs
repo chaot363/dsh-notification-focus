@@ -192,14 +192,39 @@ test('status payload tells the client whether the button can actually repair', a
   assert.equal(typeof j.repairable, 'boolean', '界面要据此把按钮叫「自动修复」还是「重新检查」')
 })
 
-test('client labels the button per health actions and keeps both names', () => {
+// 2026-11-30 用户截图发现：绿色"安装时已验证通过"状态下，主按钮却写着「自动修复」。
+// 根因是旧判定把 `test` 也算作"需要修"。这里改用真实函数行为验证，而不是只匹配字符串。
+function extractFn(src, name) {
+  const start = src.indexOf('function ' + name + '(')
+  assert.ok(start >= 0, 'function not found: ' + name)
+  const i = src.indexOf('{', start)
+  let depth = 0
+  for (let j = i; j < src.length; j++) {
+    if (src[j] === '{') depth++
+    else if (src[j] === '}') { depth--; if (depth === 0) return src.slice(start, j + 1) }
+  }
+  throw new Error('unbalanced braces for ' + name)
+}
+
+test('主按钮文案必须跟 health 的第一个动作一致（绿状态不许写"自动修复"）', () => {
   const client = readFileSync(resolve(here, '..', 'client.js'), 'utf8').replace(/\r\n/g, '\n')
-  // 0.4.2 起按钮由后端 health.actions 驱动（repair / test / export），不再只看 repairable
-  assert.ok(client.includes('selfCheckNeedsRepair(state.selfCheck)'), '按钮显示要由 health 决定')
-  assert.ok(client.includes("'自动修复'"), '需要修时按钮应为「自动修复」')
-  assert.ok(client.includes("'重新检查'"), '已就绪时按钮应为「重新检查」')
+  const fn = new Function(extractFn(client, 'selfCheckPrimary') + '\nreturn selfCheckPrimary;')()
+  const at = (actions) => fn({ health: { actions } })
+
+  assert.deepEqual(at(['test']), { kind: 'test', label: '发送测试通知' }, '绿色/未验证 → 发测试，不是修复')
+  assert.deepEqual(at(['repair']), { kind: 'repair', label: '自动修复' })
+  assert.deepEqual(at(['fix-os', 'open-settings']), { kind: 'global', label: '打开系统通知' })
+  assert.deepEqual(at([]), { kind: 'check', label: '重新检查' })
+  assert.deepEqual(at(undefined), { kind: 'check', label: '重新检查' }, '没有 actions 时退化为重新检查')
+  // repair 优先级高于 test；fix-os 最高
+  assert.deepEqual(at(['test', 'repair']), { kind: 'repair', label: '自动修复' })
+  assert.deepEqual(at(['repair', 'fix-os']), { kind: 'global', label: '打开系统通知' })
+
+  // 旧的错误判定必须彻底消失，且 test 动作要走真正的 /test
+  assert.ok(!client.includes('selfCheckNeedsRepair'), '旧判定已删除')
+  assert.ok(client.includes('fetch(TEST_ROUTE, { method: \'POST\' })'), 'test 动作必须走 /test')
   assert.ok(client.includes("'导出诊断'"), '必须有一键导出诊断')
-  assert.ok(client.includes('function selfCheckNeedsRepair'), '判定函数要在客户端')
+  assert.ok(client.includes("'重新检查'"), '已就绪时按钮应为「重新检查」')
 })
 test('「发送测试通知」不许把"系统静默丢弃"说成已发送', () => {
   const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')

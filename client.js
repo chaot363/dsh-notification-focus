@@ -39,12 +39,6 @@ const FIELD_LABELS = {
   approvalButtons: '审批按钮', approveEnabled: '允许批准一次', ttsEnabled: '语音播报', ttsVoice: '播报音色',
   customSounds: '自定义音效', historyEnabled: '通知历史', mutedSessions: '会话免打扰', snoozeUntil: '临时静音',
 }
-// 后端 health 说"需要修"时才显示「自动修复」；已就绪就只显示「重新检查」
-function selfCheckNeedsRepair(sc) {
-  const h = sc && sc.health
-  if (!h || !Array.isArray(h.actions)) return Boolean(sc && sc.repairable)
-  return h.actions.indexOf('repair') >= 0 || h.actions.indexOf('test') >= 0 || h.actions.indexOf('fix-os') >= 0
-}
 
 // 修复模式：需要动"全局通知总开关"时（health.actions 含 fix-os），要明确告诉后端改全局
 // 安装自检报告说人话
@@ -80,13 +74,18 @@ function systemStateNote(sc) {
   return ''
 }
 
-function selfCheckRepairMode(sc) {
+// 主按钮跟随 health 的**第一个动作**（2026-11-30 用户截图发现：绿色"安装时已验证通过"状态下
+// 右侧仍显示「自动修复」）。根因是旧判定把 `test` 也算"需要修"，于是渲染修复按钮并命名成
+// 「自动修复」——点下去只是重跑自检，标签在骗人。现在四种语义各走对应接口：
+//   fix-os → 打开系统通知（改全局开关）  repair → 自动修复（重跑自检）
+//   test   → 发送测试通知（/test，回显真实结果）  check → 重新检查（/status）
+function selfCheckPrimary(sc) {
   const h = sc && sc.health
-  if (h && Array.isArray(h.actions) && h.actions.indexOf('fix-os') >= 0) return 'global'
-  return ''
-}
-function selfCheckRepairLabel(sc) {
-  return selfCheckRepairMode(sc) ? '打开系统通知' : '自动修复'
+  const acts = h && Array.isArray(h.actions) ? h.actions : []
+  if (acts.indexOf('fix-os') >= 0) return { kind: 'global', label: '打开系统通知' }
+  if (acts.indexOf('repair') >= 0) return { kind: 'repair', label: '自动修复' }
+  if (acts.indexOf('test') >= 0) return { kind: 'test', label: '发送测试通知' }
+  return { kind: 'check', label: '重新检查' }
 }
 
 // 复制诊断文本：优先 clipboard API，失败退到 execCommand（Electron 里两条都可用）
@@ -764,32 +763,48 @@ window.__ModuleLoader__.load({
                     .catch(() => setState(s => ({ ...s, autoStatus: '没能自动打开，请手动打开：设置 → 系统 → 通知' })))
                 },
               }, '打开 Windows 通知设置'),
-            selfCheckNeedsRepair(state.selfCheck) && h('button', {
-              type: 'button', className: 'dshnotify-save',
-              onClick: () => {
+            // 主按钮：跟随 health 的第一个动作。四种语义各自走对应接口，
+            // 不再出现"绿色状态却写自动修复"这种自相矛盾的标签（2026-11-30 修）。
+            (() => {
+              const primary = selfCheckPrimary(state.selfCheck)
+              const busyLabel = state.checking
+                ? (primary.kind === 'test' ? '发送中…' : primary.kind === 'check' ? '检查中…' : '修复中…')
+                : primary.label
+              const onClick = () => {
+                if (primary.kind === 'check') {
+                  setState(s => ({ ...s, checking: true }))
+                  void fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
+                    .then(r => r.ok ? r.json() : null)
+                    .then(d => setState(s => ({ ...s, checking: false, selfCheck: d || s.selfCheck, autoStatus: '已重新检查' })))
+                    .catch(() => setState(s => ({ ...s, checking: false, saveError: '自检失败' })))
+                  return
+                }
+                if (primary.kind === 'test') {
+                  setState(s => ({ ...s, checking: true }))
+                  void fetch(TEST_ROUTE, { method: 'POST' })
+                    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
+                    .then(d => setState(s => ({
+                      ...s, checking: false, saveError: '',
+                      selfCheck: (d && d.check) || s.selfCheck,
+                      autoStatus: '测试通知：' + ((d && d.note) || (d && d.delivered ? '已发送' : '没有发出')),
+                    })))
+                    .catch(() => setState(s => ({ ...s, checking: false, saveError: '测试通知发送失败' })))
+                  return
+                }
                 setState(s => ({ ...s, checking: true }))
                 // 看门狗：后端若挂住，界面也不能永远停在「修复中…」
                 setTimeout(() => setState(s => (s.checking ? { ...s, checking: false, saveError: '自检超时，请完全退出 DSH 后重试' } : s)), 60000)
                 void fetch(REPAIR_ROUTE, {
                   method: 'POST',
                   headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ mode: selfCheckRepairMode(state.selfCheck) }),
+                  body: JSON.stringify({ mode: primary.kind === 'global' ? 'global' : '' }),
                 })
                   .then(r => r.ok ? r.json() : null)
                   .then(d => setState(s => ({ ...s, checking: false, selfCheck: d || s.selfCheck, autoStatus: '已重新检查' })))
                   .catch(() => setState(s => ({ ...s, checking: false, saveError: '自检失败' })))
-              },
-            }, state.checking ? '修复中…' : selfCheckRepairLabel(state.selfCheck)),
-            !selfCheckNeedsRepair(state.selfCheck) && h('button', {
-              type: 'button', className: 'dshnotify-save',
-              onClick: () => {
-                setState(s => ({ ...s, checking: true }))
-                void fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
-                  .then(r => r.ok ? r.json() : null)
-                  .then(d => setState(s => ({ ...s, checking: false, selfCheck: d || s.selfCheck, autoStatus: '已重新检查' })))
-                  .catch(() => setState(s => ({ ...s, checking: false, saveError: '自检失败' })))
-              },
-            }, state.checking ? '检查中…' : '重新检查'),
+              }
+              return h('button', { type: 'button', className: 'dshnotify-save', onClick }, busyLabel)
+            })(),
             h('button', {
               type: 'button', className: 'dshnotify-save',
               onClick: () => {
