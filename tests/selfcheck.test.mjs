@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import {
   parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson, shouldAttemptAumidInstall,
+  shouldFallbackToOwnIdentity, shouldReprobePowerShell,
 } from '../selfcheck.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -90,6 +91,18 @@ test('extractJson survives noisy PowerShell output and rejects empty output', ()
   assert.deepEqual(extractJson(noisy), { aumid: 'DshNotification', setting: 'Enabled' })
   assert.equal(extractJson('no json here'), null)
   assert.equal(extractJson(''), null)
+})
+
+// ── 2026-11-30 P2：extractJson 必须容忍 JSON 之后的尾部垃圾 ────────────────
+test('extractJson: JSON 后面多打一行警告/对象时仍能解析（旧实现会整段 parse 失败）', () => {
+  assert.deepEqual(extractJson('{"shortcut":"C:\\\\x","setting":"Enabled"} 之后还有一行垃圾'), {
+    shortcut: 'C:\\x', setting: 'Enabled',
+  })
+  assert.deepEqual(extractJson('{"a":1}{"b":2}'), { a: 1 }, '多个片段取第一个能解析的')
+  assert.deepEqual(extractJson('{"a":{"b":[1,2]},"c":"}"} trailing'), { a: { b: [1, 2] }, c: '}' },
+    '嵌套花括号与字符串里的 } 不能被截断')
+  assert.equal(extractJson('{ not json } garbage'), null, '真不是 JSON 时仍要 fail-closed')
+  assert.equal(extractJson('{"unclosed":1'), null, '缺右括号不能假装成功')
 })
 
 // ── 路由 ──────────────────────────────────────────────────────────────────
@@ -377,8 +390,10 @@ test('V1/V5: host 回退后身份可恢复 own；每次 re-probe 都过超时护
   assert.ok(src.includes("state.shortcut && String(state.setting) !== 'NoIdentity'"),
     '回退后要判断自有身份是否已注册')
   assert.ok(src.includes("matched: 'host-disabled-fallback-existing'"), '要切回 mode=own')
-  // V4：host + 未知枚举也要走自己的身份回退（否则修复按钮空转）
-  assert.ok(src.includes('!isKnownSetting(state.setting)'), 'hostPerAppOff 要包含未知枚举')
+  // V4：host + 未知枚举也要走自己的身份回退（判断已抽到 selfcheck.shouldFallbackToOwnIdentity，
+  // 真值表见下方；这里只钉 index.js 必须调用纯函数，而不是又写回内联条件）
+  assert.ok(src.includes('shouldFallbackToOwnIdentity({ identityMode: identity.mode, probe: state })'),
+    'host 身份回退必须由纯函数决定')
   // V5：首探 + 身份回退/regfix/注册/协议 共 5 处 re-probe 都要判超时
   const timeouts = src.match(/if \(abortOnTimeout\(state\)\) return selfState/g) || []
   assert.ok(timeouts.length >= 5, '每处 re-probe 都要判超时并提前返回，实际 ' + timeouts.length)
@@ -434,4 +449,116 @@ test('config POST 响应带 persisted，且旧字段保持兼容', () => {
   assert.ok(src.includes('const persisted = await persistSettings()'), '必须等落盘结果再响应')
   assert.ok(src.includes('{ ...snapshot(), persisted }'), '响应必须带上 persisted，且保留原有快照字段')
   assert.ok(src.includes('config POST keys:'), '保留既有诊断日志（per-session-mute 测试依赖）')
+})
+
+// ── 2026-11-30 P2-10：host 身份不可用（尤其 NoIdentity）时的回退决策 ──────
+test('shouldFallbackToOwnIdentity: host+NoIdentity 必须回退（旧内联条件漏了它 → 修复空转）', () => {
+  assert.equal(shouldFallbackToOwnIdentity({
+    identityMode: 'host',
+    probe: { shortcut: 'C:\\x\\DSH.lnk', setting: 'NoIdentity', protocolOk: true },
+  }), true, '快捷方式在但 Windows 不认身份：host 身份绝不注册，只能改用自有身份')
+})
+
+test('shouldFallbackToOwnIdentity: 既有行为全部保留（本应用关/MANIFEST/未知枚举/无快捷方式）', () => {
+  const at = (setting, extra = {}) => shouldFallbackToOwnIdentity({
+    identityMode: 'host', probe: { shortcut: 'C:\\x\\DSH.lnk', setting, protocolOk: true, ...extra },
+  })
+  assert.equal(at('DisabledForApplication'), true)
+  assert.equal(at('Enabled', { appEnabled: 0 }), true)
+  assert.equal(at('DisabledByManifest'), true)
+  assert.equal(at('DisabledByFancyNewPolicy'), true, '未来未知枚举：health 给了 REPAIR，不并入就空转')
+  assert.equal(at('Enabled', { shortcut: null }), true, '探针正常但没快捷方式')
+})
+
+test('shouldFallbackToOwnIdentity: 不该回退的别乱动', () => {
+  const base = { identityMode: 'host', probe: { shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true } }
+  assert.equal(shouldFallbackToOwnIdentity(base), false, '启用的宿主身份就用它（零写入）')
+  assert.equal(shouldFallbackToOwnIdentity({ ...base, probe: { ...base.probe, setting: 'Unknown' } }), false,
+    'Unknown = 刚注册等系统判定，不是"身份坏了"')
+  assert.equal(shouldFallbackToOwnIdentity({ ...base, probe: { ...base.probe, setting: 'DisabledForUser' } }), false,
+    '全局禁用换身份也没用，不该回退')
+  assert.equal(shouldFallbackToOwnIdentity({ identityMode: 'own', probe: { setting: 'NoIdentity' } }), false)
+  assert.equal(shouldFallbackToOwnIdentity({ identityMode: 'none', probe: { setting: 'NoIdentity' } }), false)
+  assert.equal(shouldFallbackToOwnIdentity({}), false)
+})
+
+test('shouldFallbackToOwnIdentity: 探针自身失败时不回退（不拿抖动的合成 state 改身份）', () => {
+  const broken = { shortcut: null, setting: 'Unknown', protocolOk: false, error: 'probe produced no output' }
+  assert.equal(shouldFallbackToOwnIdentity({ identityMode: 'host', probe: broken }), false)
+  assert.equal(shouldFallbackToOwnIdentity({
+    identityMode: 'host',
+    probe: { shortcut: null, setting: 'Unknown', timedOut: true, error: '探针超时（20s 内未跑完）' },
+  }), false)
+})
+
+// ── 2026-11-30 P2-9：psOk 恢复策略（false 不再进程内粘滞） ────────────────
+test('shouldReprobePowerShell: null 首探 / true 不探 / false 超 30s 才重探', () => {
+  const t0 = 1_000_000
+  assert.equal(shouldReprobePowerShell({ psOk: null, psOkAt: 0, now: t0 }), true, '还没测过：探')
+  assert.equal(shouldReprobePowerShell({ psOk: true, psOkAt: t0, now: t0 + 999_999 }), false, '可用时不折腾')
+  assert.equal(shouldReprobePowerShell({ psOk: false, psOkAt: t0, now: t0 + 10_000 }), false,
+    '刚判定失败：30s 内不重探（防 spawn 风暴）')
+  assert.equal(shouldReprobePowerShell({ psOk: false, psOkAt: t0, now: t0 + 30_000 }), false, '边界：正好 30s 不探')
+  assert.equal(shouldReprobePowerShell({ psOk: false, psOkAt: t0, now: t0 + 30_001 }), true, '超过 30s：允许重探一次')
+  assert.equal(shouldReprobePowerShell({ psOk: false, psOkAt: t0, now: t0 + 31_000, minIntervalMs: 60_000 }), false,
+    'minIntervalMs 可覆盖（便于测试/以后调参）')
+  // 兼容缺省参数：psOk=false 且没有 psOkAt（旧状态）→ 允许立即重探，不等 30s
+  assert.equal(shouldReprobePowerShell({ psOk: false }), true)
+})
+
+test('P2-9/P2 候选接线守卫: 成功投递恢复 psOk、自检路径走 30s 限频重探', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes('psOk = true; psOkAt = Date.now()'), '投递成功 = PowerShell 可用，必须恢复 psOk')
+  assert.ok(src.includes('psOk = false; psOkAt = Date.now()'), '失败判定也要记时间（否则每轮都重探）')
+  assert.ok(src.includes('let psOkAt = 0'), 'psOkAt 状态必须存在')
+  assert.ok(src.includes('if (!shouldReprobePowerShell({ psOk, psOkAt, now: Date.now() })) return psOk'),
+    '重探决策必须走纯函数')
+  const awaitReprobe = src.match(/await refreshPsOk\(\)/g) || []
+  assert.ok(awaitReprobe.length >= 2, '自检与安装体检两条路径都要走限频重探，实际 ' + awaitReprobe.length)
+})
+
+// ── 2026-11-30 P2：selfRunning 单飞互斥（两个入口并发自检不再互相覆盖/重复写） ──
+test('ensureNotificationReady 单飞：并发调用共享同一个 in-flight promise', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes('if (selfRunning) return selfRunning'), '已在跑时直接复用，不再起一轮')
+  assert.ok(src.includes('selfRunning = runSelfCheck(trigger).finally(() => { selfRunning = null })'),
+    '结束后必须清空，下一轮才能重新跑')
+  assert.ok(src.includes('async function runSelfCheck(trigger)'), '原实现抽成内部函数')
+})
+
+// ── 2026-11-30 P2 候选：协议被别的程序占用（REFUSED）的原因要能被界面看到 ──
+test('REFUSED 原因写进 selfState.repair，并由 selfCheckPayload 追加到 health.hint', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes('else if (parsed.refused) protocolRefused ='), '协议 REFUSED 必须留痕，不能只写日志')
+  assert.ok(src.includes('...(protocolRefused ? { protocolRefused } : {})'), '原因要进 selfState.repair')
+  assert.ok(src.includes("health.hint = String(health.hint || '') + '（原因：'"), 'health.hint 要追加真实原因')
+  assert.ok(src.includes('...(protocolRefused ? { repair: { protocolRefused } } : {})'),
+    '可选新增 repair.protocolRefused（既有字段不变）')
+})
+
+test('selfCheckPayload 正常时没有 repair 字段（新增字段只在 REFUSED 时出现，client 无感）', async () => {
+  const r = await call('/api/dsh-notify/status', 'GET')
+  const j = JSON.parse(r.body)
+  assert.equal('repair' in j, false, '没撞到 REFUSED 时不该凭空多出字段')
+  assert.equal(typeof j.repaired, 'object', '既有 repaired 字段保持不变')
+})
+
+// ── 2026-11-30 P2-8 / 复核 N5：探针 stdout/stderr 统一用 decodeBytes，且按 chunk 累积后一次性解码 ──
+test('runPsFile 先累积 Buffer、结束时一次性 decodeBytes（跨 chunk 多字节字符不被劈开）', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  // N5：不能对每个 chunk 单独 decodeBytes（GBK/UTF-8 多字节字符跨 chunk 边界会被劈成替换符）
+  assert.ok(!src.includes('out += decodeBytes(d)'), 'stdout 不能按 chunk 解码（会劈开多字节字符）')
+  assert.ok(!src.includes('err += decodeBytes(d)'), 'stderr 不能按 chunk 解码')
+  assert.ok(src.includes('outChunks.push(d)'), 'stdout 必须先累积原始字节')
+  assert.ok(src.includes('errChunks.push(d)'), 'stderr 必须先累积原始字节')
+  assert.ok(src.includes('Buffer.concat(outChunks)') && src.includes('Buffer.concat(errChunks)'),
+    '进程结束一次性 Buffer.concat 再交给 decodeBytes')
+  // 截断上限语义保留（out 65536 字符 / err 8192 字符）
+  assert.ok(src.includes('OUT_MAX_CHARS = 65536') && src.includes('ERR_MAX_CHARS = 8192'), '截断上限必须保留')
+  assert.ok(src.includes('.slice(0, OUT_MAX_CHARS)') && src.includes('.slice(0, ERR_MAX_CHARS)'), 'decode 后按字符数截断')
+  // 唯一实现仍在 bytes-decode.js
+  assert.ok(!src.includes("out += d.toString('utf8')"), '旧的 UTF-8 硬解必须消失')
+  assert.ok(!src.includes("err += d.toString('utf8')"), '旧的 UTF-8 硬解必须消失')
+  assert.ok(!/function decodeBytes\(buf\)/.test(src), '实现只在 bytes-decode.js 一份')
+  assert.ok(src.includes("import { decodeBytes } from './bytes-decode.js'"))
 })

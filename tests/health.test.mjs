@@ -7,6 +7,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, buildIssueUrl, ACTIONS, QUNS_NAMES, describeQuns, NOTIFICATION_SETTINGS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting } from '../health.js'
+import { shouldReprobePowerShell } from '../selfcheck.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const goodProbe = {
@@ -535,3 +536,19 @@ test('系统明确拒发的投递失败：hint 用中文说明，不透出英文
   assert.equal(h.code, 'os_disabled_manifest', '配置面更硬的证据优先于投递证据')
 })
 
+// ── 2026-11-30 P2-9：psOk 一旦 false 不再粘滞（恢复后状态要能自动转绿） ──────
+test('psOk=false 超 30s 重探成功 → 同一个 probe 从 powershell_blocked 恢复成 ok', () => {
+  const t0 = 5_000_000
+  // 30s 内：不重探（继续报告被拦，但这是"刚判定"的正常态）
+  assert.equal(shouldReprobePowerShell({ psOk: false, psOkAt: t0, now: t0 + 5_000 }), false)
+  // 超过 30s：允许重探；假设重探成功 → psOk=true
+  assert.equal(shouldReprobePowerShell({ psOk: false, psOkAt: t0, now: t0 + 31_000 }), true)
+  const blocked = evaluateHealth({ probe: goodProbe, psOk: false, lastDelivery: null })
+  assert.equal(blocked.code, 'powershell_blocked')
+  const recovered = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0 } })
+  assert.equal(recovered.code, 'ok', '重探恢复后 health 不能再报 powershell_blocked')
+  assert.equal(recovered.level, 'ok')
+  // health 文案本身不变（恢复路径不引入新状态码）
+  assert.ok(blocked.title.includes('PowerShell'))
+  assert.ok(recovered.title.includes('通知正常'))
+})

@@ -1,0 +1,288 @@
+// origin: code-fix/deepseek-v4.1-flash | 2026-11-30T17:20:00+08:00 | P2-A 设置页 UX 回归：保存反馈位置/忙碌最小化/横幅记忆/秒数越界提示/历史空态/免打扰过滤/TTS 文案
+//
+// 这些修复都在 client.js（Host 接口与配置形状不变）。测试策略：纯逻辑用 extractFn 真执行，
+// 结构类改动用源码守卫（client 没有浏览器可跑，banner.test 是唯一用假 DOM 的特例）。
+process.env.DSH_NOTIFICATION_NO_TOAST = '1'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const client = readFileSync(resolve(here, '..', 'client.js'), 'utf8').replace(/\r\n/g, '\n')
+// D3：身份回退真值表直接跑 selfcheck 纯函数（不用 Host 进程）
+const { shouldFallbackToOwnIdentity } = await import('../selfcheck.js')
+
+function extractFn(src, name) {
+  const start = src.indexOf('function ' + name + '(')
+  assert.ok(start >= 0, 'function not found: ' + name)
+  const i = src.indexOf('{', start)
+  let depth = 0
+  for (let j = i; j < src.length; j++) {
+    if (src[j] === '{') depth++
+    else if (src[j] === '}') { depth--; if (depth === 0) return src.slice(start, j + 1) }
+  }
+  throw new Error('unbalanced braces for ' + name)
+}
+const load = (...names) => new Function(
+  names.map(n => extractFn(client, n)).join('\n') + '\nreturn { ' + names.join(', ') + ' };',
+)()
+const {
+  ctlDisabled, canStartInflight, busyMarker, withoutInflight, inflightOf, clampGrace, filterMuteGroups,
+} = load('ctlDisabled', 'canStartInflight', 'busyMarker', 'withoutInflight', 'inflightOf', 'clampGrace', 'filterMuteGroups')
+// install 记忆函数引用模块级常量 INSTALL_DISMISSED_KEY，测试里补上同一个字面量（源码守卫另测 key）
+const { installDismissToken, readInstallDismissed, writeInstallDismissed } = new Function(
+  "const INSTALL_DISMISSED_KEY = 'dsh-notification.install-dismissed';" +
+  extractFn(client, 'installDismissToken') + '\n' +
+  extractFn(client, 'readInstallDismissed') + '\n' +
+  extractFn(client, 'writeInstallDismissed') +
+  '\nreturn { installDismissToken, readInstallDismissed, writeInstallDismissed };',
+)()
+
+// ── 1. 忙碌禁用：按动作在飞集合（D2，2026-11-30 发版前复核） ────────────────
+test('ctlDisabled：自己 kind 在飞才禁自己；primary↔test 互斥；export/report 互不阻塞', () => {
+  for (const k of ['primary', 'test', 'export', 'report']) {
+    assert.equal(ctlDisabled(k, { [k]: true }), true, k + ' 自己的请求在飞要禁')
+  }
+  assert.equal(ctlDisabled('export', { test: true }), false, '发送在飞时导出诊断仍可点')
+  assert.equal(ctlDisabled('report', { test: true }), false, '发送在飞时报告问题仍可点')
+  assert.equal(ctlDisabled('export', { primary: true }), false, '修复在飞时导出仍可点')
+  assert.equal(ctlDisabled('primary', { test: true }), true, 'primary 与 test 串行（都触碰系统/投递）')
+  assert.equal(ctlDisabled('test', { primary: true }), true)
+  assert.equal(ctlDisabled('report', { primary: true }), false)
+  for (const k of ['primary', 'test', 'export', 'report']) assert.equal(ctlDisabled(k, {}), false, k + ' 空闲时必须可点')
+  assert.equal(ctlDisabled('open-settings', { test: true }), false, '打开系统设置不该被发送阻塞')
+  // D2 核心场景：test 在飞 → 点导出（busy 不会被覆盖）→ test 仍然禁、同 kind 重复仍被拦
+  const afterExportStarted = { test: true, export: true }
+  assert.equal(ctlDisabled('test', afterExportStarted), true, '导出开始后发送按钮必须仍然禁用')
+  assert.equal(ctlDisabled('export', afterExportStarted), true, '导出自己也不可连点')
+  assert.equal(ctlDisabled('primary', afterExportStarted), true, 'primary 与 test 互斥')
+  assert.equal(ctlDisabled('report', afterExportStarted), false)
+})
+
+test('canStartInflight：同 kind 幂等拦下；请求结束只移除自己（D2 并发守卫）', () => {
+  assert.equal(canStartInflight('test', {}), true)
+  assert.equal(canStartInflight('test', { test: true }), false, '同 kind 在飞时重复触发必须被拦（幂等）')
+  assert.equal(canStartInflight('test', { primary: true }), false, 'primary 在飞时 test 不能开始')
+  assert.equal(canStartInflight('primary', { test: true }), false)
+  assert.equal(canStartInflight('export', { test: true }), true, '发送在飞不影响导出')
+  assert.equal(canStartInflight('export', { export: true }), false)
+  assert.equal(canStartInflight('report', { export: true }), true)
+  assert.equal(canStartInflight('open-settings', { test: true }), true)
+})
+
+test('withoutInflight / busyMarker：每个请求只清自己的在飞状态，标签只看自己', () => {
+  assert.deepEqual(withoutInflight({ test: true, export: true }, 'export'), { test: true },
+    '导出结束不能把还在飞的 test 清掉（旧看门狗互相清理的缺陷）')
+  assert.deepEqual(withoutInflight({ test: true }, 'test'), {})
+  assert.deepEqual(withoutInflight(null, 'test'), {})
+  assert.equal(busyMarker('test', { test: true }), 'test')
+  assert.equal(busyMarker('export', { test: true }), '', '别的动作在飞时不能给自己贴忙碌文案')
+  assert.equal(busyMarker('primary', { test: true }), '', 'test 在飞时主按钮保持静态标签')
+  assert.equal(busyMarker('primary', { primary: true }), 'primary')
+  assert.equal(inflightOf({ export: true }, 'export'), true)
+  assert.equal(inflightOf(null, 'test'), false)
+})
+
+// ── 2. 审批等待秒数：上限不放宽，但超界要给可见提示 ───────────────────────
+test('clampGrace：120 → 60 且提示"0 表示关闭；最多 60 秒，已按 60 秒保存"；合法值静默', () => {
+  const over = clampGrace('120', 60)
+  assert.equal(over.value, 60, '上限仍是 60（Host 与 120s 令牌语义不放宽）')
+  assert.ok(over.notice.includes('0 表示关闭'), '要说明 0 的语义，别再写"允许 2–60"这种与 0 矛盾的表述：' + over.notice)
+  assert.ok(over.notice.includes('最多 60 秒'), '实际：' + over.notice)
+  assert.ok(over.notice.includes('已按 60 秒保存'), '要明确告诉用户实际保存值')
+  assert.ok(!over.notice.includes('允许 2–60'), '旧的矛盾表述必须消失')
+
+  assert.deepEqual(clampGrace('45', 60), { value: 45, notice: '' })
+  assert.deepEqual(clampGrace('60', 60), { value: 60, notice: '' })
+  // D5（发版前复核）：旧断言 {value:60, notice: clampGrace(...).notice} 恒真（拿自己比自己），
+  // 改为校验提示关键词：61 也要落到 60 并给出与 0 语义一致的提示。
+  const over61 = clampGrace('61', 60)
+  assert.equal(over61.value, 60)
+  assert.ok(over61.notice.includes('0 表示关闭'), '实际：' + over61.notice)
+  assert.ok(over61.notice.includes('60 秒'), '实际：' + over61.notice)
+  assert.ok(over61.notice.includes('已按 60 秒保存'))
+  // 旧语义 Number(x)||0：非数字 / 负值落 0（0 表示关闭；不加提示）
+  assert.deepEqual(clampGrace('abc', 60), { value: 0, notice: '' })
+  assert.deepEqual(clampGrace('-5', 60), { value: 0, notice: '' })
+  assert.deepEqual(clampGrace('', 60), { value: 0, notice: '' })
+})
+
+// ── 3. 安装自检横幅记忆：token = testedAt；localStorage 往返 ───────────────
+test('installDismissToken：testedAt 优先，缺失时回退 pluginVersion → legacy（任何报告都关得掉）', () => {
+  assert.equal(installDismissToken(null), '')
+  // 2026-11-30 复核 N3：报告缺 testedAt 时旧实现返回空串 → 「知道了」写空 = 横幅永远关不掉。
+  assert.equal(installDismissToken({}), 'legacy', '兜底必须有非空 token')
+  assert.equal(installDismissToken({ pluginVersion: '0.5.10' }), 'v:0.5.10', '有版本号用版本号')
+  assert.equal(installDismissToken({ testedAt: '', pluginVersion: '0.5.10' }), 'v:0.5.10', '空 testedAt 也回退')
+  assert.equal(installDismissToken({ testedAt: 0, pluginVersion: '0.5.10' }), '0', '0 是合法 testedAt，优先于版本号')
+  assert.equal(installDismissToken({ testedAt: 1796000000000 }), '1796000000000')
+  assert.notEqual(installDismissToken({ testedAt: 1 }), installDismissToken({ testedAt: 2 }), '新报告的 token 必须不同')
+  // 不变量：只要 install 是对象，token 就不能为空（否则「知道了」等于没记）
+  for (const install of [{}, { pluginVersion: '' }, { testedAt: null, pluginVersion: null }, { testedAt: '', pluginVersion: '' }]) {
+    assert.ok(installDismissToken(install).length > 0, 'token 不能为空：' + JSON.stringify(install))
+  }
+})
+
+test('readInstallDismissed / writeInstallDismissed：localStorage 往返，不可用时 fail-open', () => {
+  const store = new Map()
+  const prev = globalThis.window
+  globalThis.window = { localStorage: {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  } }
+  try {
+    assert.equal(readInstallDismissed(), '', '没有记录时返回空串（旧行为：显示横幅）')
+    writeInstallDismissed('12345')
+    assert.equal(store.get('dsh-notification.install-dismissed'), '12345', 'key 必须定死')
+    assert.equal(readInstallDismissed(), '12345')
+    writeInstallDismissed('')
+    assert.equal(readInstallDismissed(), '', '清空 token = 下次仍显示')
+  } finally {
+    globalThis.window = prev
+  }
+  // localStorage 抛错（隐私模式/禁用）→ fail-open，不崩、返回空
+  globalThis.window = { localStorage: { getItem() { throw new Error('denied') }, setItem() { throw new Error('denied') }, removeItem() { throw new Error('denied') } } }
+  try {
+    assert.equal(readInstallDismissed(), '')
+    assert.doesNotThrow(() => writeInstallDismissed('x'))
+  } finally {
+    globalThis.window = prev
+  }
+})
+
+// ── 4. 免打扰列表过滤（纯前端）────────────────────────────────────────────
+const GROUPS = [
+  { key: 'w1', workspace: 'DSH-Notification', sessions: [{ id: 's1', title: '修复通知样式' }, { id: 's2', title: 'Docs' }] },
+  { key: 'w2', workspace: '健身', sessions: [{ id: 's3', title: '训练计划' }] },
+]
+test('filterMuteGroups：按工作区/会话名过滤，支持中文与大小写，空查询原样返回', () => {
+  assert.deepEqual(filterMuteGroups(GROUPS, ''), GROUPS, '空查询不改变列表')
+  assert.deepEqual(filterMuteGroups(GROUPS, '   '), GROUPS)
+  // 工作区命中 → 保留整组
+  assert.equal(filterMuteGroups(GROUPS, 'notification').length, 1)
+  assert.equal(filterMuteGroups(GROUPS, 'notification')[0].workspace, 'DSH-Notification')
+  // 会话名命中 → 只保留命中的会话（组名也保留）
+  const bySession = filterMuteGroups(GROUPS, 'docs')
+  assert.equal(bySession.length, 1)
+  assert.deepEqual(bySession[0].sessions.map(s => s.id), ['s2'])
+  // 中文
+  assert.equal(filterMuteGroups(GROUPS, '训练')[0].key, 'w2')
+  // 无命中
+  assert.deepEqual(filterMuteGroups(GROUPS, '不存在的名字'), [])
+  assert.deepEqual(filterMuteGroups(null, 'x'), [])
+  assert.deepEqual(filterMuteGroups(GROUPS, 'DSH'), filterMuteGroups(GROUPS, 'dsh'), '大小写不敏感')
+})
+
+// ── 5. 源码守卫：结构与文案改动都在位 ───────────────────────────────────
+test('保存反馈条：wrap 顶层 sticky top，旧的页底 sticky 必须消失', () => {
+  assert.ok(client.includes("className: 'dshnotify-savebar'"), '反馈条节点必须存在')
+  assert.ok(client.includes('position:sticky;top:0'), 'CSS 必须是 sticky top（不是 bottom）')
+  assert.ok(client.includes("role: 'status'"), '反馈条要可被读屏识别')
+  assert.ok(client.includes("state.saveError || state.autoStatus || '设置改动会自动保存'"), '三态文案')
+  assert.ok(!/position:\s*'sticky',\s*bottom:\s*0/.test(client), '旧的页底 sticky（无效实现）必须删除')
+  assert.ok(client.includes('}, 2500)'), '成功反馈 2.5s 自动隐')
+})
+
+test('自定义音非法路径：错误就近显示在输入框下（红字），不再塞进全局反馈', () => {
+  assert.ok(client.includes('customSoundError'), '需要独立的就近错误状态')
+  assert.ok(client.includes("className: 'dshnotify-inline-error'"), '输入框下方红字')
+  assert.ok(!client.includes("saveError: '路径无效"), '非法路径不许再写全局 saveError（会跑到别处）')
+})
+
+test('审批秒数：内联提示用 clampGrace，输入框 max 仍为 60', () => {
+  assert.ok(client.includes('clampGrace(e.target.value, 60)'), '输入必须过 clampGrace')
+  assert.ok(client.includes("className: 'dshnotify-inline-warn'"), '超界提示必须可见')
+  assert.ok(client.includes('max: 60'), '上限 60 不得放宽')
+})
+
+test('历史：空态 + 明示最近 20 条/200 条/7 天 + 显示更多', () => {
+  assert.ok(client.includes('还没有通知记录'), '空列表要有空态')
+  assert.ok(client.includes('这里显示最近 20 条'), '必须明示只显示最近 20 条')
+  assert.ok(client.includes('最多保留 200 条 / 7 天'), '保留策略要写清')
+  assert.ok(client.includes('显示更多'), '超过 20 条要有"显示更多"')
+  assert.ok(client.includes('state.historyShown'), '分页展示条数要可增')
+})
+
+test('免打扰：过滤框 + 全部收起，默认折叠语义与既有断言不冲突', () => {
+  assert.ok(client.includes('搜索工作区或会话名'), '过滤输入框')
+  assert.ok(client.includes('全部收起'), '一键收起按钮')
+  assert.ok(client.includes('filterMuteGroups(listMuteSessions(), state.muteFilter)'), '过滤必须走纯函数')
+  assert.ok(client.includes('暂未获取到会话'), '原有空态文案保留（per-session-mute 测试依赖）')
+  assert.ok(client.includes('没有匹配的工作区或会话'), '过滤无命中要单独提示')
+  assert.ok(client.includes('writeMuteExpanded({})'), '全部收起要清空展开记忆')
+})
+
+test('语音与自定义音：同时开启时只播语音的规则文案 + 语音关闭时下拉禁用', () => {
+  assert.ok(client.includes('只播放语音播报，自定义音被忽略'), '同时开启规则说明')
+  assert.ok(client.includes('disabled: !state.ttsEnabled'), '语音播报关闭时朗读语音下拉禁用')
+  assert.ok(client.includes('先开启「语音播报」'), '禁用时说明原因')
+  assert.ok(client.includes('开启语音播报时此项不生效'), '自定义音行也要说明优先级')
+})
+
+test('忙碌禁用：五个控件统一走 ctlDisabled，90 秒兜底保留', () => {
+  for (const kind of ['primary', 'test', 'export', 'report', 'open-settings']) {
+    assert.ok(client.includes("ctlDisabled('" + kind + "'"), '缺 ctlDisabled(' + kind + ')')
+  }
+  assert.ok(!/disabled:\s*state\.busy !== ''/.test(client), '旧的一刀切 disabled 表达式必须消失')
+  assert.ok(!/\bstate\.busy\b/.test(client), '单 busy 槽位必须彻底消失（改为 inflight 集合）')
+  assert.ok(client.includes('90000'), '90 秒兜底必须保留')
+})
+
+// ── D2（发版前复核）：按动作在飞集合 + 每请求独立看门狗 ─────────────────────
+test('D2：请求生命周期用 inflight 集合，start/finish 都只动自己的 kind', () => {
+  assert.ok(client.includes('const inflightRef = React.useRef({})'), '需要同步镜像挡住同一 tick 连点')
+  assert.ok(client.includes('const watchdogRef = React.useRef({})'), '每个 kind 一个看门狗槽位')
+  assert.ok(client.includes('const startInflight = (kind, timeoutMs, timeoutMsg)'), '统一 start 入口')
+  assert.ok(client.includes('if (!canStartInflight(kind, inflightRef.current)) return false'),
+    'start 要用 canStartInflight 做幂等/互斥守卫')
+  assert.ok(client.includes("const finishInflight = (kind, patch = {})"), '统一 finish 入口')
+  assert.ok(client.includes('withoutInflight(s.inflight, kind)'), 'finish 只移除自己的 kind')
+  assert.ok(client.includes('const clearWatchdog = (kind)'), '看门狗按 kind 独立清理')
+  assert.ok(client.includes('watchdogRef.current[kind]'), '看门狗按 kind 持有')
+  // 每个请求都在 start 时显式声明自己的超时与文案（不再共用一个全局 effect）
+  for (const [kind, ms] of [['export', '30000'], ['test', '90000'], ['report', '90000']]) {
+    assert.ok(client.includes("startInflight('" + kind + "', " + ms), kind + ' 必须有独立看门狗 ' + ms)
+  }
+  assert.ok(client.includes("startInflight('primary', 60000, '自检超时"), '主按钮修复路径 60s 看门狗')
+  assert.ok(!/\[state\.busy\]/.test(client), '旧的 busy effect 兜底必须删除')
+})
+
+// ── D4（发版前复核）：/test 成功写历史后重拉，空态不再骗人 ──────────────────
+test('D4：/test 成功后调用 refreshHistory 重拉 HISTORY_ROUTE（两条测试路径都覆盖）', () => {
+  assert.ok(client.includes('const refreshHistory = () => {'), '需要 refreshHistory helper')
+  assert.ok(client.includes("fetch(HISTORY_ROUTE, { headers: { accept: 'application/json' } })"), '要真的重拉历史')
+  const calls = (client.match(/refreshHistory\(\)/g) || []).length
+  assert.ok(calls >= 2, '主按钮 test 路径 + 底部发送路径都要重拉，实际 ' + calls + ' 处')
+  assert.ok(client.includes('// D4：测试通知会写历史'), '主按钮路径要重拉')
+  assert.ok(client.includes('// D4：/test 写入了历史'), '底部发送路径要重拉')
+})
+
+// ── D3（发版前复核）：host 回退把全局禁用/组策略判定放在 !shortcut 之前 ─────
+test('D3 shouldFallbackToOwnIdentity：全局禁用/组策略即使无快捷方式也不回退', () => {
+  const f = shouldFallbackToOwnIdentity
+  // 🔴 核心：无快捷方式 + 全局禁用/组策略 → 不得回退（换身份没用，白写注册表/快捷方式）
+  for (const setting of ['DisabledForUser', 'DisabledByGroupPolicy']) {
+    assert.equal(f({ identityMode: 'host', probe: { setting, shortcut: null } }), false, setting + ' 不得回退')
+    assert.equal(f({ identityMode: 'host', probe: { setting, shortcut: null, appEnabled: 0 } }), false)
+    assert.equal(f({ identityMode: 'host', probe: { setting, shortcut: 'C:\\x\\DSH.lnk' } }), false)
+  }
+  // 其它情况保持原语义
+  assert.equal(f({ identityMode: 'host', probe: { setting: 'Enabled', shortcut: null } }), true, '宿主快捷方式缺失仍要补自有身份')
+  assert.equal(f({ identityMode: 'host', probe: { setting: 'NoIdentity', shortcut: null } }), true)
+  assert.equal(f({ identityMode: 'host', probe: { setting: 'DisabledForApplication', shortcut: null } }), true)
+  assert.equal(f({ identityMode: 'host', probe: { setting: 'DisabledByManifest', shortcut: null } }), true)
+  assert.equal(f({ identityMode: 'host', probe: { setting: 'DisabledByFancyNewPolicy', shortcut: null } }), true)
+  assert.equal(f({ identityMode: 'own', probe: { setting: 'DisabledForUser', shortcut: null } }), false, '非 host 一律不回退')
+  assert.equal(f({ identityMode: 'host', probe: { setting: 'DisabledForUser', shortcut: null, timedOut: true } }), false, '超时合成 state 不判定')
+  assert.equal(f({ identityMode: 'host', probe: { setting: 'DisabledForUser', shortcut: null, error: 'x' } }), false)
+})
+
+test('安装横幅：知道了 → 写 localStorage token；新 token 才再显示', () => {
+  assert.ok(client.includes("const INSTALL_DISMISSED_KEY = 'dsh-notification.install-dismissed'"), 'key 必须定死')
+  assert.ok(client.includes('writeInstallDismissed(installToken)'), '点知道了要持久化 token')
+  assert.ok(client.includes('state.installDismissed !== installToken'), '只有新报告 token 才重新显示')
+  assert.ok(client.includes('installDismissed: readInstallDismissed()'), '初始 state 要从 localStorage 读')
+})

@@ -100,6 +100,63 @@ export function shouldAttemptAumidInstall({ reason = '', trigger = '', attempted
 }
 
 /**
+ * 用宿主（DSH 自己）的通知身份时，什么时候必须改回"本插件自己的身份"。
+ * 背景（2026-11-30 P2-10）：host 身份不可用时（系统报 NoIdentity / 本应用开关被关 /
+ * MANIFEST 拒绝 / 未知枚举），旧代码在 index.js 里内联判断，但**没包含 NoIdentity**：
+ * 探针说"Windows 不认这个身份"时，install-aumid 又被"host 身份绝不注册"的规则跳过 →
+ * 修复按钮永远空转、界面一直红。这里把判断抽成纯函数，index.js 只调用它。
+ *
+ * 规则：
+ * - 只有 mode==='host' 才谈回退（own/none/unknown 本来就用自有身份）。
+ * - 探针自身失败（超时 / error 非空）→ 不回退：合成 state 缺一切字段，据此改写身份会让
+ *   一次探针抖动永久改掉本轮身份选择，而且下一次装配又会反弹。
+ * - NoIdentity / 没有快捷方式 / 本应用通知被关 / MANIFEST / 未知枚举 → 回退。
+ * - 其余（Enabled / Unknown / 全局禁用）不回退：全局禁用换身份也没用；Unknown 是"刚注册等判定"。
+ * 🔴 回退后注册的是**插件自有 AUMID**，绝不改 DSH 自己的通知开关。
+ * @param {{identityMode?: string, probe?: object|null}} opts
+ */
+export function shouldFallbackToOwnIdentity({ identityMode, probe } = {}) {
+  if (String(identityMode || '') !== 'host') return false
+  const p = probe || {}
+  // 探针没跑通时它的字段是合成的（shortcut:null / setting:'Unknown'），不代表宿主身份真坏了。
+  if (p.timedOut === true) return false
+  if (p.error) return false
+  const setting = String(p.setting || 'Unknown')
+  // 🔴 D3（2026-11-30 发版前复核）：全局禁用 / 组策略在 `!shortcut` **之前**判。
+  // 这两种是"换身份也没用"：组策略由 HKLM 强制、DisabledForUser 是整机总开关，未打包应用
+  // 自己注册身份同样被拒。若先看 !shortcut，会在"宿主快捷方式缺失 + 全局禁用"时误回退，
+  // 白跑 install-aumid（写 HKCU/快捷方式）却仍然发不出通知。
+  if (setting === NOTIFICATION_SETTINGS.DISABLED_FOR_USER
+    || setting === NOTIFICATION_SETTINGS.DISABLED_BY_GROUP_POLICY) return false
+  if (setting === 'NoIdentity') return true
+  if (!p.shortcut) return true
+  if (setting === 'DisabledForApplication' || p.appEnabled === 0) return true
+  if (setting === NOTIFICATION_SETTINGS.DISABLED_BY_MANIFEST) return true
+  // 未来 Windows 新增的未知枚举：health 给了 REPAIR，不并进来修复按钮就会空转（复核 V4）。
+  if (!isKnownSetting(setting)) return true
+  return false
+}
+
+/**
+ * 现在要不要重新探一次"PowerShell 能不能跑"。
+ * 背景（2026-11-30 P2-9）：psOk 一旦被置 false 就在进程内**粘滞**——一次瞬时 spawn 失败
+ * （杀软锁文件 / 系统繁忙 / 策略短暂生效）之后，整个进程永远报"PowerShell 被拦"，
+ * 明明测试通知已经能发也不恢复，用户只能重启 DSH。
+ * 策略：null（还没测）→ 探；true → 不必探；false → 距上次判定超过 minIntervalMs 才重探一次，
+ * 防止每个 180s TTL 自检 / 每次状态轮询都 spawn（探针自身最长 12s，频繁跑会拖慢界面）。
+ * @param {{psOk?: boolean|null, psOkAt?: number, now?: number, minIntervalMs?: number}} opts
+ */
+export function shouldReprobePowerShell({ psOk = null, psOkAt = 0, now = Date.now(), minIntervalMs = 30000 } = {}) {
+  if (psOk === null || psOk === undefined) return true
+  if (psOk === true) return false
+  const last = Number(psOkAt)
+  const at = Number(now)
+  if (!Number.isFinite(last)) return true
+  if (!Number.isFinite(at)) return false
+  return at - last > minIntervalMs
+}
+
+/**
  * 把探针结果 + 修复结果说成一句人话（给设置页直接显示，用户不用问"怎么开始用"）。
  * 返回 { ok, level, text, hint }
  */
@@ -197,16 +254,42 @@ function replacedText(done, kind) {
 /**
  * 从 PowerShell 输出里抠出 JSON（脚本可能带上 warning/杂行）。
  * 找不到就返回 null —— 调用方据此报"自检没跑通"，绝不假装成功。
+ *
+ * 2026-11-30 P2：旧实现从**最后一个** `{` 一直 parse 到字符串末尾，脚本在 JSON 之后多打
+ * 一行（新版 PowerShell 的 warning / 更新提示 / 多输出一个对象）就整段解析失败 → 自检被
+ * 误报成"没跑通"。现在按花括号配对截取候选片段（跳过字符串里的括号），逐段尝试解析，
+ * 尾部多出来的垃圾不影响。与 identity.js 的 parseResolveOutput 口径一致。
  */
 export function extractJson(text) {
   const s = String(text || '')
-  const start = s.lastIndexOf('{')
-  if (start < 0) return null
-  // 从最后一个 { 往前退着找能解析的起点（输出里可能有多行 JSON 片段）
-  for (let i = start; i >= 0; i--) {
-    if (s[i] !== '{') continue
-    const candidate = s.slice(i)
-    try { return JSON.parse(candidate) } catch { /* keep looking */ }
+  // 有界尝试：探针输出最多 64KB，万一混进大量不配对的 '{'，逐段配对最坏是 O(n²)，
+  // 会把自检/状态路由拖住。真实 JSON 总在前面几个候选里，试 64 次足够且不会卡住。
+  let tries = 0
+  for (let start = s.indexOf('{'); start >= 0 && tries < 64; start = s.indexOf('{', start + 1)) {
+    tries += 1
+    const end = matchClosingBrace(s, start)
+    if (end < 0) continue
+    try { return JSON.parse(s.slice(start, end + 1)) } catch { /* keep looking */ }
   }
   return null
+}
+
+/** 从 start（必须是 '{'）开始找配对的 '}'；跳过 JSON 字符串里的括号与转义。找不到返回 -1。 */
+function matchClosingBrace(s, start) {
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = start; i < s.length; i++) {
+    const c = s[i]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (c === '\\') escaped = true
+      else if (c === '"') inString = false
+      continue
+    }
+    if (c === '"') inString = true
+    else if (c === '{') depth++
+    else if (c === '}') { depth--; if (depth === 0) return i }
+  }
+  return -1
 }

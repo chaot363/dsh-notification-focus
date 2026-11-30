@@ -1,0 +1,54 @@
+// origin: p2-host-fix/deepseek-v4.1-flash | 2026-11-30T17:32:00+08:00 | P2-8 探针/toast 共用的 GBK 兜底解码
+process.env.DSH_NOTIFICATION_NO_TOAST = '1'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { decodeBytes } from '../bytes-decode.js'
+
+test('decodeBytes: 真实 GBK 字节解成中文（PowerShell 5.1 中文报错的真实形态）', () => {
+  // “中文”的 GBK 编码是 D6 D0 CE C4。这组字节按 UTF-8 解会得到替换符 U+FFFD，
+  // 正是旧 runPsFile 直接把 stderr 当 UTF-8 解时设置页里显示的那串乱码。
+  const gbk = Buffer.from([0xD6, 0xD0, 0xCE, 0xC4])
+  assert.equal(gbk.toString('utf8').includes('\uFFFD'), true, '前提：这组字节按 UTF-8 解会坏')
+  assert.equal(decodeBytes(gbk), '中文')
+})
+
+test('decodeBytes: 合法 UTF-8 中文与 ASCII 原样返回（行为不变）', () => {
+  assert.equal(decodeBytes(Buffer.from('中文报错', 'utf8')), '中文报错')
+  assert.equal(decodeBytes(Buffer.from('Access is denied.', 'utf8')), 'Access is denied.')
+})
+
+test('decodeBytes: ASCII + GBK 混排整段走 GBK（错误尾巴里常见）', () => {
+  const mixed = Buffer.concat([Buffer.from('err: '), Buffer.from([0xD6, 0xD0, 0xCE, 0xC4])])
+  assert.equal(decodeBytes(mixed), 'err: 中文')
+})
+
+test('decodeBytes: 空/怪输入不抛错（fail-open，绝不把解码变成新故障）', () => {
+  assert.equal(decodeBytes(Buffer.alloc(0)), '')
+  assert.equal(decodeBytes(null), '')
+  assert.equal(decodeBytes(undefined), '')
+  assert.equal(decodeBytes('已经是字符串'), '已经是字符串')
+  assert.equal(typeof decodeBytes(Buffer.from([0xFF, 0xFE, 0x00])), 'string')
+})
+
+test('bytes-decode.js 只导出 decodeBytes（跨批契约：不扩散其它 API）', async () => {
+  const mod = await import('../bytes-decode.js')
+  assert.deepEqual(Object.keys(mod), ['decodeBytes'])
+})
+
+// ── 2026-11-30 复核 N5：多字节字符可能跨 chunk 边界，必须"先累积再一次性解码" ──
+// 旧 runPsFile 对每个 chunk 单独 decodeBytes 再 += 拼接：下面这组 GBK 字节一旦被劈成两段，
+// 前半段单独解（UTF-8 失败 → GBK 解出半个字符）就永久丢了信息；先 Buffer.concat 再解才不会。
+test('decodeBytes: 跨 chunk 劈开的多字节字符在 concat 后仍能完整还原（N5 回归依据）', () => {
+  const gbk = Buffer.from([0xD6, 0xD0, 0xCE, 0xC4]) // “中文”的 GBK 编码
+  const chunks = [gbk.subarray(0, 1), gbk.subarray(1, 3), gbk.subarray(3)] // 故意劈在最坏位置
+  // 错误做法（旧实现）：逐 chunk 解码再拼 → 不是“中文”
+  const perChunk = chunks.map(c => decodeBytes(c)).join('')
+  assert.notEqual(perChunk, '中文', '前提：逐 chunk 解码确实会劈坏（这条注释化验证旧缺陷）')
+  // 正确做法（runPsFile 新实现）：先 Buffer.concat，再一次性 decode
+  assert.equal(decodeBytes(Buffer.concat(chunks)), '中文')
+
+  // UTF-8 同理：3 字节中文字符被劈成 1+2
+  const utf8 = Buffer.from('中文报错', 'utf8')
+  const split = [utf8.subarray(0, 1), utf8.subarray(1)]
+  assert.equal(decodeBytes(Buffer.concat(split)), '中文报错')
+})

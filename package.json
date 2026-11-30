@@ -1,6 +1,6 @@
 {
   "name": "dsh-notification-focus",
-  "version": "0.5.9",
+  "version": "0.5.10",
   "type": "module",
   "description": "Focus-aware native Windows toast notifications for DSH: readable Chinese alerts for completed tasks, approvals, needs-input and errors, optional idle reminders, sound preview, TTS, local notification history and opt-in in-toast actions (reject / approve-once bound to the actual tool call).",
   "license": "MIT",
@@ -44,7 +44,7 @@
     "index.js",
     "client.js",
     "identity.js",
-    "regfix.js", "health.js", "selfcheck.js", "state-store.js",
+    "regfix.js", "health.js", "selfcheck.js", "bytes-decode.js", "state-store.js",
     "history-store.js",
     "pause-actions.js",
     "approval-actions.js",

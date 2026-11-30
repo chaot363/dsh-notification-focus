@@ -24,6 +24,9 @@ function extractFn(src, name) {
 const { busyLabelFor, controlLabel } = new Function(
   extractFn(client, 'busyLabelFor') + '\n' + extractFn(client, 'controlLabel') +
   '\nreturn { busyLabelFor, controlLabel };')()
+const { ctlDisabled } = new Function(
+  extractFn(client, 'inflightOf') + '\n' + extractFn(client, 'ctlDisabled') +
+  '\nreturn { ctlDisabled };')()
 const TEST_PRIMARY = { kind: 'test', label: '发送测试通知' }
 
 // ── 纯逻辑：标签的唯一真相来源 ─────────────────────────────────────────────
@@ -70,48 +73,67 @@ function before(src, marker, len) {
   return src.slice(Math.max(0, i - len), i)
 }
 
-test('源码守卫：共享 checking 已删除，四个控件各设各的 busy', () => {
+test('源码守卫：共享 checking/busy 已删除，控件按 inflight 集合各自忙碌', () => {
   assert.ok(!/state\.checking/.test(client), '旧的共享状态 state.checking 必须彻底消失')
   assert.ok(!/\bchecking\s*:/.test(client), '不允许再出现 checking 状态字段')
-  // 渲染处必须调 controlLabel（唯一真相来源），不再散落三元表达式
-  assert.ok(client.includes("controlLabel('primary', state.busy, primary)"), '主按钮标签必须走 controlLabel')
-  assert.ok(client.includes("controlLabel('test', state.busy)"), '发送按钮标签必须走 controlLabel')
-  assert.ok(client.includes("controlLabel('export', state.busy)"), '导出按钮标签必须走 controlLabel')
-  assert.ok(client.includes("controlLabel('report', state.busy)"), '报告按钮标签必须走 controlLabel')
+  assert.ok(!/\bstate\.busy\b/.test(client), '单 busy 槽位必须彻底消失（D2 改为 inflight 集合）')
+  // 渲染处必须调 controlLabel（唯一真相来源），忙碌标记由 busyMarker 按 kind 决定
+  assert.ok(client.includes("controlLabel('primary', busyMarker('primary', state.inflight), primary)"), '主按钮标签必须走 controlLabel')
+  assert.ok(client.includes("controlLabel('test', busyMarker('test', state.inflight))"), '发送按钮标签必须走 controlLabel')
+  assert.ok(client.includes("controlLabel('export', busyMarker('export', state.inflight))"), '导出按钮标签必须走 controlLabel')
+  assert.ok(client.includes("controlLabel('report', busyMarker('report', state.inflight))"), '报告按钮标签必须走 controlLabel')
 
-  // 主按钮的 onClick 只许设 'primary'，不许碰 'test'
+  // 主按钮的 onClick 只许 startInflight('primary')，不许碰 test
   const mainStart = client.indexOf('const primary = selfCheckPrimary(state.selfCheck)')
   assert.ok(mainStart >= 0, '找不到主按钮渲染块')
   const mainEnd = client.indexOf('})(),', mainStart)
   const main = client.slice(mainStart, mainEnd)
-  assert.ok(main.includes("busy: 'primary'"), '主按钮点击必须设 busy=primary')
-  assert.ok(!main.includes("busy: 'test'"), '主按钮绝不能设 busy=test（旧缺陷就是这么来的）')
+  assert.ok(main.includes("startInflight('primary'"), '主按钮点击必须 startInflight(primary)')
+  assert.ok(!main.includes("startInflight('test'"), '主按钮绝不能动 test 的在飞状态（旧缺陷就是这么来的）')
   // 60 秒看门狗只守主按钮的修复路径
-  assert.ok(main.includes("s.busy === 'primary'"), '主按钮看门狗必须判 busy=primary 再清')
+  assert.ok(main.includes("startInflight('primary', 60000, '自检超时"), '主按钮修复路径要有自己的 60s 看门狗')
   assert.ok(!main.includes('s.checking'), '看门狗不许再引用 checking')
 
-  // 底部发送按钮只设 'test'
-  const testBtn = before(client, "controlLabel('test', state.busy)", 1200)
-  assert.ok(testBtn.includes("busy: 'test'"), '底部发送按钮必须设 busy=test')
-  assert.ok(!testBtn.includes("busy: 'primary'"), '底部发送按钮不许动主按钮的 busy')
+  // 底部发送按钮只 startInflight('test')
+  const testBtn = before(client, "controlLabel('test', busyMarker('test', state.inflight))", 1600)
+  assert.ok(testBtn.includes("startInflight('test'"), '底部发送按钮必须 startInflight(test)')
+  assert.ok(!testBtn.includes("startInflight('primary'"), '底部发送按钮不许动主按钮的在飞状态')
 
   // 导出 / 报告各自设各自的
-  const exportBtn = before(client, "controlLabel('export', state.busy)", 1200)
-  assert.ok(exportBtn.includes("busy: 'export'"), '导出按钮必须设 busy=export')
-  assert.ok(exportBtn.includes("s.busy === 'export'"), '导出看门狗必须判 busy=export 再清')
-  const reportBtn = before(client, "controlLabel('report', state.busy)", 1200)
-  assert.ok(reportBtn.includes("busy: 'report'"), '报告按钮必须设 busy=report')
+  const exportBtn = before(client, "controlLabel('export', busyMarker('export', state.inflight))", 1600)
+  assert.ok(exportBtn.includes("startInflight('export'"), '导出按钮必须 startInflight(export)')
+  assert.ok(exportBtn.includes("startInflight('export', 30000"), '导出看门狗 30s 独立')
+  const reportBtn = before(client, "controlLabel('report', busyMarker('report', state.inflight))", 1600)
+  assert.ok(reportBtn.includes("startInflight('report'"), '报告按钮必须 startInflight(report)')
 
-  // 会发请求的按钮在忙时都要 disabled（防连点）
-  const disabledCount = (client.match(/disabled: state\.busy !== ''/g) || []).length
-  assert.ok(disabledCount >= 4, '四个动作按钮都要在忙时 disabled，实际 ' + disabledCount)
+  // 禁用统一由 ctlDisabled 决定（D2：按 inflight 集合）
+  assert.ok(!/disabled:\s*state\.busy !== ''/.test(client), '旧的一刀切 disabled 表达式必须消失')
+  const ctlUses = (client.match(/ctlDisabled\('/g) || []).length
+  assert.ok(ctlUses >= 5, '五个控件都要走 ctlDisabled，实际 ' + ctlUses)
 })
 
-test('源码守卫：busy 有 90 秒全局兜底，禁用态有视觉反馈', () => {
-  // 兜底只清"当时那个值"，否则会把后一次操作的 busy 误清
-  assert.ok(client.includes('s.busy === armed'), '兜底必须只清当时那个 busy 值')
-  assert.ok(client.includes('90000'), '兜底超时应为 90 秒')
-  assert.ok(client.includes('}, [state.busy])'), '兜底必须跟随 busy 重新计时')
+// ── D2（发版前复核）：按动作在飞集合，只禁自己；primary↔test 互斥 ──────────
+test('ctlDisabled(inflight)：test 在飞 → 导出可点但 test 仍禁；同 kind 重复被挡', () => {
+  assert.deepEqual(ctlDisabled('test', { test: true }), true)
+  assert.deepEqual(ctlDisabled('export', { test: true, export: true }), true)
+  assert.equal(ctlDisabled('test', { test: true, export: true }), true,
+    '导出已开始后发送按钮必须仍禁用（旧 busy 槽位被覆盖 = 双发缺陷）')
+  assert.equal(ctlDisabled('export', { test: true }), false)
+  assert.equal(ctlDisabled('report', { test: true }), false)
+  assert.equal(ctlDisabled('primary', { test: true }), true, 'primary 与 test 互斥')
+  assert.equal(ctlDisabled('test', { primary: true }), true)
+  assert.equal(ctlDisabled('report', { primary: true }), false)
+  for (const k of ['primary', 'test', 'export', 'report']) assert.equal(ctlDisabled(k, {}), false, k + ' 空闲时必须可点')
+  assert.equal(ctlDisabled('open-settings', { test: true }), false)
+})
+
+test('源码守卫：每个请求独立看门狗，只清自己的 kind；90s 兜底仍在', () => {
+  assert.ok(client.includes('const watchdogRef = React.useRef({})'), '看门狗按 kind 分别持有')
+  assert.ok(client.includes('const clearWatchdog = (kind)'), '每个请求只清自己的计时器')
+  assert.ok(client.includes('watchdogRef.current[kind]'), '按 kind 存取看门狗')
+  assert.ok(client.includes("finishInflight(kind, { saveError: timeoutMsg"), '超时只 finish 自己的 kind')
+  assert.ok(!/\[state\.busy\]/.test(client), '旧的 busy effect 兜底必须删除')
+  assert.ok(client.includes('90000'), '90 秒兜底必须保留')
   // disabled 没有视觉反馈 = 用户以为还能点
   assert.ok(client.includes('.dshnotify-save:disabled'), '禁用态要有视觉反馈（opacity/cursor）')
   assert.ok(client.includes('.dshnotify-save:disabled:hover'), '禁用时 hover 不能变亮')

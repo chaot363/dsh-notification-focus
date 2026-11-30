@@ -136,6 +136,95 @@ function toggleType(s, kind, allKinds) {
   return { typesMode: 'custom', types: kinds.filter(k => cur.has(k)) }
 }
 
+// ── 忙碌禁用语义（2026-11-30 P2；发版前复核 D2 改为"按动作在飞集合"）────────────
+// 旧版单 busy 槽位会被覆盖：test 在飞 → 点导出把 busy 改成 export → 发送按钮解禁 →
+// 再点发送就与在飞的 test 并发（两个 /test = 两条真通知），看门狗还会互相清理。
+// 现在用 inflight 集合（{ test: true, export: true, ... }）：
+//   · 自己 kind 在飞 → 禁（同 kind 级联重复被幂等拦下）
+//   · primary 与 test 互斥（都会动系统/投递），但要能各自被禁用
+//   · export / report 只看自己，互不阻塞
+// 纯函数，测试直接引用；渲染处不得再散落一刀切 disabled。
+function inflightOf(inflight, kind) {
+  return Boolean(inflight && typeof inflight === 'object' && inflight[kind])
+}
+function ctlDisabled(kind, inflight) {
+  if (kind === 'primary') return inflightOf(inflight, 'primary') || inflightOf(inflight, 'test')
+  if (kind === 'test') return inflightOf(inflight, 'test') || inflightOf(inflight, 'primary')
+  return inflightOf(inflight, kind)
+}
+/** 某个请求能不能开始（幂等守卫）：同 kind 在飞或互斥动作在飞时返回 false。 */
+function canStartInflight(kind, inflight) {
+  const cur = inflight && typeof inflight === 'object' ? inflight : {}
+  if (cur[kind]) return false
+  if (kind === 'primary' && cur.test) return false
+  if (kind === 'test' && cur.primary) return false
+  return true
+}
+/** 每个控件自己的忙碌标记（传给 controlLabel，只有自己 kind 在飞时才有值）。 */
+function busyMarker(kind, inflight) {
+  return inflightOf(inflight, kind) ? kind : ''
+}
+/** 只移除目标 kind（每个看门狗/请求完成只清自己，绝不把别人的在飞状态清掉）。 */
+function withoutInflight(inflight, kind) {
+  const next = { ...(inflight && typeof inflight === 'object' ? inflight : {}) }
+  delete next[kind]
+  return next
+}
+
+// ── 审批等待秒数（2026-11-30 P2）───────────────────────────────────────────
+// 上限 60s 是 Host（0..60000ms）与 120s 审批令牌语义的有意设计，不放宽；但超界不能静默改值。
+// 返回 { value, notice }：超过 60 时钳到 60，并给出"已按 60 秒保存"的行内提示。
+function clampGrace(raw, maxSec = 60) {
+  const max = Number.isFinite(Number(maxSec)) ? Number(maxSec) : 60
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return { value: 0, notice: '' }
+  const value = Math.max(0, Math.min(max, Math.round(n)))
+  // 文案要与"0 表示关闭/不等待"的语义一致，不能只说"允许 2–60"（与 0 合法相矛盾）。
+  return { value, notice: n > max ? '0 表示关闭；最多 ' + max + ' 秒，已按 ' + max + ' 秒保存' : '' }
+}
+
+// ── 安装自检横幅的"知道了"记忆（2026-11-30 P2）────────────────────────────
+// key 定死（Host 永不读写，纯客户端）；值存报告的 testedAt token，新安装/重试产生新 token → 横幅再出现。
+// localStorage 不可用时 fail-open（read 返回空 = 旧行为每次显示）。
+const INSTALL_DISMISSED_KEY = 'dsh-notification.install-dismissed'
+function installDismissToken(install) {
+  if (!install || typeof install !== 'object') return ''
+  // 2026-11-30 复核 N3：token 必须对**任何**安装报告都非空，否则「知道了」写入空串 = 横幅关不掉。
+  // 逐个回退：testedAt（正常报告）→ pluginVersion（老报告/手写报告）→ 固定 'legacy'。
+  const testedAt = install.testedAt
+  if (testedAt !== undefined && testedAt !== null && String(testedAt) !== '') return String(testedAt)
+  const version = install.pluginVersion
+  if (version !== undefined && version !== null && String(version) !== '') return 'v:' + String(version)
+  return 'legacy'
+}
+function readInstallDismissed() {
+  try { return String(window.localStorage.getItem(INSTALL_DISMISSED_KEY) || '') } catch { return '' }
+}
+function writeInstallDismissed(token) {
+  try {
+    if (token) window.localStorage.setItem(INSTALL_DISMISSED_KEY, String(token))
+    else window.localStorage.removeItem(INSTALL_DISMISSED_KEY)
+  } catch { /* ignore */ }
+}
+
+// ── 会话免打扰列表过滤（2026-11-30 P2）─────────────────────────────────────
+// 纯前端过滤：按工作区名或会话名匹配（大小写不敏感，中文直接 includes）。空查询返回原数组引用。
+function filterMuteGroups(groups, query) {
+  const list = Array.isArray(groups) ? groups : []
+  const q = String(query || '').trim().toLowerCase()
+  if (!q) return list
+  const out = []
+  for (const g of list) {
+    if (!g) continue
+    const wsHit = String(g.workspace || '').toLowerCase().includes(q)
+    if (wsHit) { out.push(g); continue } // 工作区命中：保留整组，方便继续展开
+    const sessions = (Array.isArray(g.sessions) ? g.sessions : [])
+      .filter(s => s && String(s.title || '').toLowerCase().includes(q))
+    if (sessions.length) out.push({ ...g, sessions })
+  }
+  return out
+}
+
 // 复制诊断文本：优先 clipboard API，失败退到 execCommand（Electron 里两条都可用）
 function copyText(text) {
   try {
@@ -386,6 +475,12 @@ window.__ModuleLoader__.load({
 .dshnotify-save:disabled{opacity:.55;cursor:default}
 .dshnotify-save:disabled:hover{filter:none}
 .dshnotify-note{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#81858c)}
+/* 2026-11-30 P2：保存反馈条提到 wrap 顶层（sticky top）。旧写法挂在 flex 行里，包含块只有行高，sticky 无效。 */
+.dshnotify-savebar{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:8px;min-height:28px;padding:6px 10px;border-radius:8px;background:var(--dsw-alias-bg-layout,#fff);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b);box-shadow:0 1px 0 var(--dsw-alias-border-l2,rgba(0,0,0,.06))}
+.dshnotify-savebar-error{color:var(--dsw-alias-state-error-primary,#c62828);background:rgba(198,40,40,.06)}
+.dshnotify-inline-error{font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary,#c62828)}
+.dshnotify-inline-warn{font-size:12px;line-height:18px;color:var(--dsw-alias-state-warn-primary,#b26a00)}
+.dshnotify-search{flex:1;min-width:0;height:32px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);font:inherit;font-size:13px;color:var(--dsw-alias-label-primary,#0f1115)}
 .dshnotify-check{width:18px;height:18px;accent-color:var(--dsw-alias-state-business-primary,#4176e6);cursor:pointer}
 .dshnotify-history{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto}
 .dshnotify-hitem{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:6px;background:var(--dsw-alias-bg-l2,rgba(127,127,127,.08));font-size:12px}
@@ -571,15 +666,35 @@ window.__ModuleLoader__.load({
 
     // 设置页组件（React.createElement，不用 JSX）
     function SettingsView() {
-      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, busy: '' })
-      // 兜底：任何请求 90 秒没回来（fetch 同步抛错、后端卡死）就放开按钮。
-      // 只清"当时那个值"：前一次的计时器不能把后一次操作的 busy 清掉。
-      React.useEffect(() => {
-        if (!state.busy) return
-        const armed = state.busy
-        const t = setTimeout(() => setState(s => (s.busy === armed ? { ...s, busy: '', saveError: '操作超时，请重试' } : s)), 90000)
-        return () => clearTimeout(t)
-      }, [state.busy])
+      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, muteFilter: '' })
+      // D2（2026-11-30 发版前复核）：请求生命周期按动作管理，不再共用一个 busy 槽位。
+      // inflightRef 是同步镜像（setState 异步：同一 tick 连点也要被挡）；watchdogRef 每个 kind 一个，
+      // 只清自己的计时器；完成/超时都走 finishInflight(kind) → withoutInflight(只删自己)。
+      const inflightRef = React.useRef({})
+      const watchdogRef = React.useRef({})
+      const clearWatchdog = (kind) => {
+        const t = watchdogRef.current[kind]
+        if (t) { clearTimeout(t); delete watchdogRef.current[kind] }
+      }
+      const finishInflight = (kind, patch = {}) => {
+        clearWatchdog(kind)
+        inflightRef.current = withoutInflight(inflightRef.current, kind)
+        setState(s => {
+          const next = withoutInflight(s.inflight, kind)
+          return { ...s, inflight: next, ...patch }
+        })
+      }
+      const startInflight = (kind, timeoutMs, timeoutMsg) => {
+        if (!canStartInflight(kind, inflightRef.current)) return false // 同 kind/互斥动作在飞 → 幂等拦下
+        inflightRef.current = { ...inflightRef.current, [kind]: true }
+        setState(s => ({ ...s, inflight: { ...(s.inflight || {}), [kind]: true } }))
+        clearWatchdog(kind)
+        watchdogRef.current[kind] = setTimeout(() => {
+          delete watchdogRef.current[kind]
+          if (inflightRef.current[kind]) finishInflight(kind, { saveError: timeoutMsg || '操作超时，请重试' })
+        }, timeoutMs)
+        return true
+      }
       // 自动保存定时器不能捕获旧 render 的 state；ref 永远指向最新值
       // 🔴 必须是真正的 React.useRef：普通对象字面量每次 render 都重建，
       // GET 写入的 ready/baseline 根本到不了用户改设置的那一轮 render（自动保存永不触发）。
@@ -588,6 +703,8 @@ window.__ModuleLoader__.load({
       const aliveFlag = React.useRef(true)
       const dirtyRef = React.useRef(false) // 用户在启动 GET 返回前已改过，则 GET 不得覆盖
       const noticeTimer = React.useRef(null)
+      const feedbackTimer = React.useRef(null) // 保存成功反馈 2.5s 自动隐
+      const graceNoticeTimer = React.useRef(null) // 审批秒数超界提示 2.5s 自动隐
       // 命名反馈：只在名字旁边弹一个气泡，2.6 秒后自动消失，不占列表高度
       const showRenameNotice = (sessionId, text) => {
         if (noticeTimer.current) clearTimeout(noticeTimer.current)
@@ -602,7 +719,23 @@ window.__ModuleLoader__.load({
       React.useEffect(() => () => {
         aliveFlag.current = false
         if (noticeTimer.current) clearTimeout(noticeTimer.current)
+        if (feedbackTimer.current) clearTimeout(feedbackTimer.current)
+        if (graceNoticeTimer.current) clearTimeout(graceNoticeTimer.current)
+        for (const t of Object.values(watchdogRef.current)) { try { clearTimeout(t) } catch { /* ignore */ } }
+        watchdogRef.current = {}
       }, [])
+      // 2026-11-30 P2：保存成功的反馈 2.5 秒后自动隐；失败（saveError）常驻到下次成功。
+      // 只清"当时那条"：期间出现新提示时不误清（比对字符串）。
+      React.useEffect(() => {
+        if (!state.autoStatus || state.saveError) return
+        const armed = state.autoStatus
+        if (feedbackTimer.current) clearTimeout(feedbackTimer.current)
+        feedbackTimer.current = setTimeout(() => {
+          if (!aliveFlag.current) return
+          setState(s => (s.autoStatus === armed && !s.saveError ? { ...s, autoStatus: '' } : s))
+        }, 2500)
+        return () => { if (feedbackTimer.current) clearTimeout(feedbackTimer.current) }
+      }, [state.autoStatus, state.saveError])
       React.useEffect(() => {
         injectSettingsCss()
         let alive = true
@@ -744,6 +877,17 @@ window.__ModuleLoader__.load({
           if (!r.ok) throw new Error('HTTP ' + r.status)
         }).catch(() => setState(s => ({ ...s, saveError: '免打扰设置保存失败，请重试' })))
       }
+      // D4（2026-11-30 发版前复核）：历史列表原来只在挂载时拉一次，点「发送测试」成功写进了历史，
+      // 界面却还显示"还没有通知记录。发生通知后会在这里看到…" —— 空态在骗人。测试成功后重拉一次。
+      const refreshHistory = () => {
+        void fetch(HISTORY_ROUTE, { headers: { accept: 'application/json' } })
+          .then(r => r.ok ? r.json() : null)
+          .then(d => {
+            if (!aliveFlag.current) return
+            if (d && Array.isArray(d.items)) setState(s => ({ ...s, historyItems: d.items }))
+          })
+          .catch(() => {})
+      }
       // 2026-11-30：类型开关语义改由 typesSelection/toggleType（模块级纯函数）决定；
       // 全勾→all+[]，全不勾→custom+[]（=四类都不提醒），部分勾→custom+显式数组。
       const toggle = (k) => setState(s => {
@@ -779,7 +923,17 @@ window.__ModuleLoader__.load({
       const toggleSwitch = (checked, onChange) => Switch
         ? h(Switch, { checked, label: '', onChange })
         : h('input', { type: 'checkbox', className: 'dshnotify-check', checked, onChange })
+      // 2026-11-30 P2：安装自检横幅按报告 token 记忆（localStorage）。新报告（新 testedAt）→ token 变 → 再显示。
+      const installToken = installDismissToken(state.selfCheck && state.selfCheck.install)
+      const showInstall = Boolean(state.enabled && state.selfCheck && state.selfCheck.install &&
+        (installToken ? state.installDismissed !== installToken : true))
       return h('div', { className: 'dshnotify-wrap' },
+        // 2026-11-30 P2：保存反馈条搬到 wrap 顶层 sticky（旧位置在 flex 行里，sticky 无包含块高度 = 实际不粘）。
+        // 三态：失败红字常驻 → 成功灰字 2.5s 自动回默认 → 默认"设置改动会自动保存"。
+        h('div', {
+          className: 'dshnotify-savebar' + (state.saveError ? ' dshnotify-savebar-error' : ''),
+          role: 'status',
+        }, state.saveError || state.autoStatus || '设置改动会自动保存'),
         // 总开关（一句说明，克制）
         h('div', { className: 'dshnotify-row' },
           h('div', { className: 'dshnotify-rowtitle' }, '启用通知提醒'),
@@ -790,7 +944,7 @@ window.__ModuleLoader__.load({
         // 安装自检报告：只要报告存在且（通过 或 真做过改动）就显示。
         // 🔴 不能只用 install.ok 门控：首启那条验证通知失败时 ok=false，
         // 于是"已自动打开系统通知总开关"这句披露永远不会出现 —— 那就成了静默改用户设置。
-        state.enabled && state.selfCheck && state.selfCheck.install && !state.installDismissed &&
+        showInstall &&
           h('div', { className: 'dshnotify-row', style: { background: state.selfCheck.install.ok ? 'rgba(26,127,55,0.08)' : 'rgba(255,180,0,0.10)', borderRadius: 8, padding: '8px 10px' } },
             h('div', null,
               h('div', { className: 'dshnotify-rowtitle', style: { color: state.selfCheck.install.ok ? 'var(--dsw-alias-state-success-primary,#1a7f37)' : '#b8860b' } },
@@ -798,7 +952,11 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dshnotify-rowdesc' }, installSummary(state.selfCheck.install))),
             h('button', {
               type: 'button', className: 'dshnotify-save',
-              onClick: () => setState(s => ({ ...s, installDismissed: true })),
+              onClick: () => {
+                // 记住这条报告的 token；重开设置/重启 DSH 不再重复出现（新报告才会再弹）
+                writeInstallDismissed(installToken)
+                setState(s => ({ ...s, installDismissed: installToken }))
+              },
             }, '知道了')),
         // 自检状态（0.4.2 起由后端 health 驱动）：一眼看到"能不能发、为什么不能发、下一步点什么"
         state.enabled && h('div', { className: 'dshnotify-row' },
@@ -820,7 +978,7 @@ window.__ModuleLoader__.load({
             // 宿主身份的通知开关/横幅不归我们改 → 给"打开系统设置"入口（见后端 selfCheckPayload 的动作改写）
             state.selfCheck && state.selfCheck.health && Array.isArray(state.selfCheck.health.actions) &&
               state.selfCheck.health.actions.indexOf('open-settings') >= 0 && h('button', {
-                type: 'button', className: 'dshnotify-save', disabled: state.busy !== '',
+                type: 'button', className: 'dshnotify-save', disabled: ctlDisabled('open-settings', state.inflight),
                 onClick: () => {
                   void fetch(OPEN_SETTINGS_ROUTE, { method: 'POST' })
                     .then(r => r.ok ? r.json() : null)
@@ -833,99 +991,103 @@ window.__ModuleLoader__.load({
             // 忙碌文案只由 controlLabel 决定：点底部「发送」时这里必须仍是「发送测试通知」。
             (() => {
               const primary = selfCheckPrimary(state.selfCheck)
-              const label = controlLabel('primary', state.busy, primary)
+              const label = controlLabel('primary', busyMarker('primary', state.inflight), primary)
               const onClick = () => {
                 if (primary.kind === 'check') {
-                  setState(s => ({ ...s, busy: 'primary' }))
+                  // D2：同 kind 已在飞 / test 在飞时直接拦下（幂等），不会并发发两条请求
+                  if (!startInflight('primary', 90000, '操作超时，请重试')) return
                   void fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
                     .then(r => r.ok ? r.json() : null)
-                    .then(d => setState(s => ({ ...s, busy: '', selfCheck: d || s.selfCheck, autoStatus: '已重新检查' })))
-                    .catch(() => setState(s => ({ ...s, busy: '', saveError: '自检失败' })))
+                    .then(d => finishInflight('primary', { selfCheck: d || stateRef.current.selfCheck, autoStatus: '已重新检查' }))
+                    .catch(() => finishInflight('primary', { saveError: '自检失败' }))
                   return
                 }
                 if (primary.kind === 'test') {
-                  setState(s => ({ ...s, busy: 'primary' }))
+                  if (!startInflight('primary', 90000, '操作超时，请重试')) return
                   void fetch(TEST_ROUTE, { method: 'POST' })
                     .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
-                    .then(d => setState(s => ({
-                      ...s, busy: '', saveError: '',
-                      selfCheck: (d && d.check) || s.selfCheck,
-                      autoStatus: '测试通知：' + ((d && d.note) || (d && d.delivered ? '已发送' : '没有发出')),
-                    })))
-                    .catch(() => setState(s => ({ ...s, busy: '', saveError: '测试通知发送失败' })))
+                    .then(d => {
+                      finishInflight('primary', {
+                        saveError: '',
+                        selfCheck: (d && d.check) || stateRef.current.selfCheck,
+                        autoStatus: '测试通知：' + ((d && d.note) || (d && d.delivered ? '已发送' : '没有发出')),
+                      })
+                      // D4：测试通知会写历史；重拉一次，避免空态"发生通知后会看到"继续骗人
+                      refreshHistory()
+                    })
+                    .catch(() => finishInflight('primary', { saveError: '测试通知发送失败' }))
                   return
                 }
-                setState(s => ({ ...s, busy: 'primary' }))
-                // 看门狗只守"主按钮走 repair"这条路径：后端挂住时界面也不能永远停在「修复中…」。
-                // 导出另有自己的 30 秒看门狗；测试路径不设，要立刻回显结果。
-                setTimeout(() => setState(s => (s.busy === 'primary' ? { ...s, busy: '', saveError: '自检超时，请完全退出 DSH 后重试' } : s)), 60000)
+                // repair/global 路径给 60s 看门狗（后端挂住时界面不能永远停在「修复中…」）；
+                // 其它请求各有自己的看门狗，互不覆盖/互不清理（D2）。
+                if (!startInflight('primary', 60000, '自检超时，请完全退出 DSH 后重试')) return
                 void fetch(REPAIR_ROUTE, {
                   method: 'POST',
                   headers: { 'content-type': 'application/json' },
                   body: JSON.stringify({ mode: primary.kind === 'global' ? 'global' : '' }),
                 })
                   .then(r => r.ok ? r.json() : null)
-                  .then(d => setState(s => ({ ...s, busy: '', selfCheck: d || s.selfCheck, autoStatus: '已重新检查' })))
-                  .catch(() => setState(s => ({ ...s, busy: '', saveError: '自检失败' })))
+                  .then(d => finishInflight('primary', { selfCheck: d || stateRef.current.selfCheck, autoStatus: '已重新检查' }))
+                  .catch(() => finishInflight('primary', { saveError: '自检失败' }))
               }
-              return h('button', { type: 'button', className: 'dshnotify-save', disabled: state.busy !== '', onClick }, label)
+              return h('button', { type: 'button', className: 'dshnotify-save', disabled: ctlDisabled('primary', state.inflight), onClick }, label)
             })(),
             h('button', {
               type: 'button', className: 'dshnotify-save',
-              disabled: state.busy !== '',
+              disabled: ctlDisabled('export', state.inflight),
               onClick: () => {
-                setState(s => ({ ...s, busy: 'export' }))
-                // 导出也可能挂住：30 秒后放手，别让按钮永远停在「导出中…」
-                setTimeout(() => setState(s => (s.busy === 'export' ? { ...s, busy: '', saveError: '导出诊断超时，请重试' } : s)), 30000)
+                if (!startInflight('export', 30000, '导出诊断超时，请重试')) return
                 void fetch(EXPORT_ROUTE, { method: 'POST' })
                   .then(r => r.ok ? r.json() : null)
                   .then(d => {
                     const text = (d && d.text) || ''
                     const copied = text ? copyText(text) : false
-                    setState(s => ({
-                      ...s, busy: '', saveError: '',
+                    finishInflight('export', {
+                      saveError: '',
                       autoStatus: copied ? '诊断已复制到剪贴板，直接粘给作者即可' : '诊断已生成（复制失败，请到 %TEMP% 找 dsh-notification-delivery.log）',
-                    }))
+                    })
                   })
-                  .catch(() => setState(s => ({ ...s, busy: '', saveError: '导出诊断失败' })))
+                  .catch(() => finishInflight('export', { saveError: '导出诊断失败' }))
               },
-            }, controlLabel('export', state.busy)),
+            }, controlLabel('export', busyMarker('export', state.inflight))),
             h('button', {
               type: 'button', className: 'dshnotify-save',
-              disabled: state.busy !== '',
+              disabled: ctlDisabled('report', state.inflight),
               onClick: () => {
-                setState(s => ({ ...s, busy: 'report' }))
+                if (!startInflight('report', 90000, '操作超时，请重试')) return
                 void fetch(REPORT_PATH, { method: 'POST' })
                   .then(r => r.ok ? r.json() : null)
                   .then(d => {
                     if (d && d.url) { try { window.open(d.url, '_blank', 'noopener') } catch { /* ignore */ } }
-                    setState(s => ({ ...s, busy: '', autoStatus: d && d.url ? '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）' : '生成报告链接失败' }))
+                    finishInflight('report', { autoStatus: d && d.url ? '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）' : '生成报告链接失败' })
                   })
-                  .catch(() => setState(s => ({ ...s, busy: '', saveError: '生成报告链接失败' })))
+                  .catch(() => finishInflight('report', { saveError: '生成报告链接失败' }))
               },
-            }, controlLabel('report', state.busy)))),
+            }, controlLabel('report', busyMarker('report', state.inflight))))),
         // 测试入口：发一条示例提醒，并把真实结果（成功 / 失败原因）回显出来
         state.enabled && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '发送测试通知'),
             h('div', { className: 'dshnotify-rowdesc' }, '立刻弹一条示例提醒，只用于确认通知链路')),
           h('button', {
-            type: 'button', className: 'dshnotify-save', disabled: state.busy !== '',
+            type: 'button', className: 'dshnotify-save', disabled: ctlDisabled('test', state.inflight),
             onClick: () => {
-              setState(s => ({ ...s, busy: 'test' }))
+              if (!startInflight('test', 90000, '操作超时，请重试')) return
               void fetch(TEST_ROUTE, { method: 'POST' })
                 .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
                 .then(d => {
                   const note = d && d.note ? d.note : (d && d.delivered ? '已发送' : '没有发出')
-                  setState(s => ({
-                    ...s, busy: '', saveError: '',
-                    selfCheck: (d && d.check) || s.selfCheck,
+                  finishInflight('test', {
+                    saveError: '',
+                    selfCheck: (d && d.check) || stateRef.current.selfCheck,
                     autoStatus: '测试通知：' + note + ' @ ' + new Date().toLocaleTimeString(),
-                  }))
+                  })
+                  // D4：/test 写入了历史 → 重拉，空态立即变成真实记录
+                  refreshHistory()
                 })
-                .catch(() => setState(s => ({ ...s, busy: '', saveError: '测试通知发送失败' })))
+                .catch(() => finishInflight('test', { saveError: '测试通知发送失败' }))
             },
-          }, controlLabel('test', state.busy))),
+          }, controlLabel('test', busyMarker('test', state.inflight)))),
         // 类型 + 提示音合并成紧凑表格：一行 = 类型名 / 开关 / 提示音下拉（无重复说明文）
         state.enabled && h('div', { className: 'dshnotify-sec' }, '提醒类型与提示音'),
         state.enabled && h('div', { className: 'dshnotify-note' }, '四类都关 = 这四类都不提醒（不会退化成「全开」）；要连空闲提醒等一起关，请用上面的总开关'),
@@ -949,10 +1111,24 @@ window.__ModuleLoader__.load({
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '审批等待（秒）'),
             h('div', { className: 'dshnotify-rowdesc' }, '请求审批后等几秒；期间你已处理就不弹通知')),
-          h('input', {
-            type: 'number', min: 0, max: 60, className: 'dshnotify-select', value: state.graceSeconds,
-            onChange: (e) => setState(s => ({ ...s, graceSeconds: Math.max(0, Math.min(60, Number(e.target.value) || 0)), saved: false })),
-          })),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' } },
+            h('input', {
+              type: 'number', min: 0, max: 60, className: 'dshnotify-select', value: state.graceSeconds,
+              onChange: (e) => {
+                // 2026-11-30 P2：上限 60 是有意设计（Host 0..60000ms + 120s 令牌），不放宽；
+                // 但超界不能静默改值 —— 行内提示"已按 60 秒保存"，2.5s 后自动隐。
+                const r = clampGrace(e.target.value, 60)
+                setState(s => ({ ...s, graceSeconds: r.value, graceNotice: r.notice, saved: false }))
+                if (graceNoticeTimer.current) clearTimeout(graceNoticeTimer.current)
+                if (r.notice) {
+                  graceNoticeTimer.current = setTimeout(() => {
+                    if (!aliveFlag.current) return
+                    setState(s => (s.graceNotice === r.notice ? { ...s, graceNotice: '' } : s))
+                  }, 2500)
+                }
+              },
+            }),
+            state.graceNotice ? h('div', { className: 'dshnotify-inline-warn', role: 'status' }, state.graceNotice) : null)),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '在场也提醒'),
@@ -977,10 +1153,29 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dshnotify-sec' }, '🔔 会话免打扰'),
         h('div', { className: 'dshnotify-note' }, '免打扰的会话不弹系统通知、不写历史、不播音效；应用内审批卡片不受影响'),
         h('div', { className: 'dshnotify-risk' }, '点「✎ 命名」可编辑当前会话名，点保存才会写回 DSH（最长 80 字节，约 26 个汉字）；这会覆盖原名字、DSH 不再自动改名，且无法撤销。不点不会改任何数据。'),
+        // 2026-11-30 P2：工作区多时列表很长 —— 纯前端过滤 + 一键全部收起（默认折叠语义不变）。
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 } },
+          h('input', {
+            type: 'search', className: 'dshnotify-search', placeholder: '搜索工作区或会话名…',
+            'aria-label': '搜索工作区或会话名',
+            value: state.muteFilter || '',
+            onChange: (e) => setState(s => ({ ...s, muteFilter: e.target.value })),
+          }),
+          h('button', {
+            type: 'button', className: 'dshnotify-mini',
+            onClick: () => { writeMuteExpanded({}); setState(s => ({ ...s, muteExpanded: {} })) },
+          }, '全部收起')),
         ...(() => {
-          const groups = listMuteSessions()
-          if (groups.length === 0) return [h('div', { className: 'dshnotify-row' },
-            h('div', { className: 'dshnotify-note' }, '暂未获取到会话'))]
+          const groups = filterMuteGroups(listMuteSessions(), state.muteFilter)
+          if (groups.length === 0) {
+            // 过滤无命中 vs 本来就没有会话：提示不同，避免用户以为功能坏了
+            if (String(state.muteFilter || '').trim()) {
+              return [h('div', { className: 'dshnotify-row' },
+                h('div', { className: 'dshnotify-note' }, '没有匹配的工作区或会话；清空搜索框可看全部'))]
+            }
+            return [h('div', { className: 'dshnotify-row' },
+              h('div', { className: 'dshnotify-note' }, '暂未获取到会话'))]
+          }
           const rows = []
           for (const g of groups) {
             // 工作区标题只显示目录名（用户选择），不显示完整路径；默认折叠，点击展开。
@@ -1094,7 +1289,7 @@ window.__ModuleLoader__.load({
           toggleSwitch(state.approveEnabled, () => setState(s => ({ ...s, approveEnabled: !s.approveEnabled, saved: false })))),
         // 缺口 6：语音播报 + 本地自定义音效（都不改系统通知的声音标识，失败静默降级）
         h('div', { className: 'dshnotify-sec' }, '语音与自定义音'),
-        h('div', { className: 'dshnotify-note' }, '注意：上面下拉里的「循环2」等是内置系统音效；要用自己的音频文件，请在下面对应类型的「本地音频文件」框里填完整路径'),
+        h('div', { className: 'dshnotify-note' }, '注意：上面下拉里的「循环2」等是内置系统音效；要用自己的音频文件，请在下面对应类型的「本地音频文件」框里填完整路径。同时开启语音播报与自定义音时，只播放语音播报，自定义音被忽略（避免两种声音叠在一起）'),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '语音播报'),
@@ -1104,57 +1299,92 @@ window.__ModuleLoader__.load({
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '朗读语音'),
             h('div', { className: 'dshnotify-rowdesc' }, '留空使用系统默认中文语音')),
-          h('select', { className: 'dshnotify-select', value: state.ttsVoice, onChange: (e) => setState(s => ({ ...s, ttsVoice: e.target.value, saved: false })) },
-            h('option', { value: '' }, '系统默认'),
-            ...state.voices.map(v => h('option', { key: v, value: v }, v)))),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' } },
+            h('select', {
+              className: 'dshnotify-select',
+              // 候选 U12：语音播报关闭时此项不生效 → 置灰禁用，并说明原因（不要给一个点了没效果的下拉）
+              disabled: !state.ttsEnabled,
+              style: state.ttsEnabled ? undefined : { opacity: 0.55, cursor: 'default' },
+              value: state.ttsVoice,
+              onChange: (e) => setState(s => ({ ...s, ttsVoice: e.target.value, saved: false })),
+            },
+              h('option', { value: '' }, '系统默认'),
+              ...state.voices.map(v => h('option', { key: v, value: v }, v))),
+            !state.ttsEnabled ? h('div', { className: 'dshnotify-note' }, '先开启「语音播报」，这里的选择才会生效') : null)),
         ...(state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row', key: 'custom-' + k },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, KIND_LABELS[k] + '·本地音频文件'),
-            h('div', { className: 'dshnotify-rowdesc' }, '填自己的 .wav/.mp3 完整路径（可含中文），例如 C:\\音效\\提示.wav；留空则用上面下拉里的内置音效，失焦即保存')),
-          h('input', {
-            type: 'text', className: 'dshnotify-select', placeholder: '留空用系统音',
-            value: state.customSounds[k] || '',
-            onChange: (e) => setState(s => ({ ...s, customSounds: { ...s.customSounds, [k]: e.target.value }, saved: false })),
-            onBlur: (e) => {
-              const v = e.target.value
-              if (!v) {
-                const next = { ...state.customSounds }; delete next[k]
-                setState(s => ({ ...s, customSounds: next }))
+            h('div', { className: 'dshnotify-rowdesc' }, '填自己的 .wav/.mp3 完整路径（可含中文），例如 C:\\音效\\提示.wav；留空则用上面下拉里的内置音效，失焦即保存；开启语音播报时此项不生效')),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 } },
+            h('input', {
+              type: 'text', className: 'dshnotify-select', placeholder: '留空用系统音',
+              value: state.customSounds[k] || '',
+              onChange: (e) => {
+                const v = e.target.value
+                setState(s => ({
+                  ...s,
+                  customSounds: { ...s.customSounds, [k]: v },
+                  // 2026-11-30 P2：非法路径错误只挂在这一行输入框下面（就近红字），不污染全局反馈条
+                  customSoundError: null,
+                  saved: false,
+                }))
+              },
+              onBlur: (e) => {
+                const v = e.target.value
+                if (!v) {
+                  const next = { ...state.customSounds }; delete next[k]
+                  setState(s => ({ ...s, customSounds: next, customSoundError: null }))
+                  saveCustomSounds(next)
+                  return
+                }
+                if (!validAudioPath(v)) {
+                  setState(s => ({ ...s, customSoundError: { kind: k, msg: '路径无效：需为本地绝对路径且以 .wav/.mp3/.m4a/.wma/.aac/.flac 结尾' } }))
+                  return
+                }
+                const next = { ...state.customSounds, [k]: v }
+                setState(s => ({ ...s, customSoundError: null }))
                 saveCustomSounds(next)
-                return
-              }
-              if (!validAudioPath(v)) {
-                setState(s => ({ ...s, saveError: '路径无效：需为本地绝对路径且以 .wav/.mp3/.m4a/.wma/.aac/.flac 结尾' }))
-                return
-              }
-              const next = { ...state.customSounds, [k]: v }
-              saveCustomSounds(next)
-            },
-          }))) : []),
+              },
+            }),
+            state.customSoundError && state.customSoundError.kind === k
+              ? h('div', { className: 'dshnotify-inline-error', role: 'alert' }, state.customSoundError.msg)
+              : null))) : []),
         // 缺口 4：通知历史（只存固定模板结果，不存原文；仅本机可见）
         h('div', { className: 'dshnotify-sec' }, '通知历史'),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '记录通知'),
-            h('div', { className: 'dshnotify-rowdesc' }, '只记录提醒摘要，不记录会话正文；最多 200 条、保留 7 天')),
+            h('div', { className: 'dshnotify-rowdesc' }, '只记录提醒摘要，不记录会话正文；最多保留 200 条 / 7 天')),
           toggleSwitch(state.historyEnabled, () => setState(s => ({ ...s, historyEnabled: !s.historyEnabled, saved: false })))),
-        h('div', { className: 'dshnotify-history' },
-          ...state.historyItems.slice(0, 20).map((it, i) => {
-            // 🔴 体验修复：标题本身已经带「任务完成 · …」「需要批准 · Bash」，再拼一次类型
-            // 会出现「任务完成 · 任务完成 · DSH」这种看着像拼接 bug 的行。
-            const label = KIND_LABELS[it.kind] || it.kind
-            const rawTitle = String(it.title || '').slice(0, 40)
-            const text = rawTitle.startsWith(label) ? rawTitle : label + ' · ' + rawTitle
-            return h('div', { className: 'dshnotify-hitem', key: (it.ts || 0) + '-' + i },
-              h('span', null, new Date(it.ts || Date.now()).toLocaleString() + ' · ' + text),
-              it.sessionId ? h('button', {
-                type: 'button',
-                onClick: () => { void openSessionSafe(it.sessionId) },
-              }, '打开') : null)
-          })),
+        // 2026-11-30 P2：明示"这里只显示最近 20 条"（后端返回 ≤200 条，前端分页展示），空列表给空态。
+        h('div', { className: 'dshnotify-note' }, '这里显示最近 20 条，最多保留 200 条 / 7 天' +
+          (state.historyItems.length > 20 ? '；点「显示更多」可看更早的记录' : '')),
+        state.historyItems.length === 0
+          ? h('div', { className: 'dshnotify-note', style: { padding: '8px 0' } }, '还没有通知记录。发生通知后会在这里看到最近 20 条；本机最多保留 200 条、7 天。')
+          : h('div', { className: 'dshnotify-history' },
+            ...state.historyItems.slice(0, state.historyShown || 20).map((it, i) => {
+              // 🔴 体验修复：标题本身已经带「任务完成 · …」「需要批准 · Bash」，再拼一次类型
+              // 会出现「任务完成 · 任务完成 · DSH」这种看着像拼接 bug 的行。
+              const label = KIND_LABELS[it.kind] || it.kind
+              const rawTitle = String(it.title || '').slice(0, 40)
+              const text = rawTitle.startsWith(label) ? rawTitle : label + ' · ' + rawTitle
+              return h('div', { className: 'dshnotify-hitem', key: (it.ts || 0) + '-' + i },
+                h('span', null, new Date(it.ts || Date.now()).toLocaleString() + ' · ' + text),
+                it.sessionId ? h('button', {
+                  type: 'button',
+                  onClick: () => { void openSessionSafe(it.sessionId) },
+                }, '打开') : null)
+            })),
+        state.historyItems.length > (state.historyShown || 20)
+          ? h('div', { style: { display: 'flex', justifyContent: 'flex-end' } },
+            h('button', {
+              type: 'button', className: 'dshnotify-mini',
+              onClick: () => setState(s => ({ ...s, historyShown: (s.historyShown || 20) + 20 })),
+            }, '显示更多（还有 ' + (state.historyItems.length - (state.historyShown || 20)) + ' 条）'))
+          : null,
+        // 保存反馈条已提到页面顶部（sticky），这里只保留"清空历史"按钮。
         h('div', { className: 'dshnotify-row' },
-          h('div', { className: 'dshnotify-note', style: { position: 'sticky', bottom: 0, background: 'var(--dsw-alias-bg-layout, #fff)', paddingTop: 4, paddingBottom: 4 } }, state.saveError || state.autoStatus || '设置改动会自动保存'),
-          h('div', { style: { display: 'flex', gap: 8 } },
+          h('div', { style: { display: 'flex', gap: 8, marginLeft: 'auto' } },
             h('button', {
               type: 'button', className: 'dshnotify-save',
               onClick: () => {

@@ -121,8 +121,11 @@ test('open-settings：设置页与错误横幅都渲染了入口按钮', () => {
 })
 
 test('宿主身份下不替用户改 DSH 自己的通知开关', () => {
-  assert.ok(src.includes("const hostPerAppOff = identity.mode === 'host'"), '必须识别"宿主身份被关"的场景')
-  assert.ok(src.includes('host identity per-app disabled -> fall back to own identity'), '必须降级到自己的身份')
+  // 2026-11-30 P2-10：判断从内联条件抽到 selfcheck.shouldFallbackToOwnIdentity（可单测），
+  // 守卫改为"index.js 必须调用纯函数 + 仍要降级到自有身份"，语义不变。
+  assert.ok(src.includes('shouldFallbackToOwnIdentity({ identityMode: identity.mode, probe: state })'),
+    '必须识别"宿主身份不可用"的场景')
+  assert.ok(src.includes('-> fall back to own identity'), '必须降级到自己的身份')
   assert.ok(src.includes("if (identity.mode !== 'host')"), '自动修开关必须排除宿主身份')
   assert.ok(src.includes("health.actions = [ACTIONS.OPEN_SETTINGS]"), '宿主身份给"打开设置"而不是假修复按钮')
 })

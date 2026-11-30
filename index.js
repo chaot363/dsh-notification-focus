@@ -20,8 +20,9 @@ import {
   buildDecisionActionXml, APPROVE_OP, APPROVE_TOKEN_TTL_MS, escapeXmlAttribute,
 } from './approval-actions.js'
 import { createIdleTracker, DEFAULT_IDLE_THRESHOLD_MS } from './idle-prompt.js'
-import { parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson, shouldAttemptAumidInstall } from './selfcheck.js'
+import { parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson, shouldAttemptAumidInstall, shouldReprobePowerShell, shouldFallbackToOwnIdentity } from './selfcheck.js'
 import { evaluateHealth, buildDiagnosticReport, buildIssueUrl, ACTIONS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting } from './health.js'
+import { decodeBytes } from './bytes-decode.js'
 import { buildRegCommands, shouldAutoFix, shouldAutoFixGlobal, describeRegFix } from './regfix.js'
 import { OWN_AUMID, HOST_AUMID_HINTS, pickIdentity, describeIdentity, parseResolveOutput, buildIdentityInput } from './identity.js'
 
@@ -804,6 +805,22 @@ export function isSuppressedDelivery(result) {
   return Boolean(result && result.code === TOAST_SUPPRESSED_EXIT)
 }
 
+/**
+ * 语音播报念什么（纯函数，便于单测，P2-7）。
+ * 审批通知的 body 会被调用方拼上「· 将执行：<命令>」预览（fireApprovalNotice），
+ * 直接朗读等于把马上要执行的命令念出来：噪声大，也让人担心隐私。所以审批只念
+ * title + subtitle（摘要），其余类型保持原行为（title/subtitle/body 全念）。
+ */
+export function buildTtsText(formatted) {
+  const f = formatted || {}
+  const parts = [f.title, f.subtitle]
+  if (String(f.kind) !== 'approval') parts.push(f.body)
+  return parts
+    .map((p) => (typeof p === 'string' ? p : ''))
+    .filter(Boolean)
+    .join('。')
+}
+
 // 统一投递入口：类型白名单过滤 + per-event 音效。三处通知共用。
 // onDelivered 仅在类型通过白名单、真的要投递时调用——用于冷却窗标记（修审计 A：
 // 被过滤掉的类型不能标记高优先级，否则会静默吞掉后续完成通知）。
@@ -859,9 +876,9 @@ function deliverTyped(formatted, opts = {}) {
   const canPlayFile = !!effectivePath && existsSync(PLAY_FILE_SCRIPT) && existsSync(effectivePath)
   const ttsWanted = TTS_ENABLED
   const canSpeak = ttsWanted && existsSync(SPEAK_SCRIPT)
-  const tts = canSpeak
-    ? { text: [formatted.title, formatted.subtitle, formatted.body].filter(Boolean).join('。'), voice: TTS_VOICE }
-    : null
+  // P2-7：语音文本由纯函数生成（审批不念命令预览）。
+  const ttsText = canSpeak ? buildTtsText(formatted) : ''
+  const tts = ttsText ? { text: ttsText, voice: TTS_VOICE } : null
   if (ttsWanted && !canSpeak) diag('TTS skipped: speak.ps1 missing, keeping toast sound')
   if (customPath && !canPlayFile) diag('custom audio skipped: script or audio file missing, keeping toast sound')
   // NO_TOAST=1 是测试模式，不能把假日志写进生产诊断文件
@@ -932,16 +949,41 @@ function listVoices() {
   })
 }
 
+/**
+ * 外部旁路音频的互斥策略（纯函数，便于单测，P2-7）。
+ * 旧实现把「自定义音/循环 wav」与「语音播报」两个旁路 job 各自 unref 并行 spawn：
+ * 用户同时开启两者时会两段声音叠在一起、互相盖住。产品契约（与 client 设置页文案一致）：
+ * **语音播报优先** —— 同时可用时只播 TTS，自定义音让位。
+ * 为什么不让自定义音先播、TTS 后播：play-file.ps1 固定 Start-Sleep 5s 才退出，串行会把
+ * 语音推迟 5 秒，比少播一段提示音更糟。
+ * @param {{audioFile?: string, ttsText?: string}} opts
+ * @returns {{playFile: boolean, speak: boolean, suppressedFile: boolean}}
+ */
+export function planExternalAudio({ audioFile, ttsText } = {}) {
+  const speak = typeof ttsText === 'string' && ttsText.length > 0
+  const hasFile = typeof audioFile === 'string' && audioFile.length > 0
+  return {
+    playFile: hasFile && !speak,
+    speak,
+    suppressedFile: hasFile && speak,
+  }
+}
+
 // 外部音频/TTS：与 toast 完全解耦的旁路播放。失败只写诊断；不 await、不占住 fiber。
 // 文本/路径只走环境变量（不拼命令行），路径由 play-file.ps1 自己再校验一次。
 function spawnExternalAudio(opts) {
   if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') return
+  const policy = planExternalAudio({
+    audioFile: opts.audioFile,
+    ttsText: opts.tts && opts.tts.text,
+  })
+  if (policy.suppressedFile) actionDiag('custom audio suppressed: tts enabled')
   const jobs = []
-  if (opts.audioFile && typeof opts.audioFile === 'string' && existsSync(PLAY_FILE_SCRIPT)) {
+  if (policy.playFile && existsSync(PLAY_FILE_SCRIPT)) {
     actionDiag('custom audio spawn: ' + String(opts.audioFile).slice(0, 120))
     jobs.push([PLAY_FILE_SCRIPT, { DSH_NOTIFICATION_AUDIO_FILE: opts.audioFile }])
   }
-  if (opts.tts && typeof opts.tts.text === 'string' && opts.tts.text && existsSync(SPEAK_SCRIPT)) {
+  if (policy.speak && existsSync(SPEAK_SCRIPT)) {
     jobs.push([SPEAK_SCRIPT, {
       DSH_NOTIFICATION_TTS_TEXT: toUnicodeEscapes(opts.tts.text),
       DSH_NOTIFICATION_TTS_VOICE: opts.tts.voice || '',
@@ -982,12 +1024,8 @@ function cleanupStaleToastScripts() {
   } catch { /* ignore */ }
 }
 
-// 收 stderr：PowerShell 5.1 的中文报错是**系统 ANSI（GBK）**编码，直接按 UTF-8 解会变成一堆 ◆◆
-function decodeBytes(buf) {
-  const utf8 = buf.toString('utf8')
-  if (!utf8.includes('\uFFFD')) return utf8
-  try { return new TextDecoder('gbk').decode(buf) } catch { return utf8 }
-}
+// 收子进程输出：PowerShell 5.1 的中文报错是**系统 ANSI（GBK）**编码，直接按 UTF-8 解会变成一堆 ◆◆。
+// 解码实现统一放在 bytes-decode.js（toast 的 stderr 与探针的 stdout/stderr 共用一份，P2-8）。
 
 // 跑一次 toast 脚本：独立临时文件 → spawn → 收 stderr → 清理。
 // 抽出来是为了"失败后用不含 C# 的脚本再发一次"这条兜底路径（见 deliver）。
@@ -1079,10 +1117,11 @@ async function deliver(title, subtitle, body, opts = {}) {
     }
     // 证据面：成功清零、失败累加；spawn 层面直接失败（找不到 powershell / 被拦）时记下来，
     // 免得自检还去跑注册脚本、然后报一堆误导性的错误。
-    if (result.ok) { failStreak = 0 } else { failStreak += 1 }
+    // P2-9：投递成功本身就证明 PowerShell 可用 → 恢复 psOk（并记时间供 30s 限频逻辑使用）。
+    if (result.ok) { failStreak = 0; psOk = true; psOkAt = Date.now() } else { failStreak += 1 }
     if (!result.ok && result.code === null) {
       const why = String(result.stderrTail || '') + ' ' + String(result.error || '')
-      if (/ENOENT|EPERM|EACCES|spawn/i.test(why)) psOk = false
+      if (/ENOENT|EPERM|EACCES|spawn/i.test(why)) { psOk = false; psOkAt = Date.now() }
     }
     if (!result.ok) {
       deliveryLog('FAILED code=' + result.code + (suppressed ? ' (windows-suppressed)' : '') +
@@ -1113,6 +1152,9 @@ let selfRunning = null
 // 所以健康判定必须同时看「最近一次真实投递的成败」与「能不能 spawn PowerShell」。
 let failStreak = 0      // 连续投递失败次数
 let psOk = null         // 能不能 spawn powershell.exe（null = 还没测）
+// P2-9：psOk=false 原来在本进程内粘滞（一次瞬时 spawn 失败 → 永远报"PowerShell 被拦"）。
+// 记下最后一次判定时间，超过 30s 允许在自检/状态路径上重探一次（见 refreshPsOk）。
+let psOkAt = 0
 // 2026-11-30 复核 V2：setting=DisabledByManifest / 未知枚举时 decideRepairs 恒 needsAumid=true，
 // 但系统会持续拒绝 —— 加一个进程内一次性护栏，避免每个 180s TTL 的自动自检都重跑
 // install-aumid.ps1（反复写 HKCU/快捷方式）。用户手动「自动修复」时允许再试一次。
@@ -1207,9 +1249,29 @@ function psEnv(extra = {}) {
 
 function runPsFile(file, args = [], timeoutMs = 25000, extraEnv = null) {
   return new Promise((resolve) => {
-    let out = ''
-    let err = ''
+    // 2026-11-30 复核 N5：旧实现按 chunk 单独 decodeBytes 再拼字符串 —— GBK/UTF-8 的多字节字符
+    // 一旦跨 chunk 边界（PowerShell 输出大、管道 flush 时机不定时很常见）就会被劈成两个替换符。
+    // 现在只累积原始 Buffer，进程结束（exit/timeout/error）时一次 Buffer.concat + decodeBytes。
+    // 截断上限保持"最多 N 个字符"的原语义：先按 4N+4 字节截流（UTF-8/GBK 单字符最多 4 字节，
+    // 4N 字节必定覆盖前 N 个字符），decode 后再 slice(0, N)，与旧 `out.length < 65536` 等效。
+    const OUT_MAX_CHARS = 65536
+    const ERR_MAX_CHARS = 8192
+    const outChunks = []
+    const errChunks = []
+    let outBytes = 0
+    let errBytes = 0
     let child
+    let done = false
+    const decodeAll = () => ({
+      out: decodeBytes(Buffer.concat(outChunks)).slice(0, OUT_MAX_CHARS),
+      err: decodeBytes(Buffer.concat(errChunks)).slice(0, ERR_MAX_CHARS),
+    })
+    const finish = (payload) => {
+      if (done) return
+      done = true
+      const text = decodeAll()
+      resolve(payload(text))
+    }
     try {
       child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, ...args], { windowsHide: true, env: psEnv(extraEnv || {}) })
     } catch (e) {
@@ -1218,14 +1280,22 @@ function runPsFile(file, args = [], timeoutMs = 25000, extraEnv = null) {
     }
     const timer = setTimeout(() => {
       try { child.kill() } catch { /* ignore */ }
-      resolve({ code: null, out, err: err + '\n(timeout)' })
+      finish((t) => ({ code: null, out: t.out, err: t.err + '\n(timeout)' }))
     }, timeoutMs)
     try {
-      child.stdout.on('data', (d) => { if (out.length < 65536) out += d.toString('utf8') })
-      child.stderr.on('data', (d) => { if (err.length < 8192) err += d.toString('utf8') })
+      child.stdout.on('data', (d) => {
+        if (outBytes >= OUT_MAX_CHARS * 4 + 4) return // 只截流不中断：继续 drain，避免子进程管道写满
+        outChunks.push(d)
+        outBytes += d.length
+      })
+      child.stderr.on('data', (d) => {
+        if (errBytes >= ERR_MAX_CHARS * 4 + 4) return
+        errChunks.push(d)
+        errBytes += d.length
+      })
     } catch { /* ignore */ }
-    child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out, err: err + '\n' + String(e?.message || e) }) })
-    child.on('exit', (code) => { clearTimeout(timer); resolve({ code, out, err }) })
+    child.on('error', (e) => { clearTimeout(timer); finish((t) => ({ code: -1, out: t.out, err: t.err + '\n' + String(e?.message || e) })) })
+    child.on('exit', (code) => { clearTimeout(timer); finish((t) => ({ code, out: t.out, err: t.err })) })
   })
 }
 
@@ -1278,6 +1348,18 @@ function probePowerShell(timeoutMs = 12000) {
       finish(code === 0)
     })
   })
+}
+
+// P2-9：按需重探"PowerShell 能不能跑"。决策本身是 selfcheck.shouldReprobePowerShell（纯函数，可单测）：
+//   psOk=null → 首次探；true → 不探（省一次最长 12s 的子进程）；false 且距上次判定 >30s → 重探一次。
+// 失败也刷新 psOkAt，避免"每次状态轮询都重探"的 spawn 风暴。
+async function refreshPsOk() {
+  if (!shouldReprobePowerShell({ psOk, psOkAt, now: Date.now() })) return psOk
+  const wasBlocked = psOk === false
+  psOk = await probePowerShell()
+  psOkAt = Date.now()
+  if (wasBlocked && psOk) deliveryLog('powershell probe recovered: was blocked, now spawnable')
+  return psOk
 }
 
 // 用 reg.exe 直接改注册表：不经 PowerShell，所以"PowerShell 被拦"的机器也能修。
@@ -1337,7 +1419,16 @@ async function probeNotificationState() {
 }
 
 // 探一次 → 缺通知身份就注册 → 缺协议就注册 → 再探一次确认。只补缺的，绝不重跑已有的事。
+// P2 候选：单飞互斥 —— 状态轮询 / 修复 / 导出可能并发进来，旧实现会各自跑一遍探针与注册脚本：
+// 白白多等十几秒、重复写 HKCU，后完成的还会覆盖 selfState（结论可能比前一个旧）。
+// 共享同一个 in-flight promise；结束后清空，下一次重新跑。
 async function ensureNotificationReady(trigger) {
+  if (selfRunning) return selfRunning
+  selfRunning = runSelfCheck(trigger).finally(() => { selfRunning = null })
+  return selfRunning
+}
+
+async function runSelfCheck(trigger) {
   // 身份先定下来：探针、投递、注册决策全部依赖"当前用的是哪个 AUMID"。
   await ensureIdentity()
   if (!AUTOREG) {
@@ -1359,7 +1450,8 @@ async function ensureNotificationReady(trigger) {
   }
   // 先确认 PowerShell 本身能不能用：被安全软件/组策略拦掉时，后面所有脚本都会失败，
   // 而且会给出误导性的"注册失败"。这里先探一次，直接给用户正确的原因。
-  if (psOk === null) psOk = await probePowerShell()
+  // P2-9：psOk=false 不再永久粘滞 —— 超过 30s 会重探一次（失败也限频）。
+  await refreshPsOk()
   if (psOk === false) {
     const state = { aumid: activeAumid(), setting: 'Unknown', shortcut: null, protocolOk: false, error: 'powershell.exe 无法启动（被安全软件或组策略拦截）' }
     selfState = { state, repair: { done: [], at: Date.now(), trigger, psBlocked: true } }
@@ -1378,14 +1470,16 @@ async function ensureNotificationReady(trigger) {
   // 2026-11-30：MANIFEST 禁用要算进来 —— 系统以"应用清单不允许"拒绝的是**宿主这个身份**，
   // 换成本插件自己注册的身份是唯一可修的动作（否则 health 给了 REPAIR，点下去却什么也不做）。
   // 复核 V4：未知枚举同理（health 也给了 REPAIR）—— 不并进来就会"点修复空转"。
-  const hostPerAppOff = identity.mode === 'host' &&
-    (String(state.setting) === 'DisabledForApplication' || state.appEnabled === 0 ||
-      String(state.setting) === 'DisabledByManifest' || !isKnownSetting(state.setting))
-  if (hostPerAppOff) {
-    deliveryLog('host identity per-app disabled -> fall back to own identity (do not touch DSH switch)')
+  // P2-10：判断抽到 selfcheck.shouldFallbackToOwnIdentity（纯函数，可单测）。相比旧内联条件新增两种回退：
+  //   ① host + NoIdentity：Windows 不认宿主这个身份，而 host 身份又绝不注册 → 旧逻辑修复空转、界面一直红；
+  //   ② host + 探针正常但没快捷方式。
+  // 探针自身失败（timedOut/error）时该函数返回 false —— 不拿一次抖动的合成 state 改写身份选择。
+  const fallbackToOwn = shouldFallbackToOwnIdentity({ identityMode: identity.mode, probe: state })
+  if (fallbackToOwn) {
+    deliveryLog('host identity unusable (setting=' + String(state.setting) + ') -> fall back to own identity (do not touch DSH switch)')
     identity = {
       ...identity, mode: 'none', aumid: null, zeroWrites: false,
-      matched: 'host-disabled-fallback', source: identity.source, reason: 'DSH 的通知开关被关掉了，改用本插件自己的身份',
+      matched: 'host-disabled-fallback', source: identity.source, reason: '宿主通知身份不可用（' + String(state.setting || 'Unknown') + '），改用本插件自己的身份',
     }
     state = await probeNotificationState() // 这次探的是自己的 AUMID
     if (abortOnTimeout(state)) return selfState
@@ -1438,17 +1532,28 @@ async function ensureNotificationReady(trigger) {
       plan = decideRepairs(state)
     }
   }
+  let protocolRefused = null
   if (plan.needsProtocol) {
     const run = await runPsFile(INSTALL_PROTOCOL_SCRIPT, [], 20000)
     const parsed = parseProtocolOutput(run.out)
     if (parsed.registered) done.push('protocol')
+    // P2 候选：`dshnotify:` 被别的程序占用时脚本会 REFUSED（保护用户已有协议，绝不覆盖）。
+    // 旧逻辑只写日志，界面仍显示"点自动修复注册一次即可" —— 用户点多少次都修不好、也看不到原因。
+    // 把原因带进 selfState，由 selfCheckPayload 追加到 health.hint 上（纯 Host 侧，无 client 契约变更）。
+    else if (parsed.refused) protocolRefused = { reason: String(parsed.reason || '').slice(0, 200), at: Date.now() }
     deliveryLog('autoreg protocol code=' + run.code + ' registered=' + parsed.registered +
       (parsed.reason ? ' refused=' + parsed.reason : '') +
       (run.err ? ' err=' + run.err.replace(/\s+/g, ' ').slice(0, 200) : ''))
     state = await probeNotificationState()
     if (abortOnTimeout(state)) return selfState
   }
-  selfState = { state, repair: { done, at: Date.now(), trigger, ms: Date.now() - started } }
+  selfState = {
+    state,
+    repair: {
+      done, at: Date.now(), trigger, ms: Date.now() - started,
+      ...(protocolRefused ? { protocolRefused } : {}),
+    },
+  }
   selfCheckAt = Date.now()
   deliveryLog('selfcheck trigger=' + trigger + ' shortcut=' + (state.shortcut ? 'yes' : 'no') +
     ' setting=' + state.setting + ' protocol=' + (state.protocolOk ? 'yes' : 'no') + ' done=' + (done.join('+') || 'none'))
@@ -1503,7 +1608,8 @@ async function firstRunSetup() {
   // 同时成立的矛盾说法。这里把自检阶段的 done 合并进来。
   const repairDone = Array.isArray(selfState?.repair?.done) ? selfState.repair.done : []
   const steps = [...new Set(repairDone.filter((x) => typeof x === 'string' && x))]
-  if (psOk === null) psOk = await probePowerShell()
+  // P2-9：同样走 30s 限频重探（瞬时失败恢复后，安装体检不该继续误报"PowerShell 被拦"）。
+  await refreshPsOk()
   if (psOk === false) {
     writeFirstRun({
       testedAt: Date.now(), ok: false, steps: ['powershell-blocked'],
@@ -1576,6 +1682,16 @@ function selfCheckPayload() {
     health.hint = '这是 DSH 自己的通知条目，插件不会替你改它。请点「打开 Windows 通知设置」，' +
       '在「' + (identity.aumid || 'DeepSeek Harness') + '」那一项里打开通知/横幅。'
   }
+  // P2 候选：`dshnotify:` 被别的程序占用（REFUSED）时，把原因追加到 hint —— 否则界面只说
+  // "点自动修复注册一次即可"，用户点多少次都不会好，也看不到为什么。
+  // 对外只暴露这一个可选字段（repair.protocolRefused），既有 payload 字段名/语义一个不变，
+  // client 不读也不坏。只在这次自检确实撞到 REFUSED 时出现，下次成功自检自然消失。
+  const protocolRefused = repair.protocolRefused && typeof repair.protocolRefused.reason === 'string'
+    ? { reason: repair.protocolRefused.reason, at: Number(repair.protocolRefused.at) || null }
+    : null
+  if (protocolRefused && (health.code === 'no_protocol' || health.code === 'protocol_target_missing')) {
+    health.hint = String(health.hint || '') + '（原因：' + protocolRefused.reason.slice(0, 160) + '）'
+  }
   return {
     ok: Boolean(desc.ok),
     // 用户真正需要的：一眼看到「能不能发、为什么不能发、下一步点什么」
@@ -1615,6 +1731,7 @@ function selfCheckPayload() {
     install: readFirstRun(),
     // 最近一次投递的现场（不含正文）：用户说"没弹"时先看这个
     lastDelivery,
+    ...(protocolRefused ? { repair: { protocolRefused } } : {}),
   }
 }
 

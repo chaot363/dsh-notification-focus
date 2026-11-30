@@ -22,10 +22,10 @@ DSH Desktop 的 Windows 原生通知插件。四类事件弹成中文系统通�
 在 DSH 里点侧栏 **「插件」** → 页头 **「添加插件」** → 输入下面这行包名 → 安装：
 
 ```
-dsh-notification-focus@0.5.9
+dsh-notification-focus@0.5.10
 ```
 
-> **请带上 `@0.5.9`。** DSH 自带的 pnpm 11 默认开着供应链保护 `minimumReleaseAge=1440`：刚发布不到 24 小时的版本不会被解析，**发版后 24 小时内只写裸包名会装到旧版本**（旧版在全新机器上可能一条通知都不弹）。装完在插件页确认版本是 **0.5.9**；如果不是，卸载后按 `dsh-notification-focus@0.5.9` 重装。
+> **请带上 `@0.5.10`。** DSH 自带的 pnpm 11 默认开着供应链保护 `minimumReleaseAge=1440`：刚发布不到 24 小时的版本不会被解析，**发版后 24 小时内只写裸包名会装到旧版本**（旧版在全新机器上可能一条通知都不弹）。装完在插件页确认版本是 **0.5.10**；如果不是，卸载后按 `dsh-notification-focus@0.5.10` 重装。
 
 > ⚠️ 只跑 `npm i -g dsh-notification-focus` 不算装上。全局安装只是把文件放到机器上，插件必须装进 DSH 的 profile 才会被加载。
 
@@ -84,10 +84,10 @@ C:\Users\你\.dsh\profiles\desktop\node_modules\dsh-notification-focus
 - 通知是三行中文人话，不堆术语，也不会把你或模型的原文直接塞进通知。
 - 你正看着相关会话时不打扰；切走窗口或无法判断焦点时照常提醒。
 - 审批通知会驻留到你处理（不支持驻留的系统上约 25 秒自动收起）；点按钮不会闪出黑色命令行窗口。
-- 9 种提示音可选，选中即试听（试听不产生通知、不进通知中心）；也可用中文语音播报或自己的音频文件。
-- 本地通知历史：只存提醒摘要（不存会话正文），最多 200 条、保留 7 天，可随时清空。
-- 静音时段、审批等待时长、空闲提醒都能在设置页调，**改完自动保存**（没有「保存」按钮）。
-- 「🔔 会话免打扰」按工作区目录名分组、默认折叠，每个会话一个 🔔/🔕 开关，点完立即保存。
+- 9 种提示音可选，选中即试听（试听不产生通知、不进通知中心）；也可用中文语音播报或自己的音频文件。**两者同时开启时只播语音播报**；审批通知只念标题和摘要，不念命令预览。
+- 本地通知历史：只存提醒摘要（不存会话正文），最多保留 200 条 / 7 天；列表显示最近 20 条（可点「显示更多」），可随时清空。
+- 静音时段、审批等待时长、空闲提醒都能在设置页调，**改完自动保存**（没有「保存」按钮），页面顶部有一条状态条（成功短暂显示、失败常驻提示）。
+- 「🔔 会话免打扰」按工作区目录名分组、默认折叠，每个会话一个 🔔/🔕 开关，点完立即保存；支持搜索工作区/会话名和「全部收起」。
 - 「✎ 命名」可以改当前会话名并写回 DSH，输入框实时显示 80 字节用量。
 - 同一轮任务只提醒一次；子代理的事件不会重复打扰你。
 
@@ -103,14 +103,14 @@ C:\Users\你\.dsh\profiles\desktop\node_modules\dsh-notification-focus
 | 启用通知 | 总开关 |
 | 提醒类型与提示音 | 四类通知各自的开关，并选提示音（选中即试听）。**四个都关 = 这四类都不提醒**（不是全开）；要整体关闭全部提醒（含空闲提醒）用上面的「启用通知」总开关 |
 | 静音时段 | 例如 `22:00-07:00`，留空表示不静音；支持跨午夜 |
-| 审批等待秒数 | 这段时间内已处理就不弹通知；设 0 关闭 |
+| 审批等待秒数 | 这段时间内已处理就不弹通知；设 0 关闭。**最多 60 秒**，输入更大值会提示并保存为 60 秒 |
 | 在场也提醒 | 你正看着会话时也弹系统通知；静音时段仍优先 |
 | 空闲提醒 | 一轮结束后一段时间没输入且无后台任务时提醒一次；每轮最多一次 |
 | 点通知回到 DSH | 点正文先把 DSH 切回前台，并尝试跳到对应会话；点击协议在首次加载时自动注册（见第 2 步），无效时点设置页「自动修复」 |
-| 语音播报 | 通知时用中文读出摘要；开启后系统提示音不重复播放，可选本机已安装语音 |
-| 自定义音效文件 | 按通知类型填本地音频路径（支持中文）；留空用系统音，路径不合法会提示 |
-| 通知历史 | 记录提醒摘要（7 天 / 200 条），可查看、清空、开关 |
-| 🔔 会话免打扰 | 按工作区分组、默认折叠、点击展开；每个会话一个 🔔/🔕 开关 |
+| 语音播报 | 通知时用中文读出摘要（审批通知只读标题和摘要，不念命令预览）；开启后系统提示音不重复播放，可选本机已安装语音；关闭时「朗读语音」下拉不可用 |
+| 自定义音效文件 | 按通知类型填本地音频路径（支持中文）；留空用系统音，路径不合法会提示；**同时开启语音播报时只播语音，这里的自定义音被忽略** |
+| 通知历史 | 只记录提醒摘要（最多保留 200 条 / 7 天），列表显示最近 20 条、可展开更多，可清空、开关 |
+| 🔔 会话免打扰 | 按工作区分组、默认折叠、点击展开；每个会话一个 🔔/🔕 开关；支持搜索工作区/会话名与「全部收起」 |
 | ✎ 命名 | 编辑当前会话名并写回 DSH；输入框显示 80 字节用量，超限会提示将被截断 |
 | 审批通知显示操作按钮 | 显示「拒绝 / 去 DSH 确认」两个按钮（点击协议在首次加载时自动注册，见第 2 步；无效点「自动修复」） |
 | 允许通知内「批准一次」（高级） | 默认关闭；开启且能看到实际命令时才显示批准按钮；该栏有小字风险须知 |
@@ -182,7 +182,7 @@ GitHub 上的同名文件只是下载备选；npm 包里已经带了这份脚本
 
 **用 DSH 自带身份时，插件绝不替你做决定**：如果你把「DeepSeek Harness」的通知关了，插件不会去改回来（那会连带影响 DSH 自己的通知），而是改用**自己注册的身份**，只影响插件这一条；实在改不了的情况给「打开 Windows 通知设置」按钮，让你自己点。
 
-**装完第一次启动就把活干完**：解析通知身份 → 补协议 / 必要开关 → **真发一条测试通知**验证整条链路 → 写一份安装报告。设置页会留一份「✅ 安装自检已完成」（没通过时标题是「⚠️ 安装自检没通过，但下面这些已经动过了」），说明用的是哪个身份、**这一次具体写了什么**（例如「已注册点击协议」、或检测到系统通知总开关关着时「已自动打开系统通知总开关」），点「知道了」收起。如果第一次没通过（例如系统当时还没认出刚注册的身份），会在之后 10 分钟内、最多 3 次重试，而不是一次失败就永久放弃。
+**装完第一次启动就把活干完**：解析通知身份 → 补协议 / 必要开关 → **真发一条测试通知**验证整条链路 → 写一份安装报告。设置页会留一份「✅ 安装自检已完成」（没通过时标题是「⚠️ 安装自检没通过，但下面这些已经动过了」），说明用的是哪个身份、**这一次具体写了什么**（例如「已注册点击协议」、或检测到系统通知总开关关着时「已自动打开系统通知总开关」）；点「知道了」收起后会**记住这次报告**（重开设置页不再出现，只有出现新报告时才再弹）。如果第一次没通过（例如系统当时还没认出刚注册的身份），会在之后 10 分钟内、最多 3 次重试，而不是一次失败就永久放弃。
 
 **错误会直接出现在你眼前**，不用去设置页找：界面右下角会浮出一条窄卡片（只在真出错时出现），写着原因，带「自动修复（或「打开系统通知」）/「打开 Windows 通知设置」/「导出诊断」/「报告问题」/「关闭」；点「报告问题」会打开 GitHub 新建 issue，诊断内容已预填，确认后提交即可。关掉后同一类问题不再打扰，换了新问题才再出现。
 
@@ -264,4 +264,4 @@ GitHub 上的同名文件只是下载备选；npm 包里已经带了这份脚本
 
 Native Windows toast notifications for DSH Desktop: task finished, approval needed, waiting for your input, and errors — plus an optional idle reminder, a local history of alert summaries, per-session mute, and opt-in buttons on approval toasts (reject / focus DSH / approve once behind a single-use 120-second token that ships disabled). The four per-type switches behave like plain toggles: turning all four off mutes those four alert types — use the master switch to turn every reminder off. Windows only, no admin rights needed.
 
-Two steps: install **`dsh-notification-focus@0.5.9`** in DSH's plugin page (pin the version — DSH's bundled pnpm 11 defaults to `minimumReleaseAge=1440`, so a bare package name can resolve an older release within 24 hours of a publish), then restart DSH — on first load the plugin reuses DSH's own notification identity when one exists (no writes at all), and otherwise registers its own identity plus the `dshnotify://` protocol by itself (no manual PowerShell needed), so toasts appear and clicks work. The settings page then shows a one-line verdict with a test button. To uninstall, run the two bundled uninstall scripts **before** removing the plugin from DSH. Full documentation above is in Chinese.
+Two steps: install **`dsh-notification-focus@0.5.10`** in DSH's plugin page (pin the version — DSH's bundled pnpm 11 defaults to `minimumReleaseAge=1440`, so a bare package name can resolve an older release within 24 hours of a publish), then restart DSH — on first load the plugin reuses DSH's own notification identity when one exists (no writes at all), and otherwise registers its own identity plus the `dshnotify://` protocol by itself (no manual PowerShell needed), so toasts appear and clicks work. The settings page then shows a one-line verdict with a test button. To uninstall, run the two bundled uninstall scripts **before** removing the plugin from DSH. Full documentation above is in Chinese.
