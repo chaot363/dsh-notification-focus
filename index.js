@@ -2029,9 +2029,30 @@ export function apply(ctx) {
         const rejection = ctx.connection.requestRejection(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
-        // 点测试时顺手补一次自检：身份没注册时点它就自愈，而不是让人先去翻 README
-        if (AUTOREG) { try { await ensureNotificationReady('test-button') } catch (e) { diag('test selfcheck failed: ' + (e?.message || e)) } }
-        const state = selfState?.state || await probeNotificationState()
+        // 🔴 /test 对**系统配置**只读（2026-11-30 修）：旧版这里先跑一次"缺什么补什么"的自检，
+        // 身份缺失时会建快捷方式/写注册表 —— 用户点「发送」却看到系统被改、顶栏写「修复中…」就是这么来的。
+        // 现在只做只读探针（notify-state.ps1 只读），用它刷新 selfState 缓存，再决定"发不发、为什么没发"。
+        // 注意：/test 仍会写 TEMP 里的 toast 脚本、投递日志、历史 JSON —— 那是"投递本身"，不是改系统配置。
+        // 写系统配置的是 /repair，以及 /status 状态过期、/export 首启时的那次自检；/test 自身不碰。
+        // 身份没注册时这里**有意**不自愈：状态行会显示「自动修复」，由用户自己点。
+        // selfCheckPayload() 整条链路只读（读内存里的 selfState/identity/lastDelivery + first-run 文件 + 纯函数），
+        // 内部不碰注册表/安装脚本，所以下面直接复用它拿到 check 是安全的。
+        // 身份先定下来：探针用 activeAumid()，投递时也会解析身份，两边必须一致（冷启动点得快时会不一致）。
+        // ensureIdentity() 只读（解析脚本不写注册表/快捷方式），且身份已解析时立即早退。
+        await ensureIdentity()
+        let state = selfState?.state || null
+        // 探针不会抛错：脚本失败时它返回合成 state（setting:'Unknown' + error），
+        // 所以这里按内容判断"这次探针可不可信"，不可信就退回上次缓存，别用坏数据覆盖好数据。
+        const fresh = await probeNotificationState().catch(() => null)
+        const probeOk = Boolean(fresh) && !fresh.error && fresh.setting !== 'Unknown'
+        if (probeOk) {
+          state = fresh
+          selfState = { state, repair: { done: [], at: Date.now(), trigger: 'test-button' } }
+          selfCheckAt = Date.now()
+        } else {
+          diag('test probe unusable, fall back to cached state: ' + ((fresh && fresh.error) || 'no state'))
+        }
+        if (!state) throw new Error('probe unavailable')
         const plan = decideRepairs(state)
         let delivered = false
         let note = ''

@@ -88,6 +88,26 @@ function selfCheckPrimary(sc) {
   return { kind: 'check', label: '重新检查' }
 }
 
+// 每个控件只为自己的点击显示"进行中"（0.5.8 修）：0.5.7 及以前所有按钮共用一个 `checking`
+// 布尔，点底部「发送」会让顶栏主按钮显示成「修复中…」——用户截图里"点发送会自动修复"就是这么来的。
+// busy ∈ '' | 'primary' | 'test' | 'export' | 'report'；哪个控件在飞，只由它自己设的值决定。
+function busyLabelFor(kind) {
+  return kind === 'test' ? '发送中…' : kind === 'check' ? '检查中…' : '修复中…'
+}
+
+// 控件标签的唯一真相来源：渲染处一律调它，不要再散落三元表达式。
+// which ∈ 'primary' | 'test' | 'export' | 'report'；primary = { kind, label }（可选，仅主按钮用）。
+function controlLabel(which, busy, primary) {
+  if (which === 'primary') {
+    if (busy === 'primary') return busyLabelFor(primary && primary.kind)
+    return (primary && primary.label) || ''
+  }
+  if (which === 'test') return busy === 'test' ? '发送中…' : '发送'
+  if (which === 'export') return busy === 'export' ? '导出中…' : '导出诊断'
+  if (which === 'report') return busy === 'report' ? '准备中…' : '报告问题'
+  return ''
+}
+
 // 复制诊断文本：优先 clipboard API，失败退到 execCommand（Electron 里两条都可用）
 function copyText(text) {
   try {
@@ -335,6 +355,8 @@ window.__ModuleLoader__.load({
 @media (hover:hover){.dshnotify-select:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}}
 .dshnotify-save{height:34px;padding:0 16px;border:none;border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-state-business-primary,#4176e6);color:#fff;font:inherit;font-size:13px;font-weight:400;cursor:pointer}
 .dshnotify-save:hover{filter:brightness(1.08)}
+.dshnotify-save:disabled{opacity:.55;cursor:default}
+.dshnotify-save:disabled:hover{filter:none}
 .dshnotify-note{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#81858c)}
 .dshnotify-check{width:18px;height:18px;accent-color:var(--dsw-alias-state-business-primary,#4176e6);cursor:pointer}
 .dshnotify-history{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto}
@@ -521,7 +543,15 @@ window.__ModuleLoader__.load({
 
     // 设置页组件（React.createElement，不用 JSX）
     function SettingsView() {
-      const [state, setState] = React.useState({ enabled: true, types: [], sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, checking: false })
+      const [state, setState] = React.useState({ enabled: true, types: [], sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, busy: '' })
+      // 兜底：任何请求 90 秒没回来（fetch 同步抛错、后端卡死）就放开按钮。
+      // 只清"当时那个值"：前一次的计时器不能把后一次操作的 busy 清掉。
+      React.useEffect(() => {
+        if (!state.busy) return
+        const armed = state.busy
+        const t = setTimeout(() => setState(s => (s.busy === armed ? { ...s, busy: '', saveError: '操作超时，请重试' } : s)), 90000)
+        return () => clearTimeout(t)
+      }, [state.busy])
       // 自动保存定时器不能捕获旧 render 的 state；ref 永远指向最新值
       // 🔴 必须是真正的 React.useRef：普通对象字面量每次 render 都重建，
       // GET 写入的 ready/baseline 根本到不了用户改设置的那一轮 render（自动保存永不触发）。
@@ -755,7 +785,7 @@ window.__ModuleLoader__.load({
             // 宿主身份的通知开关/横幅不归我们改 → 给"打开系统设置"入口（见后端 selfCheckPayload 的动作改写）
             state.selfCheck && state.selfCheck.health && Array.isArray(state.selfCheck.health.actions) &&
               state.selfCheck.health.actions.indexOf('open-settings') >= 0 && h('button', {
-                type: 'button', className: 'dshnotify-save',
+                type: 'button', className: 'dshnotify-save', disabled: state.busy !== '',
                 onClick: () => {
                   void fetch(OPEN_SETTINGS_ROUTE, { method: 'POST' })
                     .then(r => r.ok ? r.json() : null)
@@ -765,97 +795,102 @@ window.__ModuleLoader__.load({
               }, '打开 Windows 通知设置'),
             // 主按钮：跟随 health 的第一个动作。四种语义各自走对应接口，
             // 不再出现"绿色状态却写自动修复"这种自相矛盾的标签（2026-11-30 修）。
+            // 忙碌文案只由 controlLabel 决定：点底部「发送」时这里必须仍是「发送测试通知」。
             (() => {
               const primary = selfCheckPrimary(state.selfCheck)
-              const busyLabel = state.checking
-                ? (primary.kind === 'test' ? '发送中…' : primary.kind === 'check' ? '检查中…' : '修复中…')
-                : primary.label
+              const label = controlLabel('primary', state.busy, primary)
               const onClick = () => {
                 if (primary.kind === 'check') {
-                  setState(s => ({ ...s, checking: true }))
+                  setState(s => ({ ...s, busy: 'primary' }))
                   void fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
                     .then(r => r.ok ? r.json() : null)
-                    .then(d => setState(s => ({ ...s, checking: false, selfCheck: d || s.selfCheck, autoStatus: '已重新检查' })))
-                    .catch(() => setState(s => ({ ...s, checking: false, saveError: '自检失败' })))
+                    .then(d => setState(s => ({ ...s, busy: '', selfCheck: d || s.selfCheck, autoStatus: '已重新检查' })))
+                    .catch(() => setState(s => ({ ...s, busy: '', saveError: '自检失败' })))
                   return
                 }
                 if (primary.kind === 'test') {
-                  setState(s => ({ ...s, checking: true }))
+                  setState(s => ({ ...s, busy: 'primary' }))
                   void fetch(TEST_ROUTE, { method: 'POST' })
                     .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
                     .then(d => setState(s => ({
-                      ...s, checking: false, saveError: '',
+                      ...s, busy: '', saveError: '',
                       selfCheck: (d && d.check) || s.selfCheck,
                       autoStatus: '测试通知：' + ((d && d.note) || (d && d.delivered ? '已发送' : '没有发出')),
                     })))
-                    .catch(() => setState(s => ({ ...s, checking: false, saveError: '测试通知发送失败' })))
+                    .catch(() => setState(s => ({ ...s, busy: '', saveError: '测试通知发送失败' })))
                   return
                 }
-                setState(s => ({ ...s, checking: true }))
-                // 看门狗：后端若挂住，界面也不能永远停在「修复中…」
-                setTimeout(() => setState(s => (s.checking ? { ...s, checking: false, saveError: '自检超时，请完全退出 DSH 后重试' } : s)), 60000)
+                setState(s => ({ ...s, busy: 'primary' }))
+                // 看门狗只守"主按钮走 repair"这条路径：后端挂住时界面也不能永远停在「修复中…」。
+                // 导出另有自己的 30 秒看门狗；测试路径不设，要立刻回显结果。
+                setTimeout(() => setState(s => (s.busy === 'primary' ? { ...s, busy: '', saveError: '自检超时，请完全退出 DSH 后重试' } : s)), 60000)
                 void fetch(REPAIR_ROUTE, {
                   method: 'POST',
                   headers: { 'content-type': 'application/json' },
                   body: JSON.stringify({ mode: primary.kind === 'global' ? 'global' : '' }),
                 })
                   .then(r => r.ok ? r.json() : null)
-                  .then(d => setState(s => ({ ...s, checking: false, selfCheck: d || s.selfCheck, autoStatus: '已重新检查' })))
-                  .catch(() => setState(s => ({ ...s, checking: false, saveError: '自检失败' })))
+                  .then(d => setState(s => ({ ...s, busy: '', selfCheck: d || s.selfCheck, autoStatus: '已重新检查' })))
+                  .catch(() => setState(s => ({ ...s, busy: '', saveError: '自检失败' })))
               }
-              return h('button', { type: 'button', className: 'dshnotify-save', onClick }, busyLabel)
+              return h('button', { type: 'button', className: 'dshnotify-save', disabled: state.busy !== '', onClick }, label)
             })(),
             h('button', {
               type: 'button', className: 'dshnotify-save',
+              disabled: state.busy !== '',
               onClick: () => {
-                setState(s => ({ ...s, checking: true }))
+                setState(s => ({ ...s, busy: 'export' }))
+                // 导出也可能挂住：30 秒后放手，别让按钮永远停在「导出中…」
+                setTimeout(() => setState(s => (s.busy === 'export' ? { ...s, busy: '', saveError: '导出诊断超时，请重试' } : s)), 30000)
                 void fetch(EXPORT_ROUTE, { method: 'POST' })
                   .then(r => r.ok ? r.json() : null)
                   .then(d => {
                     const text = (d && d.text) || ''
                     const copied = text ? copyText(text) : false
                     setState(s => ({
-                      ...s, checking: false, saveError: '',
+                      ...s, busy: '', saveError: '',
                       autoStatus: copied ? '诊断已复制到剪贴板，直接粘给作者即可' : '诊断已生成（复制失败，请到 %TEMP% 找 dsh-notification-delivery.log）',
                     }))
                   })
-                  .catch(() => setState(s => ({ ...s, checking: false, saveError: '导出诊断失败' })))
+                  .catch(() => setState(s => ({ ...s, busy: '', saveError: '导出诊断失败' })))
               },
-            }, '导出诊断'),
+            }, controlLabel('export', state.busy)),
             h('button', {
               type: 'button', className: 'dshnotify-save',
+              disabled: state.busy !== '',
               onClick: () => {
+                setState(s => ({ ...s, busy: 'report' }))
                 void fetch(REPORT_PATH, { method: 'POST' })
                   .then(r => r.ok ? r.json() : null)
                   .then(d => {
                     if (d && d.url) { try { window.open(d.url, '_blank', 'noopener') } catch { /* ignore */ } }
-                    setState(s => ({ ...s, autoStatus: d && d.url ? '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）' : '生成报告链接失败' }))
+                    setState(s => ({ ...s, busy: '', autoStatus: d && d.url ? '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）' : '生成报告链接失败' }))
                   })
-                  .catch(() => setState(s => ({ ...s, saveError: '生成报告链接失败' })))
+                  .catch(() => setState(s => ({ ...s, busy: '', saveError: '生成报告链接失败' })))
               },
-            }, '报告问题'))),
+            }, controlLabel('report', state.busy)))),
         // 测试入口：发一条示例提醒，并把真实结果（成功 / 失败原因）回显出来
         state.enabled && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '发送测试通知'),
             h('div', { className: 'dshnotify-rowdesc' }, '立刻弹一条示例提醒，只用于确认通知链路')),
           h('button', {
-            type: 'button', className: 'dshnotify-save',
+            type: 'button', className: 'dshnotify-save', disabled: state.busy !== '',
             onClick: () => {
-              setState(s => ({ ...s, checking: true }))
+              setState(s => ({ ...s, busy: 'test' }))
               void fetch(TEST_ROUTE, { method: 'POST' })
                 .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
                 .then(d => {
                   const note = d && d.note ? d.note : (d && d.delivered ? '已发送' : '没有发出')
                   setState(s => ({
-                    ...s, checking: false, saveError: '',
+                    ...s, busy: '', saveError: '',
                     selfCheck: (d && d.check) || s.selfCheck,
                     autoStatus: '测试通知：' + note + ' @ ' + new Date().toLocaleTimeString(),
                   }))
                 })
-                .catch(() => setState(s => ({ ...s, checking: false, saveError: '测试通知发送失败' })))
+                .catch(() => setState(s => ({ ...s, busy: '', saveError: '测试通知发送失败' })))
             },
-          }, state.checking ? '发送中…' : '发送')),
+          }, controlLabel('test', state.busy))),
         // 类型 + 提示音合并成紧凑表格：一行 = 类型名 / 开关 / 提示音下拉（无重复说明文）
         state.enabled && h('div', { className: 'dshnotify-sec' }, '提醒类型与提示音'),
         state.enabled && h('div', { className: 'dshnotify-note' }, '⚠ 四类开关的语义是「关掉某一类才少一类」——把四个都关掉仍然是四类都提醒。要整体关闭请用上面的总开关'),
