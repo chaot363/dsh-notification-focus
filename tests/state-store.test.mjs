@@ -220,6 +220,29 @@ test('reset deletes persisted file, idempotent', async () => {
   assert.equal(await store.reset(), true, 'ENOENT is success')
 })
 
+// 13. typesMode（2026-11-30 语义变更）：默认 all；custom 往返不丢；非法值回退 all
+test('typesMode: default all, custom round-trips, invalid falls back to all', async () => {
+  assert.equal(DEFAULT_STATE.typesMode, 'all')
+  assert.equal(mergeDefaults({}).typesMode, 'all', '旧文件缺字段 → all（types=[] 仍是全开）')
+  assert.equal(validateState({ typesMode: 'custom' }).typesMode, 'custom')
+  assert.equal(validateState({ typesMode: 'bogus' }).typesMode, 'all', '非法值回退 all')
+  assert.equal(validateState({ typesMode: null }).typesMode, 'all')
+
+  // custom + 空数组（=四类都不提醒）必须原样往返，不能被默认值"补回全开"
+  const fs = createMemFs()
+  const store = createStateStore({ fs, path, filePath: TARGET, now: () => 1000 })
+  assert.equal(await store.save({ types: [], typesMode: 'custom' }), true)
+  const got = await store.load()
+  assert.equal(got.typesMode, 'custom')
+  assert.deepEqual(got.types, [])
+
+  // 旧配置（无 typesMode）读出来是 all + []，语义仍是"四类全开"
+  const legacyFs = createMemFs({ [TARGET]: JSON.stringify({ enabled: true, types: [] }) })
+  const legacy = await createStateStore({ fs: legacyFs, path, filePath: TARGET }).load()
+  assert.equal(legacy.typesMode, 'all')
+  assert.deepEqual(legacy.types, [])
+})
+
 // 12. 默认路径在仓库外，且可注入 filePath 覆盖
 test('default path is outside repo and injectable', () => {
   const p = resolveDefaultPath(path, { LOCALAPPDATA: 'C:\\Users\\T\\AppData\\Local' }, 'win32')

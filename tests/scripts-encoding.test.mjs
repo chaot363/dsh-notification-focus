@@ -81,3 +81,18 @@ test('toast 脚本不再现场编译 C#（用户机器上的历史失败根因�
   assert.ok(!toast.includes('Add-Type -TypeDefinition'), 'toast 脚本不许再现场编译')
   assert.ok(toast.includes('$env:DSH_TOAST_AUMID'), 'AUMID 必须由 Host 注入')
 })
+
+// ── 2026-11-30 用户模拟复核 P1-6：diagnose.ps1 与"零配置身份"设计对齐 ──────────
+test('diagnose.ps1：-Aumid 自动解析身份、递归扫描、历史字段 ts、默认真发需 -NoToast', () => {
+  const s = readScript('diagnose.ps1')
+  assert.ok(s.hasBom, 'diagnose.ps1 含中文，必须 UTF-8 with BOM')
+  assert.ok(s.text.includes('param([switch]$NoToast, [string]$Aumid'), '必须支持 -NoToast 与 -Aumid')
+  assert.ok(s.text.includes('-Recurse'), '开始菜单扫描必须递归（子目录里的快捷方式也要找到）')
+  assert.ok(s.text.includes('aumid-install.json'), '默认应先读插件安装标记里的实际身份')
+  assert.ok(s.text.includes('$_.ts'), '历史条目的时间字段是 ts（旧代码读 at → 时间列空白）')
+  assert.ok(!/\$_\s*\.at\b/.test(s.text), '不许再读不存在的 at 字段')
+  assert.ok(s.text.includes('-NoToast'), '文件头要写明默认会真发测试通知、-NoToast 可跳过')
+  assert.ok(s.text.includes('electron.app.DeepSeek Harness'), '宿主身份要作为自动解析的候选')
+  // 2026-11-30 复核 V9：示例值含空格，必须加引号，否则实测被拆成两个参数、只剩 electron.app.DeepSeek
+  assert.ok(s.text.includes('-Aumid "electron.app.DeepSeek Harness"'), '-Aumid 示例必须带引号')
+})

@@ -3,6 +3,10 @@
 // 为什么单独一个文件：这些判断是"自动化不误伤"的关键（不能覆盖别人的 DSH.lnk、
 // 不能在系统已经禁用通知时假装修好了），必须能脱离 PowerShell 单测。
 
+// Windows NotificationSetting 的真实枚举名集中放在 health.js，避免两处各写一份再漂移
+// （2026-11-30：旧代码把 DisabledByManifest 拼成 DisabledForManifest，漏判就是这么来的）。
+import { DISABLED_SETTINGS, NOTIFICATION_SETTINGS, isKnownSetting } from './health.js'
+
 /**
  * 解析 install-aumid.ps1 的标准输出。
  * 脚本契约（install-aumid.ps1 末尾）：
@@ -46,7 +50,9 @@ export function parseProtocolOutput(text) {
  *   （重跑会覆盖用户可能手动改过的图标/位置，也没必要）
  * - setting 明确是 DisabledForApplication / DisabledForUser / DisabledByGroupPolicy
  *   → 这是用户在系统里关的，或组策略关的，**不是我们能自动修的**，只报告
- * - 协议已经指向我们的处理程序 → 不重注册
+ * - DisabledByManifest：对未打包应用通常等价于"身份没被 Windows 完整识别"，重新注册有意义，
+ *   所以算可修（与 health 给的 REPAIR 动作一致，2026-11-30 用户模拟复核 P0-1）
+ * - 协议已经指向我们的处理程序 → 不重注册；但注册时写死的路径已不存在时也要重注册（P1-2）
  */
 export function decideRepairs(state) {
   const s = state || {}
@@ -55,17 +61,42 @@ export function decideRepairs(state) {
   // NoIdentity = CreateToastNotifier 返回 null：Windows 还不认这个身份。
   // 🔴 独立复核 P0：只有"快捷方式在"不够 —— 快捷方式在但翻译不成身份时，旧逻辑不重注册，
   // 健康判定又给绿色，用户就永远收不到通知。所以 NoIdentity 必须算"缺身份"。
-  const needsAumid = !hasShortcut || setting === 'NoIdentity'
-  const needsProtocol = !s.protocolOk
+  // MANIFEST 禁用与"未来新增的未知枚举"同理：重注册身份是我们唯一能做的动作，不能当成死路。
+  const repairableSystemSetting = setting === NOTIFICATION_SETTINGS.DISABLED_BY_MANIFEST
+    || !isKnownSetting(setting)
+  const needsAumid = !hasShortcut || setting === 'NoIdentity' || repairableSystemSetting
+  // needsAumid 的成因（2026-11-30 复核 V2）：'system' = 系统持续拒绝（manifest/未知枚举），
+  // 再注册不会变好，调用方要据此做"每进程只自动尝试一次"的护栏，避免每个 TTL 反复写注册表。
+  const needsAumidReason = repairableSystemSetting
+    ? 'system'
+    : setting === 'NoIdentity' ? 'no-identity' : (hasShortcut ? '' : 'missing')
+  // 协议文件已经被删/被搬走时，"字符串还匹配"不算数：必须重注册（否则点正文永远无反应还判绿）
+  const needsProtocol = !s.protocolOk || s.protocolTargetExists === false
   // NoIdentity = 还没注册过身份（CreateToastNotifier 返回 null），正是我们要自动补的情况
-  const blockedBySystem = !['Enabled', 'Unknown', 'NoIdentity'].includes(setting)
+  const blockedBySystem = DISABLED_SETTINGS.includes(setting) && !repairableSystemSetting
   return {
     needsAumid,
+    needsAumidReason,
     needsProtocol,
     blockedBySystem,
-    // 能自己修的：缺快捷方式、缺协议。被系统禁用的只能告诉用户去开。
+    // 能自己修的：缺快捷方式、缺协议、身份没被系统完整识别。被系统禁用的只能告诉用户去开。
     actionable: !blockedBySystem && (needsAumid || needsProtocol),
   }
+}
+
+/**
+ * 身份注册尝试的一次性护栏（2026-11-30 复核 V2）。
+ * 场景：setting=DisabledByManifest / 未来未知枚举时 decideRepairs 恒 needsAumid=true（这是对的，
+ * 重注册身份是唯一可修动作），但系统会持续拒绝 —— 不去护栏的话每个 SELF_TTL_MS(180s) 的
+ * 自动自检都会重跑 install-aumid.ps1（反复写 HKCU/开始菜单快捷方式），纯属折腾。
+ * 规则：'system' 成因在同一进程内只自动尝试一次；用户手动点「自动修复」(/repair, trigger='repair')
+ * 可以再试一次，但同样不会在一轮里循环。缺快捷方式 / NoIdentity 仍按旧逻辑自动补。
+ * @param {{reason?: string, trigger?: string, attempted?: boolean}} opts
+ */
+export function shouldAttemptAumidInstall({ reason = '', trigger = '', attempted = false } = {}) {
+  if (reason !== 'system') return true // 普通缺身份：自动补（旧行为）
+  if (trigger === 'repair') return true // 用户手动修复：允许再试一次
+  return !attempted // 系统持续拒绝：本进程只自动试一次
 }
 
 /**
@@ -99,11 +130,21 @@ export function describeSelfCheck(state, repair) {
       hint: '让 IT 放开「通知」策略，或换一台没有被策略限制的电脑',
     }
   }
-  if (setting === 'DisabledForManifest') {
+  if (setting === NOTIFICATION_SETTINGS.DISABLED_BY_MANIFEST) {
+    // 真实枚举名是 DisabledByManifest（旧代码拼错成 DisabledForManifest → 这条分支永远进不来）。
+    // 对未打包应用，重新注册身份通常能解决；所以不再说"链路正常"，而是指到修复/导出。
     return {
       ok: false, level: 'error',
-      text: '系统以「应用清单不允许」为由拒绝了通知（DisabledForManifest）',
-      hint: '先看「设置 → 系统 → 通知」里 DSH 是否被关闭；仍不行就运行插件目录里的 diagnose.ps1',
+      text: '系统以「应用清单不允许」为由拒绝了通知（' + setting + '）',
+      hint: '点「自动修复」重新注册一次通知身份；仍不行就点「导出诊断」把报告发给作者',
+    }
+  }
+  // 兜底：未来 Windows 新增枚举值时，绝不能落进最后的"链路正常"分支（P0-1 的同类风险）。
+  if (!isKnownSetting(setting)) {
+    return {
+      ok: false, level: 'error',
+      text: '系统以未知原因拒绝了通知（' + setting + '）',
+      hint: '点「自动修复」重新注册一次通知身份；若仍不行，点「导出诊断」把报告发给作者',
     }
   }
   if (s.error && !s.protocolOk && !s.shortcut) {
@@ -121,6 +162,15 @@ export function describeSelfCheck(state, repair) {
       ok: false, level: 'warn',
       text: '通知能弹，但点通知正文和按钮不会有反应（协议没注册）',
       hint: replacedText(repaired, 'protocol') || '点「自动修复」注册一次即可',
+    }
+  }
+  // 协议键还在、字符串也匹配，但注册时写入的绝对路径已不存在（升级/移动目录后的典型现场）：
+  // 点击会静默失败，所以不能算"链路正常"。
+  if (s.protocolTargetExists === false) {
+    return {
+      ok: false, level: 'warn',
+      text: '通知能弹，但点通知正文和按钮不会有反应（协议指向的文件已不存在）',
+      hint: replacedText(repaired, 'protocol') || '点「自动修复」重新注册一次协议即可',
     }
   }
   if (setting === 'Unknown') {

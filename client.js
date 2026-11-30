@@ -34,7 +34,7 @@ const ALL_KINDS = ['success', 'approval', 'needs-input', 'error']
 const KIND_LABELS = { success: '任务完成', approval: '需要批准', 'needs-input': '等你回答', error: '出错' }
 // 保存提示里显示中文名，别把内部字段名（sounds / quietStart …）直接抛给用户
 const FIELD_LABELS = {
-  enabled: '总开关', types: '提醒类型', sounds: '提示音', quiet: '静音时段', idleEnabled: '空闲提醒',
+  enabled: '总开关', types: '提醒类型', typesMode: '提醒类型', sounds: '提示音', quiet: '静音时段', idleEnabled: '空闲提醒',
   idleMs: '空闲时长', approvalGraceMs: '审批等待', alwaysNotify: '在场也提醒', clickEnabled: '点通知回 DSH',
   approvalButtons: '审批按钮', approveEnabled: '允许批准一次', ttsEnabled: '语音播报', ttsVoice: '播报音色',
   customSounds: '自定义音效', historyEnabled: '通知历史', mutedSessions: '会话免打扰', snoozeUntil: '临时静音',
@@ -57,7 +57,9 @@ function installSummary(install) {
   if (did.indexOf('osapp') >= 0) bits.push('已打开本应用的通知开关')
   if (did.indexOf('banner') >= 0) bits.push('已打开通知横幅')
   if (did.indexOf('global-on') >= 0) bits.push('已自动打开系统通知总开关')
-  if (install.ok) bits.push('真发了一条测试通知')
+  // 2026-11-30 复核 V8：install.ok 的语义已降级为"投递脚本退出码 0"（Windows 是否真的显示无法确认），
+  // 措辞必须与 health 的证据面一致，不能再说成"真发了一条"。
+  if (install.ok) bits.push('已尝试真发一条测试通知（系统是否显示无法确认）')
   if (!bits.length) return '本次没有需要改动的地方'
   return bits.join('、')
 }
@@ -106,6 +108,32 @@ function controlLabel(which, busy, primary) {
   if (which === 'export') return busy === 'export' ? '导出中…' : '导出诊断'
   if (which === 'report') return busy === 'report' ? '准备中…' : '报告问题'
   return ''
+}
+
+// ── 四类提醒开关语义（2026-11-30 用户拍板）─────────────────────────────────
+// 全关 = 四类都不提醒。三个状态：
+//   typesMode='all'    + types=[]      → 四类全开（旧默认，也是"全勾"后的归一键）
+//   typesMode='custom' + types=[...]   → 只提醒数组里的类型
+//   typesMode='custom' + types=[]      → 四类都不提醒（"全不勾"）
+// 向后兼容：老配置没有 typesMode 但 types 非空 = 当年的自定义白名单（Host 也这么解释）。
+// 抽成纯函数便于单测；allKinds 显式传入，避免依赖模块级常量（测试可直接调）。
+function typesSelection(s, allKinds) {
+  const kinds = Array.isArray(allKinds) ? allKinds : ALL_KINDS
+  const mode = s && s.typesMode === 'custom' ? 'custom' : 'all'
+  const types = s && Array.isArray(s.types) ? s.types : []
+  if (mode === 'custom') return new Set(types)
+  if (types.length > 0) return new Set(types) // 旧版自定义白名单兼容
+  return new Set(kinds) // all + 空 = 全开
+}
+
+/** 切换某一类；返回要写回 state 的 { typesMode, types }（全勾归一为 all+[]）。 */
+function toggleType(s, kind, allKinds) {
+  const kinds = Array.isArray(allKinds) ? allKinds : ALL_KINDS
+  const cur = typesSelection(s, kinds)
+  if (cur.has(kind)) cur.delete(kind); else cur.add(kind)
+  if (cur.size === kinds.length) return { typesMode: 'all', types: [] }
+  // 注意：全不勾也是 custom + []（= 四类都不提醒），不能归一成 all
+  return { typesMode: 'custom', types: kinds.filter(k => cur.has(k)) }
 }
 
 // 复制诊断文本：优先 clipboard API，失败退到 execCommand（Electron 里两条都可用）
@@ -543,7 +571,7 @@ window.__ModuleLoader__.load({
 
     // 设置页组件（React.createElement，不用 JSX）
     function SettingsView() {
-      const [state, setState] = React.useState({ enabled: true, types: [], sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, busy: '' })
+      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, busy: '' })
       // 兜底：任何请求 90 秒没回来（fetch 同步抛错、后端卡死）就放开按钮。
       // 只清"当时那个值"：前一次的计时器不能把后一次操作的 busy 清掉。
       React.useEffect(() => {
@@ -591,7 +619,7 @@ window.__ModuleLoader__.load({
           .then(d => { if (alive && d) setState(s => {
             const merged = {
             ...s,
-            enabled: d.enabled !== false, types: d.types || [], sounds: d.sounds || {}, choices: d.choices || [],
+            enabled: d.enabled !== false, types: d.types || [], typesMode: d.typesMode === 'custom' ? 'custom' : 'all', sounds: d.sounds || {}, choices: d.choices || [],
             idleEnabled: d.idleEnabled === true, idleSeconds: Math.max(1, Math.min(86400, Math.round(Number(d.idleMs) / 1000) || 60)),
             quietStart: d.quietStart || '', quietEnd: d.quietEnd || '',
             graceSeconds: Math.max(0, Math.min(60, Math.round(Number(d.approvalGraceMs) / 1000) || 0)),
@@ -603,8 +631,8 @@ window.__ModuleLoader__.load({
             mutedSessions: Array.isArray(d.mutedSessions) ? d.mutedSessions : (Array.isArray(s.mutedSessions) ? s.mutedSessions : []),
             voices: Array.isArray(s.voices) ? s.voices : [],
             historyItems: Array.isArray(s.historyItems) ? s.historyItems : [],
-            // 用户已在 GET 返回前改过这些字段，保留本地值
-            ...(dirtyRef.current ? { types: s.types, mutedSessions: s.mutedSessions } : {}),
+            // 用户已在 GET 返回前改过这些字段，保留本地值（typesMode 与 types 必须一起保留，否则语义错位）
+            ...(dirtyRef.current ? { types: s.types, typesMode: s.typesMode, mutedSessions: s.mutedSessions } : {}),
             loading: false, saved: false,
             }
             // 以磁盘值为自动保存基线，避免刚加载完就回写一次
@@ -632,7 +660,7 @@ window.__ModuleLoader__.load({
       // 自动保存：只提交"相对磁盘基线真正变化"的字段。两个设置入口同时开着时，
       // 未改过的那个实例不会用旧值覆盖另一个实例刚保存的新值（这是之前不生效的主因）。
       const configFields = (s) => ({
-        enabled: s.enabled, types: s.types, sounds: s.sounds,
+        enabled: s.enabled, types: s.types, typesMode: s.typesMode, sounds: s.sounds,
         idleEnabled: s.idleEnabled, idleMs: Math.max(1000, Math.min(86400000, Math.round(s.idleSeconds) * 1000)),
         quietStart: s.quietStart, quietEnd: s.quietEnd,
         approvalGraceMs: Math.max(0, Math.min(60000, Math.round(s.graceSeconds) * 1000)),
@@ -661,10 +689,22 @@ window.__ModuleLoader__.load({
         fetch(CONFIG_ROUTE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(changed) })
           .then(r => {
             if (!r.ok) throw new Error('HTTP ' + r.status)
+            // 2026-11-30 用户模拟复核 P1-5：Host 现在等落盘结果再响应。persisted=false 说明
+            // 设置没能写进磁盘（%LOCALAPPDATA% 只读/重定向/磁盘满/杀软锁文件），内存里生效但重启会丢。
+            // 旧版只写诊断日志，界面照旧显示"已保存" —— 这里必须让用户看到。
+            return r.json().catch(() => ({}))
+          })
+          .then(d => {
             baselineRef.current = { ...(baselineRef.current || {}), ...changed }
             autoSaveRef.current.last = configSignature(stateRef.current)
-            setState(s => ({ ...s, saved: true, saveError: '',
-              autoStatus: '已保存 ' + keys.map(k => FIELD_LABELS[k] || k).join('、') + ' @ ' + new Date().toLocaleTimeString() }))
+            if (d && d.persisted === false) {
+              setState(s => ({ ...s, saved: false, saveError: '设置没能写入磁盘（权限或空间不足），重启后可能丢失' }))
+            } else {
+              // types 和 typesMode 总是一起变，提示里只显示一次"提醒类型"
+              const labels = [...new Set(keys.map(k => FIELD_LABELS[k] || k))]
+              setState(s => ({ ...s, saved: true, saveError: '',
+                autoStatus: '已保存 ' + labels.join('、') + ' @ ' + new Date().toLocaleTimeString() }))
+            }
             // 🔴 审计 #5：空闲提醒的开关/阈值只在页面加载时读过一次，改了不生效（等于默认失效）。
             //    保存成功后广播一个本地事件，让焦点上报那半边立刻重读 config。
             try { window.dispatchEvent(new window.Event('dsh-notification:config-saved')) } catch { /* ignore */ }
@@ -704,16 +744,11 @@ window.__ModuleLoader__.load({
           if (!r.ok) throw new Error('HTTP ' + r.status)
         }).catch(() => setState(s => ({ ...s, saveError: '免打扰设置保存失败，请重试' })))
       }
-      // 内部约定：空数组 = 四类全开（Host 的 isTypeAllowed 就这么判）。
-      // UI 必须按这个语义渲染，否则默认"全开"会显示成四个都没勾，一勾就静默关掉另外三类。
-      const typesAll = (s) => Array.isArray(s.types) && s.types.length === 0
+      // 2026-11-30：类型开关语义改由 typesSelection/toggleType（模块级纯函数）决定；
+      // 全勾→all+[]，全不勾→custom+[]（=四类都不提醒），部分勾→custom+显式数组。
       const toggle = (k) => setState(s => {
         dirtyRef.current = true
-        const set = typesAll(s) ? new Set(ALL_KINDS) : new Set(s.types)
-        if (set.has(k)) set.delete(k); else set.add(k)
-        // 全选/全不选都归一为空数组（=全部提醒），避免误关三类
-        const next = set.size === 0 || set.size === ALL_KINDS.length ? [] : [...set]
-        return { ...s, types: next, saved: false }
+        return { ...s, ...toggleType(s, k, ALL_KINDS), saved: false }
       })
       const h = React.createElement
       // DSH 原生文件夹图标（与侧栏同一套 primitives 导出），当前工作区用蓝色 token。
@@ -893,13 +928,13 @@ window.__ModuleLoader__.load({
           }, controlLabel('test', state.busy))),
         // 类型 + 提示音合并成紧凑表格：一行 = 类型名 / 开关 / 提示音下拉（无重复说明文）
         state.enabled && h('div', { className: 'dshnotify-sec' }, '提醒类型与提示音'),
-        state.enabled && h('div', { className: 'dshnotify-note' }, '⚠ 四类开关的语义是「关掉某一类才少一类」——把四个都关掉仍然是四类都提醒。要整体关闭请用上面的总开关'),
+        state.enabled && h('div', { className: 'dshnotify-note' }, '四类都关 = 这四类都不提醒（不会退化成「全开」）；要连空闲提醒等一起关，请用上面的总开关'),
         ...(state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row', key: k },
           h('div', { className: 'dshnotify-rowtitle' }, KIND_LABELS[k] || k),
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
             h('select', { className: 'dshnotify-select', value: state.sounds[k] || 'Notification.IM', onChange: (e) => { const sound = e.target.value; setState(s => ({ ...s, sounds: { ...s.sounds, [k]: sound }, saved: false })); previewSound(sound) } },
               ...state.choices.map(c => h('option', { key: c, value: c }, SOUND_LABELS[c] || c))),
-            toggleSwitch(typesAll(state) || state.types.includes(k), () => toggle(k))))) : []),
+            toggleSwitch(typesSelection(state, ALL_KINDS).has(k), () => toggle(k))))) : []),
         // 静音时段 / 审批等待 / 在场也提醒：原来是环境变量，普通用户根本用不了，现在直接可配。
         h('div', { className: 'dshnotify-sec' }, '提醒时机'),
         h('div', { className: 'dshnotify-row' },

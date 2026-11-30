@@ -19,11 +19,13 @@ DSH Desktop 的 Windows 原生通知插件。四类事件弹成中文系统通�
 
 **第 1 步 · 装包**
 
-在 DSH 的插件管理页按包名安装：
+在 DSH 里点侧栏 **「插件」** → 页头 **「添加插件」** → 输入下面这行包名 → 安装：
 
 ```
-dsh-notification-focus
+dsh-notification-focus@0.5.9
 ```
+
+> **请带上 `@0.5.9`。** DSH 自带的 pnpm 11 默认开着供应链保护 `minimumReleaseAge=1440`：刚发布不到 24 小时的版本不会被解析，**发版后 24 小时内只写裸包名会装到旧版本**（旧版在全新机器上可能一条通知都不弹）。装完在插件页确认版本是 **0.5.9**；如果不是，卸载后按 `dsh-notification-focus@0.5.9` 重装。
 
 > ⚠️ 只跑 `npm i -g dsh-notification-focus` 不算装上。全局安装只是把文件放到机器上，插件必须装进 DSH 的 profile 才会被加载。
 
@@ -40,9 +42,9 @@ dsh-notification-focus
 
 DSH 设置 → 「通知提醒」，看**「通知状态」**那一行：
 
-- 绿色「通知链路正常」→ 成了；
-- 状态行下面会写清楚**用的是哪个身份、有没有改动系统设置**；
-- 黄色/红色会直接告诉你原因（例如"Windows 把 DSH 的通知横幅关掉了——通知只会进通知中心"），旁边那颗按钮就是入口：能自己修的是**「自动修复」**，必须你决定的给**「打开 Windows 通知设置」**，不确定时是「重新检查」；
+- 绿色「通知正常」→ 成了。完整文案是「通知正常：身份已注册，最近一次投递脚本没有报错（Windows 是否显示无法确认）」；装完还没真发过时是「安装时投递脚本没有报错…」。它只保证**投递脚本没报错**，Windows 到底显不显示插件确认不了——想看真实效果就点「发送测试通知」；
+- 状态行下面还会写**用的是哪个身份**（例如「使用 DSH 自带的 Windows 通知身份（没有注册新的通知身份、没有新建快捷方式）」）；安装自检卡片里则列出**这一次真正写了什么**；
+- 黄色/红色会直接告诉你原因（例如「这个应用的通知横幅被关掉了——通知只会进通知中心，不会在屏幕上弹出」），旁边那颗按钮就是入口：能自己修的是**「自动修复」**，要打开系统开关的是**「打开系统通知」**，必须你决定的给**「打开 Windows 通知设置」**，不确定时是「重新检查」；
 - 再点一下「发送测试通知」，会弹一条真通知并回显结果；失败会说明原因，不会假装成功。
 
 > 如果实际用的是 DSH 自己的通知身份，Windows「设置 → 系统 → 通知」里对应的是 **DeepSeek Harness** 这一项，插件不会替你改它。
@@ -50,13 +52,13 @@ DSH 设置 → 「通知提醒」，看**「通知状态」**那一行：
 <details>
 <summary><b>自动注册动了什么？不想让它自动做怎么办？</b></summary>
 
-**默认不会注册任何新身份。** 只有"找不到现成身份"时，才会调随包的两个脚本自己注册，行为和手动运行**完全一样**，只写 `HKCU`（当前用户，不需要管理员），共三处：
+**有现成的 DSH 通知身份时，什么都不写。** 只有"找不到现成身份"时，才会调随包的两个脚本自己注册，行为和手动运行**完全一样**，只写 `HKCU`（当前用户，不需要管理员），共三处：
 
 1. `HKCU\Software\Classes\AppUserModelId\DshNotification`（通知身份的显示名与图标）
 2. 开始菜单里一个 `DSH.lnk` 快捷方式（名字被占用时用 `DSH Notification.lnk`，绝不覆盖别人的）
 3. 安装标记 `%LOCALAPPDATA%\dsh-notification\aumid-install.json`（卸载时只删这里记录的路径）
 
-另外，当"本应用通知开关/横幅被关掉"且用的是**本插件自己的**身份时，插件会用 `reg.exe` 把这两项打开（只改这个应用条目，并在安装报告里写明）。
+另外，当"本应用通知开关/横幅被关掉"且用的是**本插件自己的**身份时，插件会用 `reg.exe` 把这两项打开（只改这个应用条目，并在安装报告里写明）。完整清单见下面的「[权限与系统影响](#权限与系统影响)」。
 
 关闭自动注册：设环境变量 `DSH_NOTIFICATION_NO_AUTOREG=1` 再重启 DSH，然后自己手动跑那两个脚本。
 
@@ -72,7 +74,7 @@ C:\Users\你\.dsh\profiles\desktop\node_modules\dsh-notification-focus
 
 不知道装到哪了，就在 DSH 设置 → 内置插件 → 本插件详情页看它的位置。
 
-另外两种拿到文件的方式：从 [Releases](https://github.com/chaot363/dsh-notification-focus/releases) 下载 `dsh-notification-focus-<版本>.tgz` 解压（解压出来的目录就是 `<安装目录>`）；或者把仓库里的 `plugins/dsh-notification` 用 `link:` 挂进 profile（本地开发用）。
+另外两种拿到文件的方式：从 [Releases](https://github.com/chaot363/dsh-notification-focus/releases) 下载附件 `dsh-notification-focus.tgz` 解压（只用来查看或取脚本；**安装请用上面的包名**，不要从解压目录安装——那样删掉目录后插件会失效）；或者把仓库里的 `plugins/dsh-notification` 用 `link:` 挂进 profile（本地开发用）。
 
 </details>
 
@@ -99,18 +101,18 @@ C:\Users\你\.dsh\profiles\desktop\node_modules\dsh-notification-focus
 | 设置 | 作用 |
 |---|---|
 | 启用通知 | 总开关 |
-| 提醒类型与提示音 | 四类通知各自开关，并选提示音（选中即试听） |
+| 提醒类型与提示音 | 四类通知各自的开关，并选提示音（选中即试听）。**四个都关 = 这四类都不提醒**（不是全开）；要整体关闭全部提醒（含空闲提醒）用上面的「启用通知」总开关 |
 | 静音时段 | 例如 `22:00-07:00`，留空表示不静音；支持跨午夜 |
 | 审批等待秒数 | 这段时间内已处理就不弹通知；设 0 关闭 |
 | 在场也提醒 | 你正看着会话时也弹系统通知；静音时段仍优先 |
 | 空闲提醒 | 一轮结束后一段时间没输入且无后台任务时提醒一次；每轮最多一次 |
-| 点通知回到 DSH | 点正文先把 DSH 切回前台，并尝试跳到对应会话；需先完成第 3 步 |
+| 点通知回到 DSH | 点正文先把 DSH 切回前台，并尝试跳到对应会话；点击协议在首次加载时自动注册（见第 2 步），无效时点设置页「自动修复」 |
 | 语音播报 | 通知时用中文读出摘要；开启后系统提示音不重复播放，可选本机已安装语音 |
 | 自定义音效文件 | 按通知类型填本地音频路径（支持中文）；留空用系统音，路径不合法会提示 |
 | 通知历史 | 记录提醒摘要（7 天 / 200 条），可查看、清空、开关 |
 | 🔔 会话免打扰 | 按工作区分组、默认折叠、点击展开；每个会话一个 🔔/🔕 开关 |
 | ✎ 命名 | 编辑当前会话名并写回 DSH；输入框显示 80 字节用量，超限会提示将被截断 |
-| 审批通知显示操作按钮 | 显示「拒绝 / 去 DSH 确认」两个按钮（需先完成第 3 步） |
+| 审批通知显示操作按钮 | 显示「拒绝 / 去 DSH 确认」两个按钮（点击协议在首次加载时自动注册，见第 2 步；无效点「自动修复」） |
 | 允许通知内「批准一次」（高级） | 默认关闭；开启且能看到实际命令时才显示批准按钮；该栏有小字风险须知 |
 
 **通知上的三个按钮**（协议注册后可用）：
@@ -128,21 +130,35 @@ C:\Users\你\.dsh\profiles\desktop\node_modules\dsh-notification-focus
 先做一个 5 秒判断：**按 `Win + A` 打开通知中心，看那条通知在不在里面。**
 
 - **在通知中心，但屏幕上没弹** → Windows 把横幅压掉了，插件其实已经发出去了。现在这几种情况插件自己就能查出来，并写在设置页「通知状态」里：
-  - 「**本应用的通知横幅被关掉了**」→ 点状态旁的「自动修复」（只改这个应用条目）；
-  - 「**Windows 正开着免打扰（专注助手）**」/「**屏幕锁着或会话无人**」→ 插件不会替你关勿扰，自行处理即可；
+  - 「**这个应用的通知横幅被关掉了——通知只会进通知中心，不会在屏幕上弹出**」→ 点状态旁的「自动修复」（只改这个应用条目）；
+  - 「**Windows 正开着免打扰（专注助手），通知只会进通知中心**」/「**屏幕锁着或会话无人，通知可能不显示**」→ 插件不会替你关勿扰，自行处理即可；
   - 正在跑全屏游戏或全屏视频时，Windows 会自动进勿扰，这是系统行为。
 - **通知中心里也没有** → 通知根本没被系统接受。按顺序查：① 设置页「通知状态」那一行说的是什么（它会直接给原因，并给对应的按钮）；② Windows「设置 → 系统 → 通知」里对应这一项是否被关闭——如果用的是 DSH 自带身份，名字是 **DeepSeek Harness**，点「打开 Windows 通知设置」可直接跳过去；③ 插件装完是否重启过 DSH；④ 你正看着那个会话——默认不打扰，想要也弹就打开「在场也提醒」；⑤ 安全软件是否拦了 `powershell.exe`。
 
-**想一次把证据收齐**：把仓库里的 [`diagnose.ps1`](diagnose.ps1) 下载下来，用 Windows PowerShell 跑一遍（`powershell.exe -NoProfile -ExecutionPolicy Bypass -File diagnose.ps1`）。它只读系统状态，会在旁边生成一个 `dsh-notification-diag-*.txt`，里面有：通知身份是否注册、Windows 对这个应用的判定（`ToastNotifier.Setting`）、通知开关的注册表值、**横幅开关 / 全局通知开关 / 系统免打扰状态**、插件版本与安装路径、最近的通知历史，以及一条真发的测试通知。
+**想一次把证据收齐**：优先用设置页的「导出诊断」——它把结论、探针、最近一次真实投递的报错拼成一段纯文本**复制到剪贴板**，不需要网络。也可以用随包的诊断脚本 `<安装目录>\diagnose.ps1`（完整路径的查法见上面的折叠说明）：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<安装目录>\diagnose.ps1"
+```
+
+它会在脚本旁边生成一个 `dsh-notification-diag-*.txt`，里面有：通知身份是否注册、Windows 对这个应用的判定（`ToastNotifier.Setting`）、通知开关的注册表值、**横幅开关 / 全局通知开关 / 系统免打扰状态**、插件版本与安装路径、最近的通知历史。**注意：它默认会真发一条测试通知**（用来确认整条链路），不想被打扰就加 `-NoToast` 跳过：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<安装目录>\diagnose.ps1" -NoToast
+```
+
+不带参数时脚本会自动判定当前用的通知身份；要检查指定的身份，加 `-Aumid "electron.app.DeepSeek Harness"`（值里**有空格就必须加引号**，否则会被拆成两个参数）。
+
+GitHub 上的同名文件只是下载备选；npm 包里已经带了这份脚本。
 
 **通知弹了，但点正文、点按钮没反应。**
-第 3 步的 `install-notify-protocol.ps1` 没跑，或者跑在别的用户下。跑完不需要重启，直接再试。
+说明点击协议自动注册没成功（点击要靠 `dshnotify://` 协议，它在首次加载时自动注册，见第 2 步），或者被别的用户/别的程序占了。先点设置页「通知状态」旁的「自动修复」；仍不行就看「通知状态」那一行给的原因（例如协议被别的程序占用、PowerShell 被拦）。
 
 **点了「批准一次」，请求并没有被放行。**
 令牌只有 120 秒，过期后再点只会切回 DSH。这是设计如此，不是 bug。
 
-**想彻底恢复系统原样？**
-看下面的「卸载」，两个卸载脚本会把注册的东西原样撤掉。
+**想恢复系统原样？**
+先按下面的「卸载」跑两个脚本撤销系统注册（**顺序很重要：脚本要在移除插件之前跑**）。设置和历史会留在 `%LOCALAPPDATA%\dsh-notification\`，想彻底删干净可手动删掉那个目录。
 
 ## 出问题时会发生什么（自动流程）
 
@@ -150,41 +166,47 @@ C:\Users\你\.dsh\profiles\desktop\node_modules\dsh-notification-focus
 
 | 你遇到的 | 插件会自动做的 | 你在设置页看到 |
 |---|---|---|
-| 缺通知身份，但 DSH 自己已有可用身份 | **直接复用**：不注册新身份、不建快捷方式、不改 DSH 的通知设置 | 绿色；「用的是 DSH 自带的通知身份」 |
-| 缺通知身份，且找不到可用身份 | 注册本插件自己的身份（只写 HKCU，不需要管理员） | 绿色；「本次已自动修复」 |
-| 没注册 `dshnotify://` 协议 | 同上，自动注册 | 黄色 + 「自动修复」按钮 |
-| 系统关掉了本应用通知 | 用 `reg.exe` 直接打开（只动 HKCU 下本应用那几项） | 绿色；「本次已自动修复：系统通知开关」 |
-| **本应用的通知横幅被关掉** | 同上，顺带把 `ShowBanner` 打开（只动本应用） | 绿色；否则红色 + 「自动修复」 |
-| **全局通知总开关被关** | 不静默改（影响整机），给一键「打开系统通知」按钮 | 红色 + 一键按钮 |
-| **免打扰 / 专注助手开着** | **不改**（那是用户的意图），如实说明 | 黄色：通知只会进通知中心 |
-| **屏幕锁着 / 会话无人** | 不猜，如实说明 | 黄色 |
-| 组策略 / 系统级禁用 | 改不了（HKLM 需管理员），如实报告 | 红色：组策略禁止 |
-| PowerShell 被安全软件或组策略拦 | 先探一次，拦了就不再瞎跑注册脚本 | 红色：系统不允许调用 PowerShell |
-| 真发失败 | 记下退出码和报错，连续失败会累计 | 红色 + 底层报错原文 + 「导出诊断」 |
-| 配置看着对、但还没真发过 | 不报"正常"，而是提示验证 | 黄色：还没真发过，点「发送测试通知」 |
+| 缺通知身份，但 DSH 自己已有可用身份 | **直接复用**：不注册新身份、不建快捷方式、不改 DSH 的通知设置 | 绿色「通知正常…」；下面一行写「使用 DSH 自带的 Windows 通知身份（没有注册新的通知身份、没有新建快捷方式）」 |
+| 缺通知身份，且找不到可用身份 | 注册本插件自己的身份（只写 HKCU，不需要管理员） | 绿色「通知正常…」；安装自检卡片写「已注册通知身份」 |
+| 没注册 `dshnotify://` 协议 | 同上，自动注册 | 黄色「通知能弹，但点正文/点按钮不会有反应（协议没注册）」+「自动修复」 |
+| 系统关掉了本应用通知 | 用 `reg.exe` 直接打开（只动 HKCU 下本应用那几项） | 绿色「通知正常…」；安装自检卡片写「已打开本应用的通知开关」 |
+| **本应用的通知横幅被关掉** | 同上，顺带把 `ShowBanner` 打开（只动本应用） | 绿色「通知正常…」；修不好时红色「这个应用的通知横幅被关掉了——通知只会进通知中心，不会在屏幕上弹出」+「自动修复」 |
+| **全局通知总开关被关** | 首次安装时若此前从未成功投递过，会**自动打开一次**（结果记进安装自检报告）；之后不再静默改，只给一键「打开系统通知」按钮 | 绿色（首装自动打开；安装自检卡片写「已自动打开系统通知总开关」）或红色「Windows 的全局通知开关被关掉了，任何应用都不会弹」+「打开系统通知」 |
+| **免打扰 / 专注助手开着** | **不改**（那是用户的意图），如实说明 | 黄色「Windows 正开着免打扰（专注助手），通知只会进通知中心」 |
+| **屏幕锁着 / 会话无人** | 不猜，如实说明 | 黄色「屏幕锁着或会话无人，通知可能不显示」 |
+| 组策略 / 系统级禁用 | 改不了（HKLM 需管理员），如实报告 | 红色「系统层面禁止了通知（DisabledByGroupPolicy）」 |
+| **系统以「应用清单不允许」拒绝通知（罕见）** | 本插件自有身份已注册就直接切换过去；未注册才注册一次（每个进程只自动试一次，避免反复写注册表）；手动「自动修复」可再试一次 | 红色「系统以「应用清单不允许」为由拒绝了通知（DisabledByManifest）」+「自动修复」「导出诊断」 |
+| PowerShell 被安全软件或组策略拦 | 先探一次，拦了就不再瞎跑注册脚本 | 红色「系统不允许插件调用 PowerShell，通知发不出去」 |
+| 真发失败 | 记下退出码和报错，连续失败会累计 | 红色「通知发不出去：最近一次发送失败…」+ 底层报错原文 +「导出诊断」 |
+| 配置看着对、但还没真发过 | 不报"正常"，而是提示验证 | 黄色「配置看着正常，但还没真发过一条通知」+「发送测试通知」 |
 
 **用 DSH 自带身份时，插件绝不替你做决定**：如果你把「DeepSeek Harness」的通知关了，插件不会去改回来（那会连带影响 DSH 自己的通知），而是改用**自己注册的身份**，只影响插件这一条；实在改不了的情况给「打开 Windows 通知设置」按钮，让你自己点。
 
-**装完第一次启动就把活干完**：解析通知身份 → 补协议 / 必要开关 → **真发一条测试通知**验证整条链路 → 写一份安装报告。设置页会留一份「✅ 安装自检已完成」，说明用的是哪个身份、**这一次具体写了什么**（例如补注册了点击协议），点「知道了」收起。如果第一次没通过（例如系统当时还没认出刚注册的身份），会在之后 10 分钟内、最多 3 次重试，而不是一次失败就永久放弃。
+**装完第一次启动就把活干完**：解析通知身份 → 补协议 / 必要开关 → **真发一条测试通知**验证整条链路 → 写一份安装报告。设置页会留一份「✅ 安装自检已完成」（没通过时标题是「⚠️ 安装自检没通过，但下面这些已经动过了」），说明用的是哪个身份、**这一次具体写了什么**（例如「已注册点击协议」、或检测到系统通知总开关关着时「已自动打开系统通知总开关」），点「知道了」收起。如果第一次没通过（例如系统当时还没认出刚注册的身份），会在之后 10 分钟内、最多 3 次重试，而不是一次失败就永久放弃。
 
-**错误会直接出现在你眼前**，不用去设置页找：界面右下角会浮出一条窄卡片（只在真出错时出现），写着原因，带「自动修复 / 打开 Windows 通知设置 / 导出诊断 / 关闭」。关掉后同一类问题不再打扰，换了新问题才再出现。
+**错误会直接出现在你眼前**，不用去设置页找：界面右下角会浮出一条窄卡片（只在真出错时出现），写着原因，带「自动修复（或「打开系统通知」）/「打开 Windows 通知设置」/「导出诊断」/「报告问题」/「关闭」；点「报告问题」会打开 GitHub 新建 issue，诊断内容已预填，确认后提交即可。关掉后同一类问题不再打扰，换了新问题才再出现。
 
-**每个状态都配了「下一步点哪个按钮」**：自动修复 / 发送测试 / 导出诊断。点「导出诊断」会把结论、探针、最近一次真实投递的报错拼成一段纯文本**复制到剪贴板**，直接粘给作者就能定位——不含通知正文、不含会话 id、不发网络请求。
+**每个状态都配了「下一步点哪个按钮」**：自动修复 / 发送测试通知 / 打开系统通知 / 打开 Windows 通知设置 / 导出诊断（都不适用时才是「重新检查」）。点「导出诊断」会把结论、探针、最近一次真实投递的报错拼成一段纯文本**复制到剪贴板**，直接粘给作者就能定位——不含通知正文、不含会话 id、不发网络请求。
 
 插件自己的诊断日志（不含正文）在 `%TEMP%\dsh-notification-delivery.log`，只在投递失败时追加。
 
+## 权限与系统影响
 
-插件在**首次加载时会自动调用**这两个注册脚本（可用 `DSH_NOTIFICATION_NO_AUTOREG=1` 关掉后手动跑）。它们都以当前用户身份运行，只写 `HKCU`，**不需要管理员权限**。改动只有三处：
+**不需要管理员权限。** 插件加载时先看机器上有没有现成的 DSH 通知身份，写入量由这个判断决定：
 
-1. 写入本插件的通知身份条目（显示名称 + 图标路径）。
-2. 在「开始菜单 → 程序」建一个名为 `DSH` 的快捷方式（若该名字已被占用，改用 `DSH Notification`），让 Windows 识别通知身份。
-3. 系统通知设置里因此出现 **DSH** 这一项，可随时关闭。
+- **有现成的 DSH 通知身份**（正常桌面安装的 DSH 都有）：**直接复用，不写任何东西**——不注册新身份、不建快捷方式、不改 DSH 的通知设置。Windows「设置 → 系统 → 通知」里对应的是 **DeepSeek Harness** 这一项。
+- **只有找不到可用身份时**，才调用随包的两个注册脚本（可用 `DSH_NOTIFICATION_NO_AUTOREG=1` 关掉后手动跑），只写 `HKCU`（当前用户），共三处：
+  1. 写入本插件的通知身份条目（显示名称 + 图标路径）；
+  2. 在「开始菜单 → 程序」建一个名为 `DSH` 的快捷方式（若该名字已被占用，改用 `DSH Notification`），让 Windows 识别通知身份；系统通知设置里因此出现 **DSH** 这一项，可随时关闭；
+  3. 在 `%LOCALAPPDATA%\dsh-notification\aumid-install.json` 记一份安装标记（记录自己建的快捷方式路径；**卸载时只删这里记录的路径**，不会误删别人的 `DSH.lnk`，会在输出里打 `KEPT=`）。
 
-脚本还会在 `%LOCALAPPDATA%\dsh-notification\aumid-install.json` 记一份安装标记，记录自己建的快捷方式路径；**卸载时只删这里记录的路径**，不会误删别人的 `DSH.lnk`（会在输出里打 `KEPT=`）。两个脚本都可以重复运行，结果一致。
+此外，只在对应的必要情况下才写：
 
-第 3 步的协议注册会额外注册 `dshnotify://`，指向插件目录里的按钮处理程序，卸载脚本会撤销它。
+- **补 `dshnotify://` 协议**（点通知按钮要用）：同样在首次加载时自动注册，指向插件目录里的按钮处理程序；卸载脚本会撤销它。
+- **打开被系统关掉的本应用通知开关 / 横幅**：只在用的是本插件自己的身份时，用 `reg.exe` 改 `HKCU` 下本应用那几项，并在安装报告里写明。
+- **首次安装时打开被关掉的全局通知总开关**：仅在"全局真的关着、这台机器此前从未成功投递过、本次安装还没自动开过"三个条件同时成立时，自动打开**一次**，结果写进设置页「安装自检已完成」卡片；之后不会再次静默改（只给「打开系统通知」按钮）。你随时可以在 Windows 设置里把它关回去。
 
-脚本不读取凭据、不访问网络、不修改其他插件或系统设置。
+脚本不读取凭据、不访问网络、不修改其他插件或系统设置；两个脚本都可以重复运行，结果一致。
 
 ## 隐私与安全提示（请知情后再开）
 
@@ -213,22 +235,24 @@ C:\Users\你\.dsh\profiles\desktop\node_modules\dsh-notification-focus
 
 ## 卸载
 
-1. 在 DSH 插件管理页禁用并移除 `dsh-notification-focus`，重启 DSH。
-2. 撤销通知身份注册：
+**先跑脚本，再移除插件。** 两个卸载脚本就放在插件目录里；如果先在插件页把插件移除，目录会被删掉，脚本也就没了，只能重新下载。
+
+1. **先撤销系统注册（必须在移除插件之前）**。`<安装目录>` 的查法见上面的折叠说明（一般是 `%USERPROFILE%\.dsh\profiles\<你的 profile>\node_modules\dsh-notification-focus`，也可以在插件详情页看位置）。如果插件已被移除、目录已经没了，从 [Releases](https://github.com/chaot363/dsh-notification-focus/releases) 下载 `dsh-notification-focus.tgz` 解压，用解压出来目录里的脚本。
 
    ```powershell
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<安装目录>\uninstall-aumid.ps1"
-   ```
-
-   它只删自己创建的（或安装标记里记录的）快捷方式、通知身份注册表和安装标记。
-
-3. 撤销协议注册（若做过第 3 步）：
-
-   ```powershell
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<安装目录>\uninstall-notify-protocol.ps1"
    ```
 
-4. 删掉插件目录。卸载脚本不动你的凭据、配置或其他插件。
+   第一条只删自己创建的（或安装标记里记录的）快捷方式、通知身份注册表和安装标记；第二条撤销 `dshnotify://` 协议（若协议已注册）。
+
+2. **再在 DSH 插件管理页「禁用并移除」`dsh-notification-focus`。**
+
+3. **完全重启 DSH。**
+
+4. **设置和历史仍保留在 `%LOCALAPPDATA%\dsh-notification\`**（`settings.json`、`history.json`、`first-run.json`）。想彻底清干净就手动删掉这个目录；不删的话，重装后旧设置还在。卸载脚本不动你的凭据、配置或其他插件。
+
+> ⚠️ **别先移除插件再跑脚本**：脚本随目录一起被删，命令会报"找不到文件"，`dshnotify://` 协议和通知身份就留在系统里了。
 
 ## 许可与第三方组件
 
@@ -238,6 +262,6 @@ C:\Users\你\.dsh\profiles\desktop\node_modules\dsh-notification-focus
 
 ## English summary
 
-Native Windows toast notifications for DSH Desktop: task finished, approval needed, waiting for your input, and errors — plus an optional idle reminder, a local history of alert summaries, per-session mute, and opt-in buttons on approval toasts (reject / focus DSH / approve once behind a single-use 120-second token that ships disabled). Windows only, no admin rights needed.
+Native Windows toast notifications for DSH Desktop: task finished, approval needed, waiting for your input, and errors — plus an optional idle reminder, a local history of alert summaries, per-session mute, and opt-in buttons on approval toasts (reject / focus DSH / approve once behind a single-use 120-second token that ships disabled). The four per-type switches behave like plain toggles: turning all four off mutes those four alert types — use the master switch to turn every reminder off. Windows only, no admin rights needed.
 
-Two steps: install by package name in DSH's plugin page, then restart DSH — on first load the plugin registers its notification identity and the `dshnotify://` protocol by itself (no manual PowerShell needed), so toasts appear and clicks work. The settings page then shows a one-line verdict with a test button. Full documentation above is in Chinese.
+Two steps: install **`dsh-notification-focus@0.5.9`** in DSH's plugin page (pin the version — DSH's bundled pnpm 11 defaults to `minimumReleaseAge=1440`, so a bare package name can resolve an older release within 24 hours of a publish), then restart DSH — on first load the plugin reuses DSH's own notification identity when one exists (no writes at all), and otherwise registers its own identity plus the `dshnotify://` protocol by itself (no manual PowerShell needed), so toasts appear and clicks work. The settings page then shows a one-line verdict with a test button. To uninstall, run the two bundled uninstall scripts **before** removing the plugin from DSH. Full documentation above is in Chinese.

@@ -63,6 +63,15 @@ ck('type allowed null = all', t.isTypeAllowed('approval', null) === true);
 ck('type allowed empty set = all', t.isTypeAllowed('error', new Set()) === true);
 ck('type allowed in set', t.isTypeAllowed('approval', new Set(['approval', 'success'])) === true);
 ck('type blocked not in set', t.isTypeAllowed('needs-input', new Set(['approval', 'success'])) === false);
+// 2026-11-30 用户拍板新语义：custom = 只看 types（空数组 = 四类都不提醒）；all+空 = 全开。
+ck('custom empty = none allowed', t.isTypeAllowed('success', new Set(), 'custom') === false);
+ck('custom empty blocks every kind', ['success','approval','needs-input','error'].every(k => t.isTypeAllowed(k, new Set(), 'custom') === false));
+ck('custom set allows member', t.isTypeAllowed('error', new Set(['error']), 'custom') === true);
+ck('custom set blocks non-member', t.isTypeAllowed('success', new Set(['error']), 'custom') === false);
+ck('custom null fails closed', t.isTypeAllowed('success', null, 'custom') === false);
+ck('all + empty = every kind', ['success','approval','needs-input','error'].every(k => t.isTypeAllowed(k, new Set(), 'all') === true));
+// 向后兼容：0.5.8 及更早没有 typesMode，非空 types 视作自定义白名单
+ck('legacy non-empty whitelist still works', t.isTypeAllowed('success', new Set(['success']), 'all') === true && t.isTypeAllowed('error', new Set(['success']), 'all') === false);
 
 // 9. per-event 音效（audioFor）
 ck('audio success', t.audioFor('success') === 'Notification.IM');

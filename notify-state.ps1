@@ -5,7 +5,7 @@
 #  process enumeration silently returned 0. Keep this file 7-bit.)
 # Fields: aumid, shortcut, shortcutConflict, setting, toastEnabled, appEnabled,
 #         appShowBanner, globalToastsEnabled, quns, qunsName,
-#         protocolCommand, protocolOk, psVersion, osBuild, sessionName, sessionId,
+#         protocolCommand, protocolOk, protocolTargetExists, psVersion, osBuild, sessionName, sessionId,
 #         explorerInSession, languageMode, error
 #
 # -Aumid lets the caller probe another notification identity without editing this file.
@@ -57,6 +57,7 @@ $r = [ordered]@{
   qunsName         = $null
   protocolCommand  = $null
   protocolOk       = $false
+  protocolTargetExists = $null
   psVersion        = $PSVersionTable.PSVersion.ToString()
   osBuild          = $osBuild
   sessionName      = $env:SESSIONNAME
@@ -185,10 +186,29 @@ try {
 } catch { }
 if ($r.protocolCommand) { $r.protocolOk = [bool]($r.protocolCommand -match 'notify-action-hidden\.vbs|notify-action-handler\.ps1') }
 
+# 5b) Does the command's target file still exist?
+#     protocolOk only pattern-matches the string. install-notify-protocol.ps1 writes the ABSOLUTE
+#     path that existed at install time; after an upgrade / directory move that file can be gone
+#     while the string still matches -> clicking the toast body/buttons silently does nothing, yet
+#     the probe (and everything downstream) still looks green (2026-11-30 user-simulation P1-2).
+#     null = path could not be parsed (or field absent in old output) -> consumers keep old behaviour.
+try {
+  $r.protocolTargetExists = $null
+  if ($r.protocolCommand) {
+    $targetMatch = [regex]::Match($r.protocolCommand, '"([^"]*notify-action-(?:hidden\.vbs|handler\.ps1))"')
+    if (-not $targetMatch.Success) {
+      $targetMatch = [regex]::Match($r.protocolCommand, '([A-Za-z]:\\[^"]*notify-action-(?:hidden\.vbs|handler\.ps1))')
+    }
+    if ($targetMatch.Success) {
+      $r.protocolTargetExists = [bool](Test-Path -LiteralPath $targetMatch.Groups[1].Value)
+    }
+  }
+} catch { $r.protocolTargetExists = $null }
+
 # Always one line of valid JSON. If serialization ever hiccups, emit the full shape anyway
 # so the caller gets a parseable object with an error instead of nothing at all.
 try {
   $r | ConvertTo-Json -Compress -ErrorAction Stop
 } catch {
-  '{"aumid":"' + $Aumid + '","shortcut":null,"shortcutConflict":false,"setting":"Unknown","toastEnabled":null,"appEnabled":null,"appShowBanner":null,"globalToastsEnabled":null,"quns":null,"qunsName":null,"protocolCommand":null,"protocolOk":false,"psVersion":"","osBuild":null,"sessionName":null,"sessionId":null,"explorerInSession":false,"languageMode":null,"error":"json-serialize-failed"}'
+  '{"aumid":"' + $Aumid + '","shortcut":null,"shortcutConflict":false,"setting":"Unknown","toastEnabled":null,"appEnabled":null,"appShowBanner":null,"globalToastsEnabled":null,"quns":null,"qunsName":null,"protocolCommand":null,"protocolOk":false,"protocolTargetExists":null,"psVersion":"","osBuild":null,"sessionName":null,"sessionId":null,"explorerInSession":false,"languageMode":null,"error":"json-serialize-failed"}'
 }

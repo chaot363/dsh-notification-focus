@@ -2,7 +2,7 @@
 
 // 设计目标（详见 docs/SETTINGS-PERSISTENCE.md）：
 //   1. 绝不 throw：文件损坏、权限不足、路径不对一律回退默认值/当前值；
-//   2. 只存白名单字段（enabled/types/sounds/quiet/snoozeUntil/mutedSessions），不存任何凭据；
+//   2. 只存白名单字段（enabled/types/typesMode/sounds/quiet/snoozeUntil/mutedSessions），不存任何凭据；
 //   3. 原子写：临时文件 + rename，且写入串行化，不留半截 JSON；
 //   4. 严格 schema：逐字段校验，非法字段单独丢弃，不整份作废；
 //   5. 默认不接入：本模块只提供能力，集成指引写文档，index.js 保持原样。
@@ -25,6 +25,9 @@ export const SOUND_CHOICES = Object.freeze([
 export const DEFAULT_STATE = Object.freeze({
   enabled: true,
   types: [],
+  // 类型开关语义（2026-11-30 用户拍板）：'all' = 四类全开（旧默认）；'custom' = 只看 types，
+  // types=[] 表示四类都不提醒。缺省/非法值一律按 'all' 处理，保证旧配置升级后仍是全开。
+  typesMode: 'all',
   sounds: Object.freeze({
     success: 'Notification.IM',
     approval: 'Notification.Reminder',
@@ -107,8 +110,13 @@ export function validateState(state) {
         types.push(t)
       }
     }
-    out.types = types // 空数组合法（= 全开），保留以免被默认值覆盖
+    out.types = types // 空数组合法（= 全开/全关，取决于 typesMode），保留以免被默认值覆盖
   }
+
+  // 类型开关语义：只接受 'all'|'custom'。缺省（旧文件）不写入 → mergeDefaults 补 'all'（旧语义）；
+  // 非法值按约束回退 'all'，绝不因为一个坏值让用户的通知突然全关。
+  if (state.typesMode === 'all' || state.typesMode === 'custom') out.typesMode = state.typesMode
+  else if (state.typesMode !== undefined) out.typesMode = 'all'
 
   // 🔔 按会话免打扰：只接受 sessionId 形状的字符串，非法元素单独丢弃、去重、最多 200 个。
   if (Array.isArray(state.mutedSessions)) {
@@ -178,6 +186,7 @@ export function mergeDefaults(partial) {
     version: SCHEMA_VERSION,
     enabled: clean.enabled !== undefined ? clean.enabled : DEFAULT_STATE.enabled,
     types: clean.types !== undefined ? clean.types.slice() : DEFAULT_STATE.types.slice(),
+    typesMode: clean.typesMode !== undefined ? clean.typesMode : DEFAULT_STATE.typesMode,
     sounds: clean.sounds !== undefined ? { ...clean.sounds } : { ...DEFAULT_STATE.sounds },
     quiet: clean.quiet !== undefined ? { ...clean.quiet } : { ...DEFAULT_STATE.quiet },
     snoozeUntil: clean.snoozeUntil !== undefined ? clean.snoozeUntil : DEFAULT_STATE.snoozeUntil,

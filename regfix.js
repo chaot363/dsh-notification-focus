@@ -109,7 +109,8 @@ export function shouldAutoFixGlobal(probe, { enabled = true, everDelivered = fal
   if (everDelivered) return false
   if (marker && marker.globalFixedAt) return false
   const setting = String(probe?.setting || '')
-  if (setting === 'DisabledByGroupPolicy' || setting === 'DisabledForManifest') return false // 改不动
+  // 真实枚举名是 DisabledByManifest（旧代码拼错成 DisabledForManifest 导致这条永远不生效）
+  if (setting === 'DisabledByGroupPolicy' || setting === 'DisabledByManifest') return false // 改不动
   if (setting === 'DisabledForUser') return true
   if (probe && probe.toastEnabled === 0) return true
   return false

@@ -2,16 +2,24 @@
 #
 # 用法（必须用 Windows PowerShell 5.1，不要用 PowerShell 7）：
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File <本文件>
-# 想跳过"发一条测试通知"这一步：
+# ⚠ 默认会**真发一条测试通知**（第 6 节，这是诊断的一部分，会真的弹一次窗）。
+#   不想被打扰 / 不方便弹窗时加 -NoToast 跳过这一步：
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File <本文件> -NoToast
+# 身份默认自动判定：先读插件安装标记，再看开始菜单里的 DSH 快捷方式，最后退回 DshNotification。
+# 要检查别的身份可显式指定（与 notify-state.ps1 的 -Aumid 同一套语义；值里有空格，**必须加引号**，
+# 否则会被拆成两个参数、只拿到 electron.app.DeepSeek）：
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File <本文件> -Aumid "electron.app.DeepSeek Harness"
 #
 # 它只读系统状态，唯一的写操作是：在脚本旁边生成一个 dsh-notification-diag-*.txt。
-# 不发网络请求、不读凭据、不改注册表。
+# 不发网络请求、不读凭据、不改注册表（发测试通知只是调用系统 API，不写注册表）。
 
-param([switch]$NoToast)
+param([switch]$NoToast, [string]$Aumid = '')
 
 $ErrorActionPreference = 'Continue'
-$AUMID = 'DshNotification'
+# $Aumid（大小写不敏感，即 $AUMID）来自 -Aumid 参数；为空时在第 3 节按
+# 插件安装标记 / DSH 快捷方式 / 默认值 的顺序自动解析（0.5.6 起默认用 DSH 自带身份，
+# 写死 DshNotification 会把正常用户误诊成"身份未注册"）。不要在这里重新赋值，否则会覆盖参数。
+$AumidSource = ''
 $script:Lines = New-Object System.Collections.ArrayList
 
 function Say([string]$text) { [void]$script:Lines.Add($text); Write-Host $text }
@@ -76,7 +84,6 @@ if ($found.Count -eq 0) {
 }
 
 Section '3. 通知身份（AUMID）'
-Say ("要找的 AUMID: " + $AUMID)
 $startMenus = @(
   (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'),
   (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs')
@@ -86,7 +93,10 @@ try {
   $shell = New-Object -ComObject Shell.Application
   foreach ($dir in $startMenus) {
     if (-not (Test-Path $dir)) { continue }
-    Get-ChildItem $dir -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {
+    # -Recurse（2026-11-30 用户模拟复核 P1-6）：快捷方式可能在子目录里
+    # （例如 Programs\DeepSeek Harness\），非递归扫描会把正常用户误报成"身份未注册"，
+    # 再把人引去跑 install-aumid.ps1、多注册一个身份。notify-state.ps1 也是递归的。
+    Get-ChildItem $dir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
       try {
         $item = $shell.Namespace($_.DirectoryName).ParseName($_.Name)
         $id = $item.ExtendedProperty('System.AppUserModel.ID')
@@ -95,6 +105,29 @@ try {
     }
   }
 } catch { Say ('读快捷方式失败: ' + $_.Exception.Message) }
+
+# 身份解析：-Aumid 优先；否则插件安装标记（最可信的"实际身份"）；再否则开始菜单里的
+# DSH 身份线索；全都没有才退回 DshNotification。
+if (-not $AUMID) {
+  $markerFile = Join-Path (Join-Path $env:LOCALAPPDATA 'dsh-notification') 'aumid-install.json'
+  if (Test-Path -LiteralPath $markerFile) {
+    try {
+      $mk = Get-Content -LiteralPath $markerFile -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($mk.aumid) { $AUMID = [string]$mk.aumid; $AumidSource = '插件安装标记 ' + $markerFile }
+    } catch { }
+  }
+  if (-not $AUMID) {
+    foreach ($hint in @('electron.app.DeepSeek Harness', 'com.deepseek.dsh', 'ai.deepseek.dsh.desktop')) {
+      $hit = $hits | Where-Object { $_.AppId -eq $hint } | Select-Object -First 1
+      if ($hit) { $AUMID = [string]$hit.AppId; $AumidSource = '开始菜单里的 DSH 快捷方式'; break }
+    }
+  }
+  if (-not $AUMID) { $AUMID = 'DshNotification'; $AumidSource = '默认值（没找到插件标记或 DSH 快捷方式）' }
+} else {
+  $AumidSource = '-Aumid 参数'
+}
+Say ('要检查的 AUMID: ' + $AUMID + '（来源：' + $AumidSource + '）')
+Say ('开始菜单共找到 ' + @($hits).Count + ' 个带 AppUserModelID 的快捷方式（递归扫描）')
 
 $match = $hits | Where-Object { $_.AppId -eq $AUMID }
 if ($match) {
@@ -210,7 +243,7 @@ if (Test-Path $historyFile) {
     $h = Get-Content $historyFile -Raw -Encoding UTF8 | ConvertFrom-Json
     $items = if ($h.PSObject.Properties.Name -contains 'entries') { $h.entries } elseif ($h.PSObject.Properties.Name -contains 'items') { $h.items } else { $h }
     Say ('  条数: ' + @($items).Count)
-    @($items) | Select-Object -First 3 | ForEach-Object { Say ('  ' + $_.at + '  ' + $_.kind + '  ' + $_.title) }
+    @($items) | Select-Object -First 3 | ForEach-Object { Say ('  ' + $_.ts + '  ' + $_.kind + '  ' + $_.title) }
   } catch { Say '  解析失败: ' + $_.Exception.Message }
 } else {
   KV '历史文件' ($historyFile + '  (不存在)')

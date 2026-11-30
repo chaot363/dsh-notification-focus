@@ -74,3 +74,29 @@ test('test route is read-only: no ensureNotificationReady, only the read-only pr
   // 冷启动身份竞态：探针前先解析身份，否则探的 AUMID 和发的 AUMID 可能不一致
   assert.ok(seg.includes('ensureIdentity'), '/test 探针前要先定身份')
 })
+
+// ── 2026-11-30 task-12：/test 的"身份没生效"归因必须分原因，不能一律说"系统开关关闭" ──
+test('/test 归因：按不同原因给不同文案（未知枚举 ≠ 系统开关关闭）', () => {
+  const reason = mod.identityFailureReason
+  assert.equal(typeof reason, 'function', 'index.js 要导出纯函数 identityFailureReason 便于锁定归因')
+
+  assert.equal(reason({ shortcut: null, setting: 'Enabled' }), '快捷方式缺失')
+
+  const unknown = reason({ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledByFancyNewPolicy' })
+  assert.ok(unknown.includes('Windows 不认可这个通知身份'), '未知枚举要归因为"身份不被认可"，实际：' + unknown)
+  assert.ok(unknown.includes('DisabledByFancyNewPolicy'), '要带上具体 setting，便于排障')
+  assert.ok(!unknown.includes('系统开关关闭'), '未知枚举不许说成"系统开关关闭"')
+
+  const disabled = reason({ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledForApplication' })
+  assert.ok(disabled.includes('系统开关关闭（DisabledForApplication）'), '已知禁用值才说系统开关关闭，实际：' + disabled)
+
+  assert.equal(reason({ shortcut: 'C:\\x\\DSH.lnk', setting: 'NoIdentity' }), 'Windows 还没认出这个通知身份')
+  // 真机实测：Setting 缓存 Enabled，但注册表 Enabled=0（appEnabled===0）→ 归因仍是系统开关关闭
+  assert.equal(reason({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', appEnabled: 0 }), '系统开关关闭')
+})
+
+test('/test 路由用 identityFailureReason，旧的二元归因必须消失', () => {
+  const seg = testRouteSource()
+  assert.ok(seg.includes('identityFailureReason(state)'), '/test note 要复用按原因归因的 helper')
+  assert.ok(!seg.includes("(!state.shortcut ? '快捷方式缺失' : '系统开关关闭')"), '旧二元归因必须删除')
+})

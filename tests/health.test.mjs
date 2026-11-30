@@ -2,10 +2,11 @@
 process.env.DSH_NOTIFICATION_NO_TOAST = '1'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
-import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, buildIssueUrl, ACTIONS, QUNS_NAMES, describeQuns } from '../health.js'
+import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, buildIssueUrl, ACTIONS, QUNS_NAMES, describeQuns, NOTIFICATION_SETTINGS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting } from '../health.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const goodProbe = {
@@ -365,3 +366,172 @@ test('health: NoIdentity + 快捷方式在 → 必须报错，不能判绿（实
   assert.equal(h.code, 'no_identity')
   assert.ok(h.actions.includes('repair'), '要能一键修')
 })
+
+// ── 2026-11-30 用户模拟 + 对抗复核：真实枚举名 / 未知枚举 / 证据面 ─────────
+// Windows 实测枚举（[Enum]::GetNames）：Enabled, DisabledForApplication, DisabledForUser,
+// DisabledByGroupPolicy, DisabledByManifest。旧代码四处拼成 DisabledForManifest → 该状态永久判绿。
+test('用真实 5 个 NotificationSetting 枚举值逐个验证判定（防再次拼错）', () => {
+  assert.deepEqual([...DISABLED_SETTINGS].sort(), [
+    'DisabledByGroupPolicy', 'DisabledByManifest', 'DisabledForApplication', 'DisabledForUser',
+  ])
+  assert.equal(NOTIFICATION_SETTINGS.DISABLED_BY_MANIFEST, 'DisabledByManifest')
+
+  const cases = [
+    { setting: 'Enabled', code: 'ok', level: 'ok' },
+    { setting: 'DisabledForApplication', code: 'os_disabled_app', level: 'error' },
+    { setting: 'DisabledForUser', code: 'os_disabled_user', level: 'error' },
+    { setting: 'DisabledByGroupPolicy', code: 'os_disabled_policy', level: 'error' },
+    { setting: 'DisabledByManifest', code: 'os_disabled_manifest', level: 'error' },
+  ]
+  for (const c of cases) {
+    const h = evaluateHealth({
+      probe: { ...goodProbe, setting: c.setting },
+      psOk: true, lastDelivery: { ok: true, code: 0 }, install: { ok: true },
+    })
+    assert.equal(h.code, c.code, c.setting + ' 必须判成 ' + c.code + '，实际 ' + h.code)
+    assert.equal(h.level, c.level, c.setting + ' 的级别')
+  }
+})
+
+test('源码里不再出现拼错的 DisabledForManifest（4 处历史漂移）', () => {
+  const root = resolve(here, '..')
+  for (const f of ['health.js', 'selfcheck.js', 'regfix.js', 'index.js']) {
+    const src = readFileSync(resolve(root, f), 'utf8')
+    // 只查代码行：注释里保留"历史拼错说明"是刻意的，必须允许
+    const codeOnly = src.split(/\r?\n/).filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n')
+    assert.ok(!codeOnly.includes('DisabledForManifest'), f + ' 的代码里仍有拼错的 DisabledForManifest')
+  }
+})
+
+test('MANIFEST 禁用：不能判绿，要报错 + 可修复 + 导出（重注册自己的身份）', () => {
+  const h = evaluateHealth({
+    probe: { ...goodProbe, setting: 'DisabledByManifest' },
+    psOk: true, lastDelivery: null,
+  })
+  assert.equal(h.level, 'error')
+  assert.equal(h.code, 'os_disabled_manifest')
+  assert.ok(h.title.includes('应用清单'), '要说明系统以"应用清单不允许"拒发')
+  assert.ok(h.actions.includes(ACTIONS.REPAIR), '重注册身份是唯一可修的动作')
+  assert.ok(h.actions.includes(ACTIONS.EXPORT))
+})
+
+test('安装自检 ok + MANIFEST 禁用：仍必须报 error，不能拿 install.ok 当"已验证"', () => {
+  const h = evaluateHealth({
+    probe: { ...goodProbe, setting: 'DisabledByManifest' },
+    psOk: true, lastDelivery: null, install: { ok: true },
+  })
+  assert.equal(h.level, 'error')
+  assert.equal(h.code, 'os_disabled_manifest')
+  assert.ok(!h.title.includes('投递脚本没有报错'), '禁用状态下不能再说"已验证"')
+})
+
+test('未来新增枚举值（不在已知集合）→ error + repair/export 兜底，绝不判绿', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, setting: 'DisabledBySomethingNew' }, psOk: true, lastDelivery: { ok: true, code: 0 } })
+  assert.equal(h.level, 'error')
+  assert.equal(h.code, 'os_disabled_unknown')
+  assert.ok(h.title.includes('DisabledBySomethingNew'))
+  assert.ok(h.actions.includes(ACTIONS.REPAIR) && h.actions.includes(ACTIONS.EXPORT))
+})
+
+test('ok 文案降级：退出码 0 只代表"投递脚本没有报错"，不写"真发成功"', () => {
+  const h = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0 } })
+  assert.equal(h.code, 'ok')
+  assert.ok(h.title.includes('没有报错'), '实际文案：' + h.title)
+  assert.ok(h.title.includes('无法确认'), '要承认 Windows 是否显示不可确认')
+  assert.ok(!h.title.includes('真发成功'), '旧的"真发成功"措辞必须消失')
+})
+
+test('install.ok 文案同样降级成"投递脚本没有报错（是否显示无法确认）"', () => {
+  const h = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: null, install: { ok: true } })
+  assert.equal(h.code, 'ok')
+  assert.ok(h.title.includes('没有报错'), '实际文案：' + h.title)
+  assert.ok(!h.title.includes('安装时已验证通过'))
+})
+
+test('ToastEnabled=0（PushNotifications 另一个全局开关）也要并入 os_toasts_off', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, toastEnabled: 0 }, psOk: true, lastDelivery: { ok: true, code: 0 } })
+  assert.equal(h.code, 'os_toasts_off')
+  assert.equal(h.level, 'error')
+  assert.ok(h.actions.includes(ACTIONS.FIX_OS))
+  // 字符串 "0"、以及"没设过"的 null 都不能误判
+  assert.equal(evaluateHealth({ probe: { ...goodProbe, toastEnabled: '0' }, psOk: true }).code, 'os_toasts_off')
+  assert.equal(evaluateHealth({ probe: { ...goodProbe, toastEnabled: null }, psOk: true, lastDelivery: { ok: true } }).code, 'ok')
+})
+
+test('探针超时 → warn「自检超时」，不能判成"身份未注册"', () => {
+  const h = evaluateHealth({
+    probe: { aumid: 'DshNotification', shortcut: null, setting: 'Unknown', protocolOk: false, timedOut: true, error: '探针超时（20s 内未跑完）' },
+    psOk: true, lastDelivery: null,
+  })
+  assert.equal(h.code, 'selfcheck_timeout')
+  assert.equal(h.level, 'warn')
+  assert.notEqual(h.code, 'no_identity')
+  assert.ok(h.title.includes('超时'))
+  assert.ok(h.actions.includes(ACTIONS.TEST) || h.actions.includes(ACTIONS.EXPORT))
+})
+
+test('缺身份的 no_identity 也要给「导出诊断」出口（修复反复失败时有下一步）', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, shortcut: null }, psOk: true })
+  assert.equal(h.code, 'no_identity')
+  assert.ok(h.actions.includes(ACTIONS.REPAIR))
+  assert.ok(h.actions.includes(ACTIONS.EXPORT), 'no_identity 也要能导出诊断')
+})
+
+test('PowerShell 被拦的文案要点出"执行策略被组策略强制/安全软件拦脚本"', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, shortcut: null }, psOk: false })
+  assert.equal(h.code, 'powershell_blocked')
+  assert.ok(/执行策略|组策略/.test(h.hint), '实际文案：' + h.hint)
+  assert.ok(/脚本|拦/.test(h.hint))
+})
+
+test('协议目标文件不存在 → warn + 自动修复（旧探针没有该字段时保持原逻辑）', () => {
+  const missing = evaluateHealth({
+    probe: { ...goodProbe, protocolOk: true, protocolTargetExists: false },
+    psOk: true, lastDelivery: { ok: true, code: 0 },
+  })
+  assert.equal(missing.code, 'protocol_target_missing')
+  assert.equal(missing.level, 'warn')
+  assert.ok(missing.actions.includes(ACTIONS.REPAIR))
+  assert.ok(missing.title.includes('不存在') || missing.title.includes('没反应'))
+
+  // 向后兼容：没有 protocolTargetExists 字段（旧探针）= 按原 protocolOk 逻辑处理
+  const legacy = evaluateHealth({ probe: { ...goodProbe, protocolOk: true }, psOk: true, lastDelivery: { ok: true, code: 0 } })
+  assert.equal(legacy.code, 'ok')
+  const legacyBad = evaluateHealth({ probe: { ...goodProbe, protocolOk: false }, psOk: true, lastDelivery: { ok: true, code: 0 } })
+  assert.equal(legacyBad.code, 'no_protocol')
+})
+
+// ── 2026-11-30 复核 V3/V4：导出"已知/已知且非禁用"判定，供 index.js 复用 ─────
+test('V3/V4: isKnownSetting / isKnownGoodSetting 的边界与真实枚举一致', () => {
+  for (const s of ['Enabled', 'NoIdentity', 'Unknown', ...DISABLED_SETTINGS]) {
+    assert.equal(isKnownSetting(s), true, s + ' 应是已知值')
+  }
+  assert.equal(isKnownSetting('DisabledByFancyNewPolicy'), false, '未来新增枚举 = 未知')
+  assert.equal(isKnownSetting(''), true, '空串按 Unknown 处理（探针没给值）')
+  assert.equal(isKnownSetting(null), true, 'null 视为 Unknown → 已知')
+
+  assert.equal(isKnownGoodSetting('Enabled'), true)
+  assert.equal(isKnownGoodSetting('Unknown'), true, '刚注册未判定 → 算可用（由证据面决定）')
+  assert.equal(isKnownGoodSetting('NoIdentity'), false, 'CreateToastNotifier 返回 null → 不算可用')
+  assert.equal(isKnownGoodSetting('DisabledByFancyNewPolicy'), false, '/test 不能在未知枚举时报"已发出"')
+  for (const s of DISABLED_SETTINGS) assert.equal(isKnownGoodSetting(s), false, s + ' 不算可用')
+})
+
+// ── 顺手项：suppressed 投递失败的 hint 用中文（不把英文 stderr 糊给用户） ──
+test('系统明确拒发的投递失败：hint 用中文说明，不透出英文 stderr 原文', () => {
+  const h = evaluateHealth({
+    probe: { ...goodProbe, setting: 'DisabledByManifest' }, psOk: true,
+    lastDelivery: { ok: false, code: 3, suppressed: true, stderr: 'toast suppressed by Windows: Setting=DisabledByManifest' },
+  })
+  // setting 命中 MANIFEST 时配置面分支先返回 error，这里用 Enabled 验证 delivery_failed 的文案
+  const h2 = evaluateHealth({
+    probe: goodProbe, psOk: true,
+    lastDelivery: { ok: false, code: 3, suppressed: true, stderr: 'toast suppressed by Windows: Setting=DisabledByApplication' },
+  })
+  assert.equal(h2.code, 'delivery_failed')
+  assert.ok(h2.hint.includes('Windows 明确拒绝'), '实际 hint：' + h2.hint)
+  assert.ok(h2.hint.includes('Setting='), '要带上是哪个 Setting')
+  assert.ok(!h2.hint.includes('toast suppressed by Windows'), '不能把英文 stderr 原样糊给用户')
+  assert.equal(h.code, 'os_disabled_manifest', '配置面更硬的证据优先于投递证据')
+})
+

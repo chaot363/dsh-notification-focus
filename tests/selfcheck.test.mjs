@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import {
-  parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson,
+  parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson, shouldAttemptAumidInstall,
 } from '../selfcheck.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -283,4 +283,155 @@ test('decideRepairs: 正常 Enabled 且快捷方式在时不重注册（不打�
   const plan = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true })
   assert.equal(plan.needsAumid, false)
   assert.equal(plan.actionable, false)
+})
+
+// ── 2026-11-30 用户模拟复核：真实枚举名 / MANIFEST 可修 / 未知枚举兜底 / 协议目标文件 ──
+test('decideRepairs: DisabledByManifest 不能当"系统拦着不可修"的死路（与 health 的 REPAIR 一致）', () => {
+  const plan = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledByManifest', protocolOk: true })
+  assert.equal(plan.needsAumid, true, '重注册自己的身份是有意义的动作')
+  assert.equal(plan.blockedBySystem, false, 'MANIFEST 不是组策略那种"改不动"')
+  assert.equal(plan.actionable, true)
+  // 其它三个禁用值仍然不可自动修（用户/组策略/本应用开关走各自路径）
+  for (const setting of ['DisabledForUser', 'DisabledByGroupPolicy']) {
+    const p = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting, protocolOk: true })
+    assert.equal(p.actionable, false, setting + ' 不该自动修')
+  }
+})
+
+test('decideRepairs: 未知 setting（未来新增枚举）也按可修处理，防漏判', () => {
+  const plan = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledByFancyNewPolicy', protocolOk: true })
+  assert.equal(plan.needsAumid, true)
+  assert.equal(plan.actionable, true)
+})
+
+test('decideRepairs: 协议指向的文件不存在时，即使 protocolOk=true 也要重注册', () => {
+  const plan = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true, protocolTargetExists: false })
+  assert.equal(plan.needsProtocol, true, '字符串还在 ≠ 文件还在')
+  assert.equal(plan.actionable, true)
+  // 旧探针没有该字段（undefined）→ 保持原逻辑
+  const legacy = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true })
+  assert.equal(legacy.needsProtocol, false)
+})
+
+test('describeSelfCheck: MANIFEST 禁用不再说"链路正常"，给修复/导出指引', () => {
+  const d = describeSelfCheck({ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledByManifest', protocolOk: true }, { done: [] })
+  assert.equal(d.ok, false)
+  assert.equal(d.level, 'error')
+  assert.ok(d.text.includes('应用清单'), '实际文案：' + d.text)
+  assert.ok(!d.text.includes('链路正常'), '不能说链路正常')
+  assert.ok(d.hint.includes('自动修复') && d.hint.includes('导出诊断'))
+})
+
+test('describeSelfCheck: 未知 setting 兜底成 error（不落进"链路正常"）', () => {
+  const d = describeSelfCheck({ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledByFancyNewPolicy', protocolOk: true }, { done: [] })
+  assert.equal(d.ok, false)
+  assert.equal(d.level, 'error')
+  assert.ok(!d.text.includes('链路正常'))
+})
+
+test('describeSelfCheck: 协议目标文件不存在 → warn 且不说链路正常', () => {
+  const d = describeSelfCheck({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true, protocolTargetExists: false }, { done: [] })
+  assert.equal(d.ok, false)
+  assert.equal(d.level, 'warn')
+  assert.ok(/不存在|没反应/.test(d.text), '实际文案：' + d.text)
+})
+
+// ── 2026-11-30 P0-2：psOk 探针必须与真实投递同形态（-File 跑临时 .ps1） ──────
+test('PowerShell 探针必须写临时 .ps1 用 -File 执行（-Command 不受执行策略限制，会误报可用）', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  const start = src.indexOf('function probePowerShell(')
+  assert.ok(start > 0, '找不到 probePowerShell')
+  const end = src.indexOf('\n}', start)
+  const body = src.slice(start, end + 2)
+  assert.ok(body.includes("'-File'"), '探针必须用 -File 跑脚本文件（GPO/AppLocker 只拦 -File）')
+  assert.ok(!body.includes("'-Command'"), '不能再用 -Command 探针')
+  assert.ok(!/['"]-Command['"]\s*,\s*['"]exit 0['"]/.test(body), '旧的 -Command exit 0 探针必须消失')
+  assert.ok(body.includes("'\\uFEFF'"), '临时 .ps1 必须写 UTF-8 BOM（与真实投递同形态）')
+  assert.ok(body.includes('writeFileSync(') && body.includes('.ps1'), '必须真的写一个临时 .ps1 再执行')
+})
+
+// ── 2026-11-30 复核 V2：系统持续拒绝时的身份注册一次性护栏 ────────────────
+test('V2: decideRepairs 暴露 needsAumidReason（system / missing / no-identity / 空）', () => {
+  assert.equal(decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledByManifest', protocolOk: true }).needsAumidReason, 'system')
+  assert.equal(decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledByFancyNewPolicy', protocolOk: true }).needsAumidReason, 'system')
+  assert.equal(decideRepairs({ shortcut: null, setting: 'Enabled', protocolOk: true }).needsAumidReason, 'missing')
+  assert.equal(decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'NoIdentity', protocolOk: true }).needsAumidReason, 'no-identity')
+  assert.equal(decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true }).needsAumidReason, '')
+})
+
+test('V2: MANIFEST/未知枚举每进程只自动尝试一次；手动修复可再试；普通缺身份不受限', () => {
+  assert.equal(shouldAttemptAumidInstall({ reason: 'system', trigger: 'startup', attempted: false }), true)
+  assert.equal(shouldAttemptAumidInstall({ reason: 'system', trigger: 'status', attempted: true }), false,
+    '180s TTL 的自动自检不得反复重跑 install-aumid')
+  assert.equal(shouldAttemptAumidInstall({ reason: 'system', trigger: 'startup', attempted: true }), false)
+  assert.equal(shouldAttemptAumidInstall({ reason: 'system', trigger: 'repair', attempted: true }), true,
+    '用户点「自动修复」时允许再试一次')
+  assert.equal(shouldAttemptAumidInstall({ reason: 'missing', trigger: 'status', attempted: true }), true)
+  assert.equal(shouldAttemptAumidInstall({ reason: 'no-identity', trigger: 'status', attempted: true }), true)
+})
+
+// ── 2026-11-30 复核 V1/V3/V4/V5：index.js 的修复点必须在位 ────────────────
+test('V1/V5: host 回退后身份可恢复 own；每次 re-probe 都过超时护栏', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  // V1：自有身份其实已注册时，identity 不能定格在 {mode:'none'}（否则状态行与绿色矛盾）
+  assert.ok(src.includes("state.shortcut && String(state.setting) !== 'NoIdentity'"),
+    '回退后要判断自有身份是否已注册')
+  assert.ok(src.includes("matched: 'host-disabled-fallback-existing'"), '要切回 mode=own')
+  // V4：host + 未知枚举也要走自己的身份回退（否则修复按钮空转）
+  assert.ok(src.includes('!isKnownSetting(state.setting)'), 'hostPerAppOff 要包含未知枚举')
+  // V5：首探 + 身份回退/regfix/注册/协议 共 5 处 re-probe 都要判超时
+  const timeouts = src.match(/if \(abortOnTimeout\(state\)\) return selfState/g) || []
+  assert.ok(timeouts.length >= 5, '每处 re-probe 都要判超时并提前返回，实际 ' + timeouts.length)
+  // V2：注册前必须过一次性护栏
+  assert.ok(/if \(!shouldAttemptAumidInstall\(\{/.test(src), 'install-aumid 前要过护栏')
+  assert.ok(src.includes('systemSettingInstallAttempted = true'), '护栏状态要记录')
+  // V3：/test 的 identityOk 复用 health 的"已知且非禁用"判定
+  assert.ok(src.includes('isKnownGoodSetting(state.setting)'), '/test 不能只看 4 个禁用值')
+})
+
+test('顺手：PowerShell 探针临时 .ps1 也纳入 stale 清理', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes('psprobe-\\\\d+') || src.includes('psprobe-'), '清理规则要覆盖 dsh-notification-psprobe-*.ps1')
+  const start = src.indexOf('function cleanupStaleToastScripts(')
+  assert.ok(start > 0)
+  const block = src.slice(start, src.indexOf('\n}', start) + 2)
+  assert.ok(block.includes('psprobe'), '清理函数本身要包含 psprobe 分支')
+})
+
+test('V8: 安装报告不再把"脚本退出码 0"说成"真发了一条"', () => {
+  const client = readFileSync(resolve(here, '..', 'client.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(client.includes('已尝试真发一条测试通知'), '措辞要和"是否显示无法确认"一致')
+  assert.ok(!client.includes("bits.push('真发了一条测试通知')"), '旧措辞必须消失')
+})
+
+// ── 2026-11-30 P2：设置写盘失败不能静默 ────────────────────────────────
+test('client 自动保存会读取 persisted 并提示"没写入磁盘"', () => {
+  const client = readFileSync(resolve(here, '..', 'client.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(client.includes('d.persisted === false'), '必须读取 Host 的 persisted 字段')
+  assert.ok(client.includes('设置没能写入磁盘'), '写盘失败要有可见提示')
+})
+
+// ── 2026-11-30 P2：探针 TTL/超时不再把慢机误判成"身份未注册" ─────────────
+test('自检缓存 TTL 提到 3 分钟（20s 客户端轮询不再每次都判过期全量重探）', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  const client = readFileSync(resolve(here, '..', 'client.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes('const SELF_TTL_MS = 180000'), 'TTL 必须是 180000（3 分钟）')
+  assert.ok(client.includes('const POLL_MS = 20000'), '客户端轮询仍是 20s')
+})
+
+test('探针超时要单独标记，且 ensureNotificationReady 不能据此去跑注册脚本', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes('timedOut'), 'probeNotificationState 要把超时带出来')
+  assert.ok(src.includes('if (state.timedOut)'), '自检链路要识别超时')
+  assert.ok(src.includes('selfcheck aborted: probe timed out'), '超时后要中止自动修复')
+  assert.ok(src.includes("'探针超时（20s 内未跑完）'"), '合成 state 的 error 要说明是超时')
+})
+
+test('config POST 响应带 persisted，且旧字段保持兼容', () => {
+  // 这条只测"路由存在 + 返回形状"：写盘目标在测试里是真实的 %LOCALAPPDATA%，
+  // 为不污染用户配置，这里只断言 client 侧契约字段在源码里出现（真跑落盘见 config-persist.test.mjs）。
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes('const persisted = await persistSettings()'), '必须等落盘结果再响应')
+  assert.ok(src.includes('{ ...snapshot(), persisted }'), '响应必须带上 persisted，且保留原有快照字段')
+  assert.ok(src.includes('config POST keys:'), '保留既有诊断日志（per-session-mute 测试依赖）')
 })

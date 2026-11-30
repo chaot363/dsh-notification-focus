@@ -3,9 +3,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { writeFileSync, unlinkSync } from 'node:fs'
-import { join } from 'node:path'
-import { __test } from '../index.js'
+import { readFileSync, writeFileSync, unlinkSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { __test, isSuppressedDelivery, TOAST_SUPPRESSED_EXIT } from '../index.js'
 import { buildFocusActionXml } from '../approval-actions.js'
 import { formatActionXml, buildToastActions, createTokenVerifier } from '../pause-actions.js'
 
@@ -143,5 +144,42 @@ test('注入的 AUMID 真的会被拿去做 CreateToastNotifier', () => {
 
 test('脚本自身仍然摘掉 LIB/INCLUDE（历史根因，保留防御）', () => {
   assert.ok(TOAST_SCRIPT.includes("foreach ($v in 'LIB','INCLUDE','LIBPATH')"), '发通知脚本要自己摘掉')
+})
+
+// ── 2026-11-30 用户模拟复核 P0-1/P1-1：Show 前检查 Setting，把"静默丢弃"变成可见失败 ──
+test('toast 脚本在 Show 前读 $notifier.Setting，命中已知禁用值时以非零退出码结束', () => {
+  const iRead = TOAST_SCRIPT.indexOf('$notifier.Setting')
+  const iShow = TOAST_SCRIPT.indexOf('$notifier.Show($toast)')
+  assert.ok(iRead > 0, '必须在 Show 之前读 Setting')
+  assert.ok(iShow > iRead, 'Setting 检查必须排在 Show 之前（实际 read=' + iRead + ' show=' + iShow + '）')
+  // 4 个真实禁用枚举值都要覆盖（拼错一个就等于漏判）
+  for (const v of ['DisabledForApplication', 'DisabledForUser', 'DisabledByGroupPolicy', 'DisabledByManifest']) {
+    assert.ok(TOAST_SCRIPT.includes("'" + v + "'"), '缺已知禁用值：' + v)
+  }
+  assert.ok(!TOAST_SCRIPT.includes('DisabledForManifest'), '不许再出现拼错的值')
+  assert.ok(/exit 3/.test(TOAST_SCRIPT), '命中禁用值要写 stderr + 退出码 3（非 0 = 可见失败）')
+  assert.ok(TOAST_SCRIPT.includes('[Console]::Error.WriteLine('), '失败原因必须写 stderr，否则诊断看不到')
+  assert.ok(TOAST_SCRIPT.indexOf('$notifier.Show($toast)') > TOAST_SCRIPT.indexOf('$knownDisabled'),
+    '禁用检查必须在 Show 之前')
+})
+
+test('退出码 3 = 系统明确拒发的确定性失败（deliver 不回退兜底脚本）', () => {
+  assert.equal(TOAST_SUPPRESSED_EXIT, 3)
+  assert.equal(isSuppressedDelivery({ ok: false, code: 3 }), true)
+  assert.equal(isSuppressedDelivery({ ok: false, code: 1 }), false, '普通失败才允许考虑兜底')
+  assert.equal(isSuppressedDelivery({ ok: false, code: null }), false)
+  assert.equal(isSuppressedDelivery({ ok: true, code: 0 }), false)
+  assert.equal(isSuppressedDelivery(null), false)
+  // 行为守卫：deliver 里对 suppressed 结果只记录、绝不重跑兜底脚本（TOAST_SCRIPT_BASIC）
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  const start = src.indexOf('async function deliver(')
+  assert.ok(start > 0, '找不到 deliver')
+  const body = src.slice(start, src.indexOf('\nasync function ', start + 10) > 0
+    ? src.indexOf('\nasync function ', start + 10) : src.length)
+  assert.ok(body.includes('isSuppressedDelivery(result)'), 'deliver 必须识别这个退出码')
+  assert.ok(body.includes('suppressed'), 'lastDelivery 要记录 suppressed（诊断能看出是系统拒发）')
+  assert.ok(!body.includes('TOAST_SCRIPT_BASIC'), 'deliver 不得回退兜底脚本掩盖确定性失败')
+  // 「发送测试通知」也要如实说"Windows 拒绝了"，不能写成"调用成功了"
+  assert.ok(src.includes('Windows 明确拒绝了通知'), '/test 的 note 要说明是系统拒发')
 })
 

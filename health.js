@@ -26,6 +26,45 @@ export function describeQuns(quns) {
   return QUNS_NAMES[Number(quns)] || 'UNKNOWN'
 }
 
+/**
+ * Windows `ToastNotifier.Setting` 的**真实**枚举值（2026-11-30 实测 `[Enum]::GetNames`）：
+ *   Enabled, DisabledForApplication, DisabledForUser, DisabledByGroupPolicy, DisabledByManifest
+ * 🔴 2026-11-30 用户模拟复核 P0：旧代码四处拼成 `DisabledForManifest`（少一个 y），
+ * 于是 Windows 明确以"应用清单不允许"拒发的机器被判成绿色、修复按钮也不出现。
+ * 这里把真名集中成常量，判定只引用它，并用回归测试锁死。NoIdentity/Unknown 是探针自己的状态，不是 WinRT 枚举。
+ */
+export const NOTIFICATION_SETTINGS = Object.freeze({
+  ENABLED: 'Enabled',
+  DISABLED_FOR_APPLICATION: 'DisabledForApplication',
+  DISABLED_FOR_USER: 'DisabledForUser',
+  DISABLED_BY_GROUP_POLICY: 'DisabledByGroupPolicy',
+  DISABLED_BY_MANIFEST: 'DisabledByManifest',
+})
+/** 系统明确拒绝发送的 4 个枚举值（不含 Enabled / NoIdentity / Unknown）。 */
+export const DISABLED_SETTINGS = Object.freeze([
+  NOTIFICATION_SETTINGS.DISABLED_FOR_APPLICATION,
+  NOTIFICATION_SETTINGS.DISABLED_FOR_USER,
+  NOTIFICATION_SETTINGS.DISABLED_BY_GROUP_POLICY,
+  NOTIFICATION_SETTINGS.DISABLED_BY_MANIFEST,
+])
+/** 已知 setting 取值集合；不在此集合 = 未来 Windows 新增枚举 → 兜底报错，绝不判绿。 */
+const KNOWN_SETTINGS = new Set([...DISABLED_SETTINGS, 'Enabled', 'NoIdentity', 'Unknown'])
+
+/** setting 是否是已知取值（含探针自身的 Enabled/NoIdentity/Unknown）。false = 未来 Windows 新增枚举。 */
+export function isKnownSetting(setting) {
+  return KNOWN_SETTINGS.has(String(setting || 'Unknown'))
+}
+
+/**
+ * setting 是否"已知且系统没禁用"，供 /test 判断"身份是否真的可能生效"：
+ * 未知枚举 / 4 个 Disabled* / NoIdentity 都不算（前者有兜底报错，后者 CreateToastNotifier 返回 null）。
+ * Unknown = 刚注册、系统还没给最终判定 → 算可用（由证据面决定，不在这里判死）。
+ */
+export function isKnownGoodSetting(setting) {
+  const s = String(setting || 'Unknown')
+  return isKnownSetting(s) && !DISABLED_SETTINGS.includes(s) && s !== 'NoIdentity'
+}
+
 /** 动作 id（client 据此渲染按钮） */
 export const ACTIONS = {
   REPAIR: 'repair',      // 补注册（缺身份/缺协议）
@@ -66,7 +105,18 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     return {
       level: 'error', code: 'powershell_blocked',
       title: '系统不允许插件调用 PowerShell，通知发不出去',
-      hint: '常见原因：安全软件拦截、AppLocker/组策略限制、PowerShell 被移除。把本插件的 powershell.exe 调用加白后点「重新检查」',
+      hint: '可能是执行策略被组策略强制（AllSigned/Restricted）、安全软件/AppLocker 拦截脚本，或 PowerShell 被移除。把本插件的 powershell.exe 与脚本目录加白后点「重新检查」',
+      actions: [ACTIONS.TEST, ACTIONS.EXPORT],
+    }
+  }
+  // 探针超时（notify-state.ps1 在 20s 内没跑完）≠ 身份未注册：开始菜单很大 / 机器慢 / 杀软扫描时
+  // 正常机器也会超时。旧逻辑把它当成 shortcut:null 的合成 state → 报"身份还没注册、点自动修复"，
+  // 用户被引向一个永远不会成功的修复（2026-11-30 用户模拟复核 P1-4）。这里单列一级，只说"没测完"。
+  if (p.timedOut === true) {
+    return {
+      level: 'warn', code: 'selfcheck_timeout',
+      title: '自检超时，没能在限定时间内读完通知状态',
+      hint: '开始菜单很大或机器较慢时可能超时，通知未必有问题。点「重新检查」再试一次；反复超时请点「导出诊断」',
       actions: [ACTIONS.TEST, ACTIONS.EXPORT],
     }
   }
@@ -99,13 +149,34 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
       actions: [ACTIONS.REPAIR],
     }
   }
-  if (setting === 'DisabledByGroupPolicy' || setting === 'DisabledForManifest') {
+  if (setting === NOTIFICATION_SETTINGS.DISABLED_BY_GROUP_POLICY) {
     // 组策略在 HKLM，改它要管理员——插件不动，只说明白
     return {
       level: 'error', code: 'os_disabled_policy',
       title: '系统层面禁止了通知（' + setting + '）',
       hint: '公司/学校电脑常见，需要 IT 放开策略；个人电脑可检查「设置 → 系统 → 通知」顶部开关',
       actions: [ACTIONS.OPEN_SETTINGS, ACTIONS.EXPORT],
+    }
+  }
+  if (setting === NOTIFICATION_SETTINGS.DISABLED_BY_MANIFEST) {
+    // "应用清单不允许"对未打包应用通常等价于"身份没被 Windows 完整识别"：重新注册自己的身份
+    // 是有意义的动作，所以给 REPAIR（与 selfcheck.decideRepairs 的可修复判断保持一致），
+    // 而不是像组策略那样只给"去设置页看看"。修不好再靠 EXPORT 把证据交出去。
+    return {
+      level: 'error', code: 'os_disabled_manifest',
+      title: '系统以「应用清单不允许」为由拒绝了通知（' + setting + '）',
+      hint: '点「自动修复」重新注册一次通知身份；仍不行请点「导出诊断」把报告发给作者',
+      actions: [ACTIONS.REPAIR, ACTIONS.EXPORT],
+    }
+  }
+  // 兜底（防未来 Windows 新增枚举）：不在已知集合里的 setting 一律报错，绝不落入下面的绿色分支。
+  // 旧代码只认识写死的几个值，新增枚举会被当成"配置正常"静默判绿——这正是 P0-1 的同类风险。
+  if (!isKnownSetting(setting)) {
+    return {
+      level: 'error', code: 'os_disabled_unknown',
+      title: '系统以未知原因拒绝了通知（' + setting + '）',
+      hint: '点「自动修复」重新注册一次通知身份；若仍不行，点「导出诊断」把报告发给作者',
+      actions: [ACTIONS.REPAIR, ACTIONS.EXPORT],
     }
   }
   if (setting === 'DisabledForUser') {
@@ -120,7 +191,12 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   // 注册表里 NOC_GLOBAL_SETTING_TOASTS_ENABLED=0：这是"全局通知被关"的另一种真值。
   // 为什么单列一条：ToastNotifier.Setting 会缓存（2026-11-29 真机实测过缓存行为），
   // 用户刚关掉全局开关时它仍可能报 Enabled，只有注册表这个 0 骗不了人。
-  if (p.globalToastsEnabled === 0) {
+  // 2026-11-30 用户模拟复核 P1-3：PushNotifications\ToastEnabled 是**另一个**全局开关
+  // （regfix 的 shouldAutoFixGlobal 一直把它当真值位用），health 旧版漏看它 → 该值为 0 时仍判绿。
+  // 两个字段都要覆盖；null/'' 表示"没设过"，绝不能当 0（Number(null)===0 的坑）。
+  const globalToastsOff = p.globalToastsEnabled === 0 || p.globalToastsEnabled === '0'
+  const toastEnabledOff = p.toastEnabled === 0 || p.toastEnabled === '0'
+  if (globalToastsOff || toastEnabledOff) {
     return {
       level: 'error', code: 'os_toasts_off',
       title: 'Windows 的全局通知开关被关掉了，任何应用都不会弹',
@@ -156,20 +232,27 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     }
   }
   if (!hasShortcut) {
+    // 与上面 NoIdentity 那条一致：修复之外必须给「导出诊断」出口——修复反复失败时用户才有下一步
+    // （2026-11-30 用户模拟复核 P0-2：脚本被组策略/安全软件拦住时，点自动修复永远失败却没有出口）。
     return {
       level: 'error', code: 'no_identity',
       title: '通知身份还没注册（Windows 会静默丢弃通知，不报错）',
-      hint: '点「自动修复」即可，插件会自动跑一次注册脚本',
-      actions: [ACTIONS.REPAIR],
+      hint: '点「自动修复」即可，插件会自动跑一次注册脚本；若反复失败，点「导出诊断」把报告发给作者',
+      actions: [ACTIONS.REPAIR, ACTIONS.EXPORT],
     }
   }
   // —— 证据面：配置看着对，但真发不出去 / 从没真发过 ——
   if (lastDelivery && lastDelivery.ok === false) {
     const why = String(lastDelivery.stderr || '').replace(/\s+/g, ' ').slice(0, 140)
+    // suppressed = toast 脚本在 Show 前读到 Windows 禁用并主动 exit 3（stderr 是英文原文）。
+    // 给用户看中文结论，别把 "toast suppressed by Windows: Setting=..." 直接糊到界面上。
+    const hint = lastDelivery.suppressed
+      ? 'Windows 明确拒绝了这个通知身份（Setting=' + setting + '），不是脚本报错；点「自动修复」重新注册身份，或点「导出诊断」'
+      : why ? '底层报错：' + why : '点「发送测试通知」再试一次，或点「导出诊断」把报告发给作者'
     return {
       level: 'error', code: 'delivery_failed',
       title: '通知发不出去：最近一次发送失败' + (failStreak >= 3 ? '（已连续 ' + failStreak + ' 次）' : ''),
-      hint: why ? '底层报错：' + why : '点「发送测试通知」再试一次，或点「导出诊断」把报告发给作者',
+      hint,
       actions: [ACTIONS.TEST, ACTIONS.EXPORT],
     }
   }
@@ -203,11 +286,27 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
       actions: [ACTIONS.REPAIR],
     }
   }
-  // 安装时刚验证通过、进程又刚重启（还没有本进程的投递记录）：别一上来就报黄制造焦虑
-  if (!lastDelivery && install && install.ok) {
+  // 协议键还在、command 字符串也还匹配，但注册时写死的绝对路径已经不存在了
+  // （插件升级/安装目录搬迁后的典型现场，2026-11-30 用户模拟复核 P1-2）：
+  // 点通知正文/按钮会永久无反应，wscript 带 //B 连黑窗都没有，而旧逻辑仍判绿。
+  // 只有探针明确输出 false 才判（旧探针没有这个字段 = undefined，按原逻辑处理，向后兼容）。
+  if (p.protocolTargetExists === false) {
+    return {
+      level: 'warn', code: 'protocol_target_missing',
+      title: '通知能弹，但点正文/点按钮不会有反应（协议指向的文件已不存在）',
+      hint: '点「自动修复」重新注册一次协议即可（插件升级/移动目录后常见）',
+      actions: [ACTIONS.REPAIR],
+    }
+  }
+  // 安装时刚验证通过、进程又刚重启（还没有本进程的投递记录）：别一上来就报黄制造焦虑。
+  // 🔴 2026-11-30 用户模拟复核 P1-1：install.ok 只等于"安装时那条 PowerShell 退出码 0"，
+  // Windows 是否真的显示了无法从退出码得知；而且系统明确禁用时它也可能为 true（静默丢弃）。
+  // 所以 ① 文案降级成"脚本没报错"；② setting 属于已知禁用值时绝不拿它当"已验证"依据——
+  // 那种情况上面几条更硬的 error 分支已经先返回了，这里再挡一次防止未来分支顺序被改坏。
+  if (!lastDelivery && install && install.ok && !DISABLED_SETTINGS.includes(setting)) {
     return {
       level: 'ok', code: 'ok',
-      title: '安装时已验证通过；之后每条通知的结果都会记录',
+      title: '安装时投递脚本没有报错（Windows 是否显示无法确认）；之后每条通知的结果都会记录',
       hint: '',
       actions: [ACTIONS.TEST],
     }
@@ -230,7 +329,11 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   }
   return {
     level: 'ok', code: 'ok',
-    title: lastDelivery.fallback ? '通知正常（本次用了兜底脚本：图标可能不是鲸鱼）' : '通知正常：身份已注册，最近一条真发成功',
+    // 🔴 证据面措辞（2026-11-30 P1-1）：PowerShell 退出码 0 只代表"投递脚本没报错"，
+    // Windows 是否真的把卡片显示出来不归插件控制，所以不能写"真发成功"。
+    title: lastDelivery.fallback
+      ? '通知正常（本次用了兜底脚本：图标可能不是鲸鱼）'
+      : '通知正常：身份已注册，最近一次投递脚本没有报错（Windows 是否显示无法确认）',
     hint: '',
     actions: [ACTIONS.TEST],
   }
@@ -262,6 +365,10 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
   put('总开关', probe?.toastEnabled === 0 ? 'OFF' : 'on/default')
   put('本应用开关', probe?.appEnabled === 0 ? 'OFF' : 'on/default')
   put('协议已注册', probe?.protocolOk ? 'yes' : 'NO')
+  // 协议指向的脚本还在不在：升级/移动目录后 command 字符串还在、文件没了 → 点正文/按钮永久无反应
+  // （2026-11-30 用户模拟复核 P1-2）。旧探针没有这个字段时写 unknown，不猜。
+  put('协议目标文件存在', probe?.protocolTargetExists === true ? 'yes'
+    : probe?.protocolTargetExists === false ? 'NO（点通知正文/按钮会没反应，需重新注册）' : 'unknown')
   put('探针报错', probe?.error || '')
   lines.push('')
   // 系统抑制状态：这三项决定"通知进了通知中心但屏幕上没弹"。

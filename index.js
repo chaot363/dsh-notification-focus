@@ -20,8 +20,8 @@ import {
   buildDecisionActionXml, APPROVE_OP, APPROVE_TOKEN_TTL_MS, escapeXmlAttribute,
 } from './approval-actions.js'
 import { createIdleTracker, DEFAULT_IDLE_THRESHOLD_MS } from './idle-prompt.js'
-import { parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson } from './selfcheck.js'
-import { evaluateHealth, buildDiagnosticReport, buildIssueUrl, ACTIONS } from './health.js'
+import { parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson, shouldAttemptAumidInstall } from './selfcheck.js'
+import { evaluateHealth, buildDiagnosticReport, buildIssueUrl, ACTIONS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting } from './health.js'
 import { buildRegCommands, shouldAutoFix, shouldAutoFixGlobal, describeRegFix } from './regfix.js'
 import { OWN_AUMID, HOST_AUMID_HINTS, pickIdentity, describeIdentity, parseResolveOutput, buildIdentityInput } from './identity.js'
 
@@ -65,8 +65,11 @@ const INSTALL_PROTOCOL_SCRIPT = fileURLToPath(new URL('./install-notify-protocol
 // 关掉自动注册的开关：测试期（NO_TOAST=1）一律不跑，避免测试往真机写注册表；
 // 用户也可以显式 DSH_NOTIFICATION_NO_AUTOREG=1 关掉。
 const AUTOREG = process.env.DSH_NOTIFICATION_NO_AUTOREG !== '1' && process.env.DSH_NOTIFICATION_NO_TOAST !== '1'
-// 自检结论的缓存时长：超过就重探，避免界面卡在旧状态
-const SELF_TTL_MS = 15000
+// 自检结论的缓存时长：超过就重探，避免界面卡在旧状态。
+// 2026-11-30 用户模拟复核 P1-4：实测评探针 11–15s，而客户端轮询是 20s、旧 TTL 只有 15s →
+// 每次轮询都判定过期、全量重跑探针+COM；慢机上还会撞 20s 探针超时被误判成"身份未注册"。
+// 3 分钟足够覆盖一次界面会话，也不至于让状态太久不刷新。
+const SELF_TTL_MS = 180000
 // 单次自检/修复的总超时：脚本挂住时也必须给界面一个答复，不能永远转圈
 const SELF_TIMEOUT_MS = 45000
 // 投递结果日志**常开**（不受 DIAGNOSTICS 控制）：这是"用户说没弹"时唯一的现场证据。
@@ -153,9 +156,14 @@ const QUIET_RAW = process.env.DSH_NOTIFICATION_QUIET || ''
 const QUIET_PARTS = /^(\d{1,2}:\d{2})-(\d{1,2}:\d{2})$/.exec(QUIET_RAW)
 let QUIET_START = QUIET_PARTS ? QUIET_PARTS[1] : ''
 let QUIET_END = QUIET_PARTS ? QUIET_PARTS[2] : ''
-// 类型可配：逗号分隔的 kind 白名单（success/approval/needs-input/error），空=全开。
+// 类型可配：逗号分隔的 kind 白名单（success/approval/needs-input/error）。
+// 2026-11-30 用户拍板改语义：typesMode='custom' 时 types=[] 表示**四类都不提醒**；
+// typesMode='all' + types=[] 才是四类全开（旧默认）。旧配置没有 typesMode 字段 → 视为 'all'，
+// 但 types 非空仍按当年的自定义白名单解释（见 isTypeAllowed），保证升级后老用户配置不变。
 const TYPES_RAW = process.env.DSH_NOTIFICATION_TYPES || ''
 let ALLOWED_TYPES = TYPES_RAW ? new Set(TYPES_RAW.split(',').map(s => s.trim()).filter(Boolean)) : null
+// env 里显式给了非空白名单 = 用户要自定义；否则默认全开。
+let TYPES_MODE = ALLOWED_TYPES && ALLOWED_TYPES.size > 0 ? 'custom' : 'all'
 
 // per-event 音效映射（Windows 系统音 ms-winsoundevent；两家官方都没有差异化，做成卖点）。
 // 9 种可选音效（对标 BillCx330 的 9 种），None=静音。
@@ -319,6 +327,7 @@ const persistSettings = () => {
       return settingsStore.save({
         enabled,
         types: ALLOWED_TYPES ? [...ALLOWED_TYPES] : [],
+        typesMode: TYPES_MODE,
         sounds: { ...AUDIO_MAP },
         quiet: { start: QUIET_START, end: QUIET_END },
         snoozeUntil,
@@ -458,10 +467,15 @@ function isFocusSuppressed(now, focus, quietActive, snoozeUntil, always, sid) {
   return shouldNotifyNow(now, focus, quietActive, snoozeUntil, always, sid) === false
 }
 
-// 类型白名单判定：null=全开；否则 kind 必须在集合内。
-function isTypeAllowed(kind, allowed) {
-  if (!allowed || !(allowed instanceof Set) || allowed.size === 0) return true
-  return allowed.has(String(kind))
+// 类型白名单判定（2026-11-30 语义变更：全关 = 四类都不提醒，向后兼容旧配置）：
+//   mode='custom'                → 只允许 allowed 里的类型；allowed 为空/缺失 = 一个都不允许（全关）
+//   mode!=='custom' + allowed 非空 → 兼容 0.5.8 及更早写入的自定义白名单（老配置没有 typesMode）
+//   mode!=='custom' + allowed 空/缺失 → 四类全允许（旧默认）
+function isTypeAllowed(kind, allowed, mode = 'all') {
+  const set = allowed instanceof Set ? allowed : null
+  if (mode === 'custom') return Boolean(set && set.has(String(kind)))
+  if (set && set.size > 0) return set.has(String(kind))
+  return true
 }
 
 // 按通知类型选音效（per-event 差异化）。
@@ -762,12 +776,33 @@ $doc = New-Object Windows.Data.Xml.Dom.XmlDocument
 $doc.LoadXml($xml)
 $toast = New-Object Windows.UI.Notifications.ToastNotification($doc)
 $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid)
+# 🔴 2026-11-30 用户模拟复核 P0-1/P1-1：系统以 MANIFEST / 用户 / 策略为由禁用时，
+# Show() 不抛异常、通知被**静默丢弃** → 旧脚本仍 exit 0，Host 把它当"投递成功"，
+# 状态行于是显示绿色"最近一条真发成功"。Show 前先读 Setting：命中已知禁用值就
+# 写 stderr 并以退出码 3 结束，把"静默丢弃"变成可见失败（Host 侧据此记确定性失败）。
+# 读 Setting 失败时 fail-open（继续 Show），不因为探测异常把正常通知拦掉。
+$notifierSetting = $null
+try { $notifierSetting = [string]$notifier.Setting } catch { $notifierSetting = $null }
+$knownDisabled = @('DisabledForApplication','DisabledForUser','DisabledByGroupPolicy','DisabledByManifest')
+if ($notifierSetting -and ($knownDisabled -contains $notifierSetting)) {
+  [Console]::Error.WriteLine('toast suppressed by Windows: Setting=' + $notifierSetting)
+  exit 3
+}
 $notifier.Show($toast)
 `
 // 兜底脚本的概念已取消（2026-11-29）：旧版这里会"去掉现场编译 C# 的标记块再发一次"，
 // 但现在 toast 路径不再编译任何东西，失败只可能来自 WinRT/系统侧，重试同一脚本没有意义。
 // 保留这个导出名是为了让 __test 与旧测试不炸；它现在与 TOAST_SCRIPT 完全相同。
 const TOAST_SCRIPT_BASIC = TOAST_SCRIPT
+
+// toast 脚本在 Show 前发现"Windows 明确禁用"时的退出码（见 TOAST_SCRIPT 里的 $knownDisabled）。
+// 这是**确定性失败**：脚本本身没坏，是系统拒绝显示，再回退 TOAST_SCRIPT_BASIC 重跑同一脚本
+// 只会再被拒一次、还会把"静默丢弃"伪装成"发过了"——所以绝不为这个码回退。
+export const TOAST_SUPPRESSED_EXIT = 3
+/** 纯函数（便于单测）：这次投递结果是不是"系统明确拒发"的确定性失败。 */
+export function isSuppressedDelivery(result) {
+  return Boolean(result && result.code === TOAST_SUPPRESSED_EXIT)
+}
 
 // 统一投递入口：类型白名单过滤 + per-event 音效。三处通知共用。
 // onDelivered 仅在类型通过白名单、真的要投递时调用——用于冷却窗标记（修审计 A：
@@ -783,7 +818,7 @@ function deliverTyped(formatted, opts = {}) {
     return
   }
   // 空闲提醒有自己的开关，不该被四类类型白名单误杀；其它类型照旧过滤。
-  if (!opts.skipTypeFilter && !isTypeAllowed(formatted.kind, ALLOWED_TYPES)) return
+  if (!opts.skipTypeFilter && !isTypeAllowed(formatted.kind, ALLOWED_TYPES, TYPES_MODE)) return
   if (typeof opts.onDelivered === 'function') {
     try { opts.onDelivered() } catch { /* fail-open */ }
   }
@@ -934,8 +969,11 @@ function spawnExternalAudio(opts) {
 function cleanupStaleToastScripts() {
   try {
     const dir = process.env.TEMP || process.cwd()
+    // toast 临时脚本 + PowerShell 探针临时脚本（2026-11-30 复核顺手项）：
+    // 两者都是 24h 前遗留就清掉；探针脚本正常路径会在 finally 里删，进程被杀才会残留。
+    const staleName = /^dsh-notification-(?:toast-\d+-[a-z0-9]+|psprobe-\d+)-[a-f0-9]{8}\.ps1$/
     for (const name of readdirSync(dir)) {
-      if (!/^dsh-notification-toast-\d+-[a-z0-9]+-[a-f0-9]{8}\.ps1$/.test(name)) continue
+      if (!staleName.test(name)) continue
       const p = join(dir, name)
       try {
         if (Date.now() - statSync(p).mtimeMs > 86400000) unlinkSync(p)
@@ -1031,10 +1069,13 @@ async function deliver(title, subtitle, body, opts = {}) {
     spawnExternalAudio(opts)
     let result = await runToastScript(TOAST_SCRIPT, env)
     // 兜底重试已取消（2026-11-29）：脚本不再现场编译 C#，同样的脚本再跑一次不会变好。
-    // lastDelivery.fallback 保留字段（界面/诊断还引用它），恒为 false。
+    // 2026-11-30 再钉一次：即使未来恢复"脚本编译/执行类错误"的兜底，也**绝不为退出码 3
+    // （Windows 明确禁用、脚本在 Show 前主动退出）回退**——那是确定性失败，重试只会再被拒，
+    // 还会把静默丢弃伪装成投递成功。lastDelivery.suppressed 让界面/诊断能直接看出这一层。
+    const suppressed = isSuppressedDelivery(result)
     lastDelivery = {
       at: Date.now(), kind: 'toast', ok: result.ok, code: result.code,
-      stderr: (result.stderrTail || '').slice(0, 800), fallback: false,
+      stderr: (result.stderrTail || '').slice(0, 800), fallback: false, suppressed,
     }
     // 证据面：成功清零、失败累加；spawn 层面直接失败（找不到 powershell / 被拦）时记下来，
     // 免得自检还去跑注册脚本、然后报一堆误导性的错误。
@@ -1044,7 +1085,8 @@ async function deliver(title, subtitle, body, opts = {}) {
       if (/ENOENT|EPERM|EACCES|spawn/i.test(why)) psOk = false
     }
     if (!result.ok) {
-      deliveryLog('FAILED code=' + result.code + (result.timeout ? ' (timeout)' : '') +
+      deliveryLog('FAILED code=' + result.code + (suppressed ? ' (windows-suppressed)' : '') +
+        (result.timeout ? ' (timeout)' : '') +
         (result.stderrTail ? ' stderr=' + result.stderrTail.replace(/\s+/g, ' ').slice(0, 300) : ''))
     } else if (result.fallback) {
       deliveryLog('delivered via fallback (AUMID 段编译失败，已退化发送)')
@@ -1071,6 +1113,10 @@ let selfRunning = null
 // 所以健康判定必须同时看「最近一次真实投递的成败」与「能不能 spawn PowerShell」。
 let failStreak = 0      // 连续投递失败次数
 let psOk = null         // 能不能 spawn powershell.exe（null = 还没测）
+// 2026-11-30 复核 V2：setting=DisabledByManifest / 未知枚举时 decideRepairs 恒 needsAumid=true，
+// 但系统会持续拒绝 —— 加一个进程内一次性护栏，避免每个 180s TTL 的自动自检都重跑
+// install-aumid.ps1（反复写 HKCU/快捷方式）。用户手动「自动修复」时允许再试一次。
+let systemSettingInstallAttempted = false
 
 // ── 通知身份（2026-11-29）───────────────────────────────────────────────────
 // 旧方案：每个用户机器上都现场编译 C# 建一个带 AUMID 的快捷方式。这条路会被 VC 环境变量、
@@ -1183,23 +1229,54 @@ function runPsFile(file, args = [], timeoutMs = 25000, extraEnv = null) {
   })
 }
 
-// 能不能 spawn PowerShell：这是"通知发不出去"最常见的一类（安全软件 / AppLocker / 组策略）。
-// 单独一个小探针，比"发一条试试"便宜，也不弹窗。
+// 能不能跑 **脚本文件**：这是"通知发不出去"最常见的一类（安全软件 / AppLocker / 组策略）。
+// 🔴 2026-11-30 用户模拟复核 P0-2：旧探针只跑 `-Command 'exit 0'`，而内联命令**不受执行策略限制**。
+// 组策略强制 AllSigned/Restricted 或 AppLocker 拦 .ps1 的机器上，-Command 照样 exit 0 → 探针说"正常"，
+// 随后 notify-state / 注册 / 投递这些真正用 `-File` 的脚本全被拦，health 却报"身份未注册、点自动修复"，
+// 用户点一辈子也修不好。所以探针必须与真实投递同形态：写一个临时 .ps1（纯 ASCII + UTF-8 BOM）用 -File 跑。
+// 退出 0 才算可用；非 0 / 超时 / spawn 错误一律 false（health 据此报 powershell_blocked）。
+const PS_PROBE_SCRIPT = 'exit 0\r\n'
 function probePowerShell(timeoutMs = 12000) {
   return new Promise((resolve) => {
+    let scriptPath = ''
     let child
+    let settled = false
+    const finish = (ok) => {
+      if (settled) return
+      settled = true
+      if (scriptPath) { try { unlinkSync(scriptPath) } catch { /* ignore */ } }
+      resolve(ok)
+    }
     try {
-      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', 'exit 0'], {
+      scriptPath = join(
+        process.env.TEMP || process.cwd(),
+        `dsh-notification-psprobe-${process.pid}-${randomUUID().slice(0, 8)}.ps1`,
+      )
+      // 与真实投递一致：PS 5.1 读无 BOM 脚本会按 ANSI 解码，这里写 BOM 保证形态相同
+      writeFileSync(scriptPath, '\uFEFF' + PS_PROBE_SCRIPT, 'utf8')
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
         windowsHide: true, stdio: 'ignore', env: psEnv(),
       })
     } catch (e) {
-      deliveryLog('powershell spawn threw: ' + String(e?.message || e).slice(0, 200))
-      resolve(false)
+      deliveryLog('powershell probe spawn threw: ' + String(e?.message || e).slice(0, 200))
+      finish(false)
       return
     }
-    const timer = setTimeout(() => { try { child.kill() } catch { /* ignore */ } resolve(false) }, timeoutMs)
-    child.on('error', (e) => { clearTimeout(timer); deliveryLog('powershell probe error: ' + String(e?.message || e).slice(0, 200)); resolve(false) })
-    child.on('exit', (code) => { clearTimeout(timer); resolve(code === 0) })
+    const timer = setTimeout(() => {
+      try { child.kill() } catch { /* ignore */ }
+      deliveryLog('powershell probe -File timed out')
+      finish(false)
+    }, timeoutMs)
+    child.on('error', (e) => {
+      clearTimeout(timer)
+      deliveryLog('powershell probe error: ' + String(e?.message || e).slice(0, 200))
+      finish(false)
+    })
+    child.on('exit', (code) => {
+      clearTimeout(timer)
+      if (code !== 0) deliveryLog('powershell probe -File exit=' + code + '（脚本被策略/安全软件拦截？）')
+      finish(code === 0)
+    })
   })
 }
 
@@ -1244,9 +1321,15 @@ async function probeNotificationState() {
   const run = await runPsFile(STATE_SCRIPT, ['-Aumid', activeAumid()], 20000)
   const parsed = extractJson(run.out)
   if (!parsed) {
+    // 2026-11-30 用户模拟复核 P1-4：超时（kill 后 code=null + err 里带 (timeout)）必须与
+    // "身份未注册"区分开。慢机/大开始菜单下探针可能正常超时，旧逻辑返回 shortcut:null 的
+    // 合成 state → health 报 no_identity、还去跑注册脚本，用户被引向错误方向。
+    const timedOut = run.code === null && /\(timeout\)/.test(String(run.err || ''))
+    const rawErr = (run.err || run.out || 'probe produced no output').replace(/\s+/g, ' ').slice(0, 200)
     return {
       aumid: activeAumid(), shortcut: null, setting: 'Unknown', protocolOk: false,
-      error: (run.err || run.out || 'probe produced no output').replace(/\s+/g, ' ').slice(0, 200),
+      timedOut,
+      error: timedOut ? '探针超时（20s 内未跑完）' : rawErr,
     }
   }
   if (run.err && run.err.trim()) diag('probe stderr: ' + run.err.replace(/\s+/g, ' ').slice(0, 200))
@@ -1265,6 +1348,15 @@ async function ensureNotificationReady(trigger) {
   }
   const started = Date.now()
   const done = []
+  // 2026-11-30 复核 V5：**任何一次** re-probe（首探/身份回退后/regfix 后/注册后）超时，都必须立刻返回。
+  // 超时返回的是 shortcut:null 的合成 state，旧逻辑会拿它继续走 decideRepairs → 跑注册脚本（白等 + 误导）。
+  const abortOnTimeout = (s) => {
+    if (!s || s.timedOut !== true) return false
+    selfState = { state: s, repair: { done, at: Date.now(), trigger, timedOut: true } }
+    selfCheckAt = Date.now()
+    deliveryLog('selfcheck aborted: probe timed out (trigger=' + trigger + ')')
+    return true
+  }
   // 先确认 PowerShell 本身能不能用：被安全软件/组策略拦掉时，后面所有脚本都会失败，
   // 而且会给出误导性的"注册失败"。这里先探一次，直接给用户正确的原因。
   if (psOk === null) psOk = await probePowerShell()
@@ -1276,12 +1368,19 @@ async function ensureNotificationReady(trigger) {
     return selfState
   }
   let state = await probeNotificationState()
+  // 探针超时 ≠ 缺身份：慢机/大开始菜单下正常也会超时。此时绝不能继续跑注册脚本
+  // 原样把 timedOut 交给 health 报"自检超时"（2026-11-30 用户模拟复核 P1-4）。
+  if (abortOnTimeout(state)) return selfState
   // 独立审查（2026-11-29）指出的边界：用宿主身份时，"本应用通知被关掉"改动的是 **DSH 自己的**
   // 通知开关（会连带影响 DSH 原生通知）。那属于别的应用的意图，我们不能替用户改。
   // 处理方式：改为注册本插件自己的身份（只影响我们自己这个条目）。
-  // 注意：全局禁用（DisabledForUser / 组策略 / 清单）不走这条路 —— 自己注册也同样被禁。
+  // 注意：全局禁用（DisabledForUser / 组策略）不走这条路 —— 自己注册也同样被禁。
+  // 2026-11-30：MANIFEST 禁用要算进来 —— 系统以"应用清单不允许"拒绝的是**宿主这个身份**，
+  // 换成本插件自己注册的身份是唯一可修的动作（否则 health 给了 REPAIR，点下去却什么也不做）。
+  // 复核 V4：未知枚举同理（health 也给了 REPAIR）—— 不并进来就会"点修复空转"。
   const hostPerAppOff = identity.mode === 'host' &&
-    (String(state.setting) === 'DisabledForApplication' || state.appEnabled === 0)
+    (String(state.setting) === 'DisabledForApplication' || state.appEnabled === 0 ||
+      String(state.setting) === 'DisabledByManifest' || !isKnownSetting(state.setting))
   if (hostPerAppOff) {
     deliveryLog('host identity per-app disabled -> fall back to own identity (do not touch DSH switch)')
     identity = {
@@ -1289,6 +1388,14 @@ async function ensureNotificationReady(trigger) {
       matched: 'host-disabled-fallback', source: identity.source, reason: 'DSH 的通知开关被关掉了，改用本插件自己的身份',
     }
     state = await probeNotificationState() // 这次探的是自己的 AUMID
+    if (abortOnTimeout(state)) return selfState
+    // 复核 V1：如果自有身份**其实已经注册过**（快捷方式在、系统并非 NoIdentity），身份必须如实变回 own。
+    // 否则 identity 定格在 {mode:'none',aumid:null}：activeAumid 退回自己的身份、通知能发，
+    // 但状态行会显示"没有找到可用的通知身份"，与绿色"通知正常"自相矛盾。
+    if (state.shortcut && String(state.setting) !== 'NoIdentity') {
+      identity = { ...identity, mode: 'own', aumid: OWN_AUMID, zeroWrites: false, matched: 'host-disabled-fallback-existing' }
+      deliveryLog('host fallback: own identity already registered -> mode=own')
+    }
   }
   // 系统把本应用的通知关掉了？这个开关在 HKCU 下，插件自己就能打开 —— 不必让用户去设置页找。
   // （2026-11-29 起 regfix 的 'app' 模式同时补 ShowBanner=1：横幅被关掉时通知只进通知中心、
@@ -1301,24 +1408,35 @@ async function ensureNotificationReady(trigger) {
       const fix = await applyRegFix(needApp ? 'app' : 'banner')
       if (fix.ok.length) done.push(needApp ? 'osapp' : 'banner')
       state = await probeNotificationState()
+      if (abortOnTimeout(state)) return selfState
     }
   }
   let plan = decideRepairs(state)
   // 用的是宿主自带的身份（零写入）：**绝不去注册自己的快捷方式** —— 那正是旧版最脆的一步。
   if (plan.needsAumid && identity.mode === 'host') plan = { ...plan, needsAumid: false }
   if (plan.needsAumid) {
-    const run = await runPsFile(INSTALL_AUMID_SCRIPT, [], 30000)
-    const parsed = parseInstallOutput(run.out)
-    if (parsed.registered) {
-      done.push('aumid')
-      // 注册成功后身份就变成"自己的"，后续探针/投递都用它。
-      identity = { ...identity, mode: 'own', aumid: OWN_AUMID, zeroWrites: false, matched: 'installed' }
+    // 复核 V2：MANIFEST / 未知枚举是"系统持续拒绝"（reason='system'），再注册不会变好。
+    // 每个进程只自动尝试一次，之后只报告；用户手动「自动修复」(trigger='repair') 可再试一次。
+    if (!shouldAttemptAumidInstall({
+      reason: plan.needsAumidReason, trigger, attempted: systemSettingInstallAttempted,
+    })) {
+      deliveryLog('autoreg aumid skipped: persistent system setting, already attempted once this process')
+    } else {
+      if (plan.needsAumidReason === 'system') systemSettingInstallAttempted = true
+      const run = await runPsFile(INSTALL_AUMID_SCRIPT, [], 30000)
+      const parsed = parseInstallOutput(run.out)
+      if (parsed.registered) {
+        done.push('aumid')
+        // 注册成功后身份就变成"自己的"，后续探针/投递都用它。
+        identity = { ...identity, mode: 'own', aumid: OWN_AUMID, zeroWrites: false, matched: 'installed' }
+      }
+      deliveryLog('autoreg aumid code=' + run.code + ' registered=' + parsed.registered +
+        (parsed.conflictNote ? ' conflict=' + parsed.conflictNote : '') +
+        (run.err ? ' err=' + run.err.replace(/\s+/g, ' ').slice(0, 200) : ''))
+      state = await probeNotificationState()
+      if (abortOnTimeout(state)) return selfState
+      plan = decideRepairs(state)
     }
-    deliveryLog('autoreg aumid code=' + run.code + ' registered=' + parsed.registered +
-      (parsed.conflictNote ? ' conflict=' + parsed.conflictNote : '') +
-      (run.err ? ' err=' + run.err.replace(/\s+/g, ' ').slice(0, 200) : ''))
-    state = await probeNotificationState()
-    plan = decideRepairs(state)
   }
   if (plan.needsProtocol) {
     const run = await runPsFile(INSTALL_PROTOCOL_SCRIPT, [], 20000)
@@ -1328,6 +1446,7 @@ async function ensureNotificationReady(trigger) {
       (parsed.reason ? ' refused=' + parsed.reason : '') +
       (run.err ? ' err=' + run.err.replace(/\s+/g, ' ').slice(0, 200) : ''))
     state = await probeNotificationState()
+    if (abortOnTimeout(state)) return selfState
   }
   selfState = { state, repair: { done, at: Date.now(), trigger, ms: Date.now() - started } }
   selfCheckAt = Date.now()
@@ -1397,6 +1516,18 @@ async function firstRunSetup() {
     return
   }
   let state = await probeNotificationState()
+  // 探针超时：不要据此"验证"（会把慢机记成失败并重试 3 次）。如实记一条超时，等下次再测。
+  if (state.timedOut) {
+    writeFirstRun({
+      testedAt: Date.now(), ok: false, steps: ['probe-timeout'],
+      attempts: (Number(marker && marker.attempts) || 0) + 1,
+      identityMode: identity.mode, identityAumid: identity.aumid || '',
+      identityText: describeIdentity(identity), zeroWrites: Boolean(identity.zeroWrites),
+      pluginVersion: PLUGIN_VERSION,
+    })
+    deliveryLog('first-run: probe timed out, skip verification')
+    return
+  }
   // 全局总开关关着时，这个插件按定义完全不可能弹。只在"从没成功过 + 本次安装还没开过"时开一次，
   // 并在安装报告里写明——用户随时可以在 Windows 设置里关回去。
   if (shouldAutoFixGlobal(state, { enabled, everDelivered: Boolean(lastDelivery && lastDelivery.ok), marker })) {
@@ -1407,7 +1538,9 @@ async function firstRunSetup() {
   const r = await deliver('DSH 通知已接通', '这是一次性安装自检', '以后任务结束、需要批准时会这样提醒你')
   const report = {
     testedAt: Date.now(),
-    ok: Boolean(r && r.ok),
+    // 🔴 2026-11-30 用户模拟复核 P1-1：install.ok 只是"投递脚本退出码 0"，
+    // 系统明确禁用时它也可能是 true（静默丢弃）。所以已知禁用值一律不算"已验证"。
+    ok: Boolean(r && r.ok) && !DISABLED_SETTINGS.includes(String(state.setting)),
     fallback: false,
     steps,
     setting: state.setting,
@@ -1485,6 +1618,25 @@ function selfCheckPayload() {
   }
 }
 
+/**
+ * /test 的"通知身份没生效"归因（纯函数，便于单测）。
+ * 为什么单列（2026-11-30 task-12）：identityOk 现在用 isKnownGoodSetting，除了 4 个已知禁用值，
+ * 也覆盖"未来新增的未知枚举"和 NoIdentity —— 旧实现一律写成"系统开关关闭"，
+ * 会把"Windows 不认可这个身份"错说成"用户关了开关"，与 health 的 os_disabled_unknown 矛盾。
+ * 优先级：缺快捷方式 > 未知枚举 > 已知禁用值 > NoIdentity >（appEnabled=0 但 Setting 缓存 Enabled）。
+ */
+export function identityFailureReason(state) {
+  const s = state || {}
+  const setting = String(s.setting || 'Unknown')
+  if (!s.shortcut) return '快捷方式缺失'
+  if (!isKnownSetting(setting)) return 'Windows 不认可这个通知身份（' + setting + '）'
+  if (DISABLED_SETTINGS.includes(setting)) return '系统开关关闭（' + setting + '）'
+  if (setting === 'NoIdentity') return 'Windows 还没认出这个通知身份'
+  // 真机实测：用户关掉本应用通知后 ToastNotifier.Setting 仍可能缓存为 Enabled，
+  // 只有注册表 Enabled=0 是真值（identityOk 里的 appEnabled!==0 就是为这个准备的）。
+  return '系统开关关闭'
+}
+
 export function apply(ctx) {
   cleanupStaleToastScripts()
   wireOptionalGateway(ctx)
@@ -1500,6 +1652,7 @@ export function apply(ctx) {
   const envBaseline = {
     enabled,
     types: ALLOWED_TYPES ? [...ALLOWED_TYPES] : [],
+    typesMode: TYPES_MODE,
     sounds: { ...AUDIO_MAP },
     quiet: { start: QUIET_START, end: QUIET_END },
     snoozeUntil,
@@ -1522,6 +1675,9 @@ export function apply(ctx) {
       if (settingsGeneration !== 0) return // 用户已在启动期改过配置：不让旧磁盘值反向覆盖
       try {
         enabled = s.enabled
+        // 2026-11-30：先恢复语义模式再恢复类型数组。旧文件没有 typesMode → state-store 补 'all'，
+        // 配合"非空 types = 旧白名单"的兼容分支，types=[] 仍是四类全开（不会突然全关）。
+        TYPES_MODE = s.typesMode === 'custom' ? 'custom' : 'all'
         ALLOWED_TYPES = s.types.length ? new Set(s.types) : null
         AUDIO_MAP = { ...s.sounds }
         QUIET_START = s.quiet.start
@@ -1932,7 +2088,7 @@ export function apply(ctx) {
         }
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         const snapshot = () => ({
-          enabled, types: ALLOWED_TYPES ? [...ALLOWED_TYPES] : [], sounds: { ...AUDIO_MAP },
+          enabled, types: ALLOWED_TYPES ? [...ALLOWED_TYPES] : [], typesMode: TYPES_MODE, sounds: { ...AUDIO_MAP },
           choices: SOUND_CHOICES, snoozeUntil, idleMs, idleEnabled,
           quietStart: QUIET_START, quietEnd: QUIET_END,
           approvalGraceMs: APPROVAL_GRACE_MS, alwaysNotify: ALWAYS_NOTIFY,
@@ -1951,13 +2107,21 @@ export function apply(ctx) {
         let raw = ''
         // 🔔 免打扰列表最多 200 个 sessionId（单个最长 200 字符），放宽上限避免多会话保存被截断
         req.on('data', (chunk) => { raw += chunk; if (raw.length > 65536) req.destroy() })
-        req.on('end', () => {
+        // 2026-11-30 用户模拟复核 P1-5：旧版先回 200 + 快照、再异步落盘，写盘失败只进日志，
+        // 界面永远显示"已保存"，重启后设置悄悄回默认。现在等落盘结果再响应，并带上 persisted。
+        req.on('end', async () => {
           try {
             const body = JSON.parse(raw)
             const VALID = ['success', 'approval', 'needs-input', 'error', 'idle']
             if (typeof body.enabled === 'boolean') enabled = body.enabled
             if (Array.isArray(body.types)) {
               ALLOWED_TYPES = body.types.length ? new Set(body.types.filter(t => VALID.includes(t))) : null
+            }
+            // 2026-11-30 语义变更：typesMode 只接受 'all'|'custom'；非法值回退 'all'（fail-open，
+            // 绝不因为一个坏值把用户的通知全关或全开）。注意它与 types 是**两个独立字段**：
+            // 'custom'+[] = 四类都不提醒；'all'+[] = 四类全开；'all'+非空 = 旧版白名单兼容。
+            if (body.typesMode !== undefined) {
+              TYPES_MODE = body.typesMode === 'custom' ? 'custom' : 'all'
             }
             if (body.sounds && typeof body.sounds === 'object') {
               for (const k of VALID) if (SOUND_CHOICES.includes(body.sounds[k])) AUDIO_MAP[k] = body.sounds[k]
@@ -2003,13 +2167,14 @@ export function apply(ctx) {
             if (Array.isArray(body.mutedSessions)) MUTED_SESSIONS = normalizeMutedSessions(body.mutedSessions, false)
             syncActionWatcher() // 开关变化时立即注册/注销动作文件监听
             const keys = Object.keys(body).join(',')
-            void persistSettings().then((ok) => {
-              actionDiag('config persist ok=' + ok + ' keys=' + keys)
-            })
+            // await：落盘结果必须随响应告诉界面（旧字段保持原样，只新增 persisted；
+            // 写盘失败时 persisted=false，client 会提示"重启后可能丢失"）。
+            const persisted = await persistSettings()
+            actionDiag('config persist ok=' + persisted + ' keys=' + keys)
             actionDiag('config POST keys: ' + keys + ' sounds=' + JSON.stringify(AUDIO_MAP))
             res.statusCode = 200
             res.setHeader('content-type', 'application/json')
-            res.end(JSON.stringify(snapshot()))
+            res.end(JSON.stringify({ ...snapshot(), persisted }))
           } catch {
             actionDiag('config POST parse FAILED rawLen=' + raw.length)
             res.statusCode = 400; res.end()
@@ -2068,14 +2233,21 @@ export function apply(ctx) {
           // 🔴 2026-11-29 外部用户指出的缺陷：脚本退出码 0 只代表"PowerShell 跑完了"，
           // 不代表团建/显示成功。身份没注册或系统开关关着时 Windows 会**静默丢弃**。
           // 知道这一点还敢报"已发送"，就是把"没弹"伪装成"发了"——所以这里必须降级成"未验证"。
-          const identityOk = Boolean(state.shortcut) && state.appEnabled !== 0 &&
-            !['DisabledForApplication', 'DisabledForUser', 'DisabledByGroupPolicy', 'DisabledForManifest'].includes(String(state.setting))
+          // 复核 V3：白名单只排除 4 个已知禁用值不够 —— 未知枚举（health 已报 os_disabled_unknown）
+          // 仍会被当成"已发出"，与红色状态行矛盾。改为复用 health 的"已知且非禁用"判定。
+          const identityOk = Boolean(state.shortcut) && state.appEnabled !== 0 && isKnownGoodSetting(state.setting)
           if (delivered && !identityOk) {
             delivered = false
-            note = '脚本跑完了，但通知身份没生效（' + (!state.shortcut ? '快捷方式缺失' : '系统开关关闭') + '），Windows 会静默丢弃——这不算发送成功'
+            // 归因按原因分支（task-12）：isKnownGoodSetting=false 现在也覆盖"未知枚举 / NoIdentity"，
+            // 不能再一律说成"系统开关关闭"（那会把 Windows 不认可身份说成用户关了开关）。
+            note = '脚本跑完了，但通知身份没生效（' + identityFailureReason(state) + '），Windows 会静默丢弃——这不算发送成功'
           } else if (!delivered) {
-            const why = lastDelivery?.stderr ? String(lastDelivery.stderr).replace(/\s+/g, ' ').slice(0, 160) : ('退出码 ' + lastDelivery?.code)
-            note = '调用成功了，但发送失败：' + why
+            // 系统明确拒发（toast 脚本退出码 3）是确定性失败：不要说成"调用成功了"，
+            // 直接把"Windows 拒绝了"告诉用户（2026-11-30 P0-1/P1-1 的证据面修复）。
+            const why = lastDelivery?.suppressed
+              ? 'Windows 明确拒绝了通知（' + state.setting + '），不是脚本错误'
+              : (lastDelivery?.stderr ? String(lastDelivery.stderr).replace(/\s+/g, ' ').slice(0, 160) : ('退出码 ' + lastDelivery?.code))
+            note = (lastDelivery?.suppressed ? '发送失败：' : '调用成功了，但发送失败：') + why
           } else {
             note = '已发出（脚本退出码 0）。注意：Windows 是否真的显示不在插件的可控范围，若没看到请看上面的状态行' +
               (identity.zeroWrites ? '（本次用的是 DSH 自带通知身份，没有改动系统设置）' : '')

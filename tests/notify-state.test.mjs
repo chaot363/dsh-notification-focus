@@ -21,7 +21,7 @@ const ps51 = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsP
 const FIELDS = [
   'aumid', 'shortcut', 'shortcutConflict', 'setting', 'toastEnabled', 'appEnabled',
   'appShowBanner', 'globalToastsEnabled', 'quns', 'qunsName',
-  'protocolCommand', 'protocolOk', 'psVersion', 'osBuild', 'sessionName', 'sessionId',
+  'protocolCommand', 'protocolOk', 'protocolTargetExists', 'psVersion', 'osBuild', 'sessionName', 'sessionId',
   'explorerInSession', 'languageMode', 'error',
 ]
 
@@ -87,9 +87,18 @@ test('真跑一次：输出一行合法 JSON，aumid 回显传入值', (t) => {
   assert.equal(LIVE.parsed.aumid, 'DshNotificationProbeTest', '-Aumid 必须生效（也证明没有写死身份）')
 })
 
-test('真跑一次：19 个字段齐全，新旧字段都在同一份 JSON 里', (t) => {
+test('真跑一次：20 个字段齐全，新旧字段都在同一份 JSON 里', (t) => {
   if (liveSkip()) { t.skip(liveSkip()); return }
   for (const key of FIELDS) assert.ok(key in LIVE.parsed, '缺字段：' + key)
+})
+
+test('协议目标文件校验：解析 command 里的路径并 Test-Path，失败时保持 null（向后兼容）', () => {
+  assert.ok(src.includes('protocolTargetExists'), '探针要输出 protocolTargetExists 字段')
+  assert.ok(src.includes('Test-Path -LiteralPath $targetMatch.Groups[1].Value'),
+    '必须对解析出来的脚本路径做 Test-Path（升级/搬迁后 command 字符串还在、文件没了）')
+  // 解析不出路径时必须保持 $null（旧行为：只看 protocolOk），不能自作主张判 false
+  assert.ok(/protocolTargetExists\s*=\s*\$null/.test(src))
+  assert.ok(src.includes('notify-action-(?:hidden\\.vbs|handler\\.ps1)'), '只校验本插件自己的处理程序路径')
 })
 
 test('真跑一次：新字段取值类型合理，quns 与枚举表自洽', (t) => {
@@ -116,7 +125,8 @@ test('真跑一次：探针结果能直接喂给 evaluateHealth，不抛异常�
   assert.equal(typeof h.level, 'string')
   assert.ok(Array.isArray(h.actions) && h.actions.length >= 0)
   assert.ok(['ok', 'never_verified', 'no_identity', 'os_disabled_app', 'os_disabled_policy', 'os_disabled_user',
-    'os_toasts_off', 'banner_off', 'no_protocol', 'recovered', 'suppressed_dnd', 'suppressed_locked',
+    'os_disabled_manifest', 'os_disabled_unknown', 'os_toasts_off', 'banner_off', 'no_protocol',
+    'protocol_target_missing', 'selfcheck_timeout', 'recovered', 'suppressed_dnd', 'suppressed_locked',
     'delivery_failed', 'no_desktop_session', 'ps_constrained', 'disabled'].includes(h.code), '未知状态码：' + h.code)
   if (h.code === 'suppressed_dnd' || h.code === 'suppressed_locked') {
     assert.ok(h.actions.length > 0, '抑制类状态必须给动作')
