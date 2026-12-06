@@ -462,6 +462,9 @@ window.__ModuleLoader__.load({
       style.id = SETTINGS_CSS_ID
       style.textContent = `
 .dshnotify-wrap{display:flex;flex-direction:column;gap:12px;max-width:760px;color:var(--dsw-alias-label-primary,#0f1115);font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Hiragino Sans GB","Segoe UI",Arial,sans-serif;font-synthesis-weight:none}
+/* 兼容旧 DSH 构建：0.2.2 起主题层已把 colorScheme 写到根元素，原生 select/time 弹层自动深色；
+   早期构建没写，这里在插件作用域内兜底（当前版本同值，无副作用）。 */
+body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 .dshnotify-sec{font-size:12px;line-height:18px;font-weight:400;letter-spacing:.02em;color:var(--dsw-alias-label-secondary,#61666b)}
 .dshnotify-row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1))}
 .dshnotify-row:last-child{border-bottom:none}
@@ -470,20 +473,22 @@ window.__ModuleLoader__.load({
 .dshnotify-select{display:inline-flex;align-items:center;justify-content:space-between;gap:12px;min-width:130px;height:34px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-3,#fff);font:inherit;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary,#0f1115);cursor:pointer}
 .dshnotify-select:focus-visible{outline:none;border-color:var(--dsw-alias-state-business-primary,#4176e6)}
 @media (hover:hover){.dshnotify-select:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}}
-.dshnotify-save{height:34px;padding:0 16px;border:none;border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-state-business-primary,#4176e6);color:#fff;font:inherit;font-size:13px;font-weight:400;cursor:pointer}
+.dshnotify-save{height:34px;padding:0 16px;border:none;border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-state-business-primary,#4176e6);color:var(--dsw-alias-label-primary-foreground,#fff);font:inherit;font-size:13px;font-weight:400;cursor:pointer}
 .dshnotify-save:hover{filter:brightness(1.08)}
 .dshnotify-save:disabled{opacity:.55;cursor:default}
 .dshnotify-save:disabled:hover{filter:none}
 .dshnotify-note{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#81858c)}
 /* 2026-11-30 P2：保存反馈条提到 wrap 顶层（sticky top）。旧写法挂在 flex 行里，包含块只有行高，sticky 无效。 */
-.dshnotify-savebar{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:8px;min-height:28px;padding:6px 10px;border-radius:8px;background:var(--dsw-alias-bg-layout,#fff);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b);box-shadow:0 1px 0 var(--dsw-alias-border-l2,rgba(0,0,0,.06))}
+.dshnotify-savebar{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:8px;min-height:28px;padding:6px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2,#fff);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b);box-shadow:0 1px 0 var(--dsw-alias-border-l2,rgba(0,0,0,.06))}
+/* 插件详情页内嵌表单挂在 bg-base 页面上（深色 #151517），保存条跟随该表面；全局设置页用上面的 bg-layer-2（深色 #2C2C2E）。两者都必须不透明，sticky 才能挡住滚动内容。 */
+.dshnotify-savebar-base{background:var(--dsw-alias-bg-base,#fff)}
 .dshnotify-savebar-error{color:var(--dsw-alias-state-error-primary,#c62828);background:rgba(198,40,40,.06)}
 .dshnotify-inline-error{font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary,#c62828)}
 .dshnotify-inline-warn{font-size:12px;line-height:18px;color:var(--dsw-alias-state-warn-primary,#b26a00)}
 .dshnotify-search{flex:1;min-width:0;height:32px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);font:inherit;font-size:13px;color:var(--dsw-alias-label-primary,#0f1115)}
 .dshnotify-check{width:18px;height:18px;accent-color:var(--dsw-alias-state-business-primary,#4176e6);cursor:pointer}
 .dshnotify-history{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto}
-.dshnotify-hitem{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:6px;background:var(--dsw-alias-bg-l2,rgba(127,127,127,.08));font-size:12px}
+.dshnotify-hitem{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:6px;background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08));font-size:12px}
 .dshnotify-hitem button{cursor:pointer;background:none;border:none;color:var(--dsw-alias-state-business-primary,#4176e6)}
 .dshnotify-risk{font-size:11px;line-height:16px;color:var(--dsw-alias-state-warn-primary,#b26a00);opacity:.9}
 .dshnotify-wsgroup{display:flex;align-items:center;gap:8px;min-height:28px;padding:8px 0 2px;border-bottom:2px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));cursor:pointer;font-size:14px;font-weight:400;line-height:22px;color:var(--dsw-alias-label-primary,#0f1115)}
@@ -500,13 +505,13 @@ window.__ModuleLoader__.load({
 .dshnotify-chevron{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary,#81858c)}
 .dshnotify-mute-title{font-size:14px;line-height:22px;font-weight:400;color:var(--dsw-alias-label-primary,#0f1115);word-break:break-word;overflow-wrap:anywhere}
 .dshnotify-mute-line{position:relative;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0}
-.dshnotify-name-bubble{position:absolute;left:0;top:100%;margin-top:6px;z-index:5;max-width:280px;padding:6px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));box-shadow:0 4px 14px rgba(0,0,0,.12);font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,#61666b)}
+.dshnotify-name-bubble{position:absolute;left:0;top:100%;margin-top:6px;z-index:5;max-width:280px;padding:6px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));box-shadow:var(--dsw-elevation-prominent,rgba(0,0,0,.2));font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,#61666b)}
 .dshnotify-name-btn{flex:none;padding:0 2px;border:none;background:none;color:var(--dsw-alias-state-business-primary,#4176e6);font:inherit;font-size:11px;line-height:18px;cursor:pointer;opacity:.85}
 .dshnotify-name-btn:hover{opacity:1;text-decoration:underline}
 .dshnotify-name-editor{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
 .dshnotify-name-editor input{flex:1;min-width:0;height:28px;padding:0 10px;font:inherit;font-size:14px;line-height:22px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115)}
 .dshnotify-mini{flex:none;min-width:0;height:28px;padding:0 10px;font:inherit;font-size:12px;line-height:20px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);cursor:pointer}
-.dshnotify-mini-save{border:none;background:var(--dsw-alias-state-business-primary,#4176e6);color:#fff}
+.dshnotify-mini-save{border:none;background:var(--dsw-alias-state-business-primary,#4176e6);color:var(--dsw-alias-label-primary-foreground,#fff)}
 .dshnotify-name-count{font-size:11px;line-height:16px;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#81858c)}
 `
       document.head.appendChild(style)
@@ -665,7 +670,11 @@ window.__ModuleLoader__.load({
     }
 
     // 设置页组件（React.createElement，不用 JSX）
-    function SettingsView() {
+    // surface：保存条所在表面。两个入口不同 —— 全局设置 settings.section 在 DSH 设置面板 .panel
+    // （深色 = --dsw-alias-bg-layer-2 #2C2C2E）上；插件详情 plugins.bundle.config 内嵌在页面
+    // （深色 = --dsw-alias-bg-base #151517）上。保存条跟随入口表面，避免深色下出现偏亮横带。
+    function SettingsView(props = {}) {
+      const surface = props && props.surface === 'base' ? 'base' : 'panel'
       const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, muteFilter: '' })
       // D2（2026-11-30 发版前复核）：请求生命周期按动作管理，不再共用一个 busy 槽位。
       // inflightRef 是同步镜像（setState 异步：同一 tick 连点也要被挡）；watchdogRef 每个 kind 一个，
@@ -931,7 +940,8 @@ window.__ModuleLoader__.load({
         // 2026-11-30 P2：保存反馈条搬到 wrap 顶层 sticky（旧位置在 flex 行里，sticky 无包含块高度 = 实际不粘）。
         // 三态：失败红字常驻 → 成功灰字 2.5s 自动回默认 → 默认"设置改动会自动保存"。
         h('div', {
-          className: 'dshnotify-savebar' + (state.saveError ? ' dshnotify-savebar-error' : ''),
+          className: 'dshnotify-savebar' + (surface === 'base' ? ' dshnotify-savebar-base' : '') +
+            (state.saveError ? ' dshnotify-savebar-error' : ''),
           role: 'status',
         }, state.saveError || state.autoStatus || '设置改动会自动保存'),
         // 总开关（一句说明，克制）
@@ -947,7 +957,7 @@ window.__ModuleLoader__.load({
         showInstall &&
           h('div', { className: 'dshnotify-row', style: { background: state.selfCheck.install.ok ? 'rgba(26,127,55,0.08)' : 'rgba(255,180,0,0.10)', borderRadius: 8, padding: '8px 10px' } },
             h('div', null,
-              h('div', { className: 'dshnotify-rowtitle', style: { color: state.selfCheck.install.ok ? 'var(--dsw-alias-state-success-primary,#1a7f37)' : '#b8860b' } },
+              h('div', { className: 'dshnotify-rowtitle', style: { color: state.selfCheck.install.ok ? 'var(--dsw-alias-state-success-primary,#1a7f37)' : 'var(--dsw-alias-state-warn-label,#b8860b)' } },
                 state.selfCheck.install.ok ? '✅ 安装自检已完成' : '⚠️ 安装自检没通过，但下面这些已经动过了'),
               h('div', { className: 'dshnotify-rowdesc' }, installSummary(state.selfCheck.install))),
             h('button', {
@@ -1408,9 +1418,9 @@ window.__ModuleLoader__.load({
 
     // 设置页兜底：DSH 真实 React 环境里若某个子组件抛错，整个面板会白屏且无提示。
     // 包一层 try/catch，把错误直接显示在面板上并写诊断，便于定位而不靠用户开 DevTools。
-    const SafeSettingsView = () => {
+    const SafeSettingsView = (props = {}) => {
       try {
-        return SettingsView()
+        return SettingsView(props)
       } catch (err) {
         const msg = '设置页渲染失败：' + String((err && err.message) || err)
         try { console.error('[dsh-notification] settings render failed', err) } catch { /* ignore */ }
@@ -1422,9 +1432,13 @@ window.__ModuleLoader__.load({
           }).catch(() => {})
         } catch { /* ignore */ }
         return React.createElement('div', { className: 'dshnotify-wrap' },
-          React.createElement('div', { className: 'dshnotify-note', style: { color: '#b26a00' } }, msg))
+          React.createElement('div', { className: 'dshnotify-note', style: { color: 'var(--dsw-alias-state-warn-label,#b26a00)' } }, msg))
       }
     }
+
+    // 两个注册点的包装组件：把入口表面类型透传给设置页（slot 传入的 props 原样转发，不丢）。
+    const SettingsViewForPanel = (props) => React.createElement(SafeSettingsView, { ...(props || {}), surface: 'panel' })
+    const SettingsViewForBundle = (props) => React.createElement(SafeSettingsView, { ...(props || {}), surface: 'base' })
 
     return {
       // 不含 uiSession / uiWorkspace：两者都是硬门卫，缺服务会让整个 client 停摆。
@@ -1610,7 +1624,7 @@ window.__ModuleLoader__.load({
               id: 'dsh-notification',
               order: 100,
               label: () => '通知提醒',
-            }, SafeSettingsView)
+            }, SettingsViewForPanel)
           })
           // 插件详情页内嵌配置表单（key = 完整包名）：点进插件卡片后，描述与行列表之间显示。
           const disposeBundle = ctx.slots.inject('plugins.bundle.config', () => {
@@ -1618,7 +1632,7 @@ window.__ModuleLoader__.load({
             const dispose = ctx.slots.register({
               name: 'plugins.bundle.config',
               key: '@local/dsh-notification',
-            }, SafeSettingsView)
+            }, SettingsViewForBundle)
             // 诊断打在 register 之后 + 打印真实账本，验证真的进了账本
             try {
               cdiag('bundle.config ledger=' + JSON.stringify(ctx.slots.entries('plugins.bundle.config').map(e => e.options.key)))
