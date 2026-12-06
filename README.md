@@ -22,10 +22,10 @@ DSH Desktop 的 Windows 原生通知插件。四类事件弹成中文系统通�
 在 DSH 里点侧栏 **「插件」** → 页头 **「添加插件」** → 输入下面这行包名 → 安装：
 
 ```
-dsh-notification-focus@0.5.11
+dsh-notification-focus@0.5.12
 ```
 
-> **请带上 `@0.5.11`。** DSH 自带的 pnpm 11 默认开着供应链保护 `minimumReleaseAge=1440`：刚发布不到 24 小时的版本不会被解析，**发版后 24 小时内只写裸包名会装到旧版本**（旧版在全新机器上可能一条通知都不弹）。装完在插件页确认版本是 **0.5.11**；如果不是，卸载后按 `dsh-notification-focus@0.5.11` 重装。
+> **请带上 `@0.5.12`。** DSH 自带的 pnpm 11 默认开着供应链保护 `minimumReleaseAge=1440`：刚发布不到 24 小时的版本不会被解析，**发版后 24 小时内只写裸包名会装到旧版本**（旧版在全新机器上可能一条通知都不弹）。装完在插件页确认版本是 **0.5.12**；如果不是，卸载后按 `dsh-notification-focus@0.5.12` 重装。
 
 > ⚠️ 只跑 `npm i -g dsh-notification-focus` 不算装上。全局安装只是把文件放到机器上，插件必须装进 DSH 的 profile 才会被加载。
 
@@ -264,4 +264,4 @@ GitHub 上的同名文件只是下载备选；npm 包里已经带了这份脚本
 
 Native Windows toast notifications for DSH Desktop: task finished, approval needed, waiting for your input, and errors — plus an optional idle reminder, a local history of alert summaries, per-session mute, and opt-in buttons on approval toasts (reject / focus DSH / approve once behind a single-use 120-second token that ships disabled). The four per-type switches behave like plain toggles: turning all four off mutes those four alert types — use the master switch to turn every reminder off. Windows only, no admin rights needed.
 
-Two steps: install **`dsh-notification-focus@0.5.11`** in DSH's plugin page (pin the version — DSH's bundled pnpm 11 defaults to `minimumReleaseAge=1440`, so a bare package name can resolve an older release within 24 hours of a publish), then restart DSH — on first load the plugin reuses DSH's own notification identity when one exists (no writes at all), and otherwise registers its own identity plus the `dshnotify://` protocol by itself (no manual PowerShell needed), so toasts appear and clicks work. The settings page then shows a one-line verdict with a test button. To uninstall, run the two bundled uninstall scripts **before** removing the plugin from DSH. Full documentation above is in Chinese.
+Two steps: install **`dsh-notification-focus@0.5.12`** in DSH's plugin page (pin the version — DSH's bundled pnpm 11 defaults to `minimumReleaseAge=1440`, so a bare package name can resolve an older release within 24 hours of a publish), then restart DSH — on first load the plugin reuses DSH's own notification identity when one exists (no writes at all), and otherwise registers its own identity plus the `dshnotify://` protocol by itself (no manual PowerShell needed), so toasts appear and clicks work. The settings page then shows a one-line verdict with a test button. To uninstall, run the two bundled uninstall scripts **before** removing the plugin from DSH. Full documentation above is in Chinese.

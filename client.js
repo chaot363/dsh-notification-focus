@@ -462,8 +462,9 @@ window.__ModuleLoader__.load({
       style.id = SETTINGS_CSS_ID
       style.textContent = `
 .dshnotify-wrap{display:flex;flex-direction:column;gap:12px;max-width:760px;color:var(--dsw-alias-label-primary,#0f1115);font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Hiragino Sans GB","Segoe UI",Arial,sans-serif;font-synthesis-weight:none}
-/* 兼容旧 DSH 构建：0.2.2 起主题层已把 colorScheme 写到根元素，原生 select/time 弹层自动深色；
-   早期构建没写，这里在插件作用域内兜底（当前版本同值，无副作用）。 */
+/* 兼容旧 DSH 构建：0.2.2 起主题层已把 colorScheme 写到根元素，原生弹层自动深色；
+   早期构建没写，这里在插件作用域内兜底（当前版本同值，无副作用）。
+   0.5.12 起两处下拉已改自绘（.dshnotify-menu 全走主题 token），这条兜底只剩 time 等原生控件需要。 */
 body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 .dshnotify-sec{font-size:12px;line-height:18px;font-weight:400;letter-spacing:.02em;color:var(--dsw-alias-label-secondary,#61666b)}
 .dshnotify-row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1))}
@@ -473,6 +474,20 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 .dshnotify-select{display:inline-flex;align-items:center;justify-content:space-between;gap:12px;min-width:130px;height:34px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-3,#fff);font:inherit;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary,#0f1115);cursor:pointer}
 .dshnotify-select:focus-visible{outline:none;border-color:var(--dsw-alias-state-business-primary,#4176e6)}
 @media (hover:hover){.dshnotify-select:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}}
+/* 自绘下拉（issue #2：深色下原生 select 弹层白底/近白字）。触发器沿用 .dshnotify-select；
+   弹层在组件内绝对定位渲染（不 portal），颜色全部走 DSH 主题 token，跟随主题切换。 */
+.dshnotify-selectwrap{position:relative;display:inline-flex;flex-direction:column;min-width:130px;max-width:100%}
+.dshnotify-selectwrap>.dshnotify-select{width:100%}
+.dshnotify-select:disabled{opacity:.55;cursor:default}
+.dshnotify-select:disabled:hover{background:var(--dsw-alias-bg-layer-3,#fff)}
+.dshnotify-select-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.dshnotify-select-arrow{flex:none;font-size:10px;line-height:1;color:var(--dsw-alias-label-tertiary,#81858c)}
+.dshnotify-menu{position:absolute;top:calc(100% + 6px);right:0;left:auto;z-index:60;min-width:100%;max-width:320px;max-height:280px;overflow:auto;display:flex;flex-direction:column;gap:2px;padding:6px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-3,#fff);box-shadow:var(--dsw-elevation-prominent,rgba(0,0,0,.2));color:var(--dsw-alias-label-primary,#0f1115)}
+.dshnotify-option{display:flex;align-items:center;gap:8px;width:100%;padding:7px 10px;border:none;border-radius:8px;background:transparent;font:inherit;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary,#0f1115);text-align:left;cursor:pointer}
+.dshnotify-option:hover,.dshnotify-option-active{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}
+.dshnotify-option-current{color:var(--dsw-alias-state-business-primary,#4176e6)}
+.dshnotify-option-check{flex:none;width:12px;font-size:11px;line-height:1;color:var(--dsw-alias-state-business-primary,#4176e6)}
+.dshnotify-option-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dshnotify-save{height:34px;padding:0 16px;border:none;border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-state-business-primary,#4176e6);color:var(--dsw-alias-label-primary-foreground,#fff);font:inherit;font-size:13px;font-weight:400;cursor:pointer}
 .dshnotify-save:hover{filter:brightness(1.08)}
 .dshnotify-save:disabled{opacity:.55;cursor:default}
@@ -675,7 +690,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
     // （深色 = --dsw-alias-bg-base #151517）上。保存条跟随入口表面，避免深色下出现偏亮横带。
     function SettingsView(props = {}) {
       const surface = props && props.surface === 'base' ? 'base' : 'panel'
-      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, muteFilter: '' })
+      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, muteFilter: '', openSelect: null, selectActive: 0 })
       // D2（2026-11-30 发版前复核）：请求生命周期按动作管理，不再共用一个 busy 槽位。
       // inflightRef 是同步镜像（setState 异步：同一 tick 连点也要被挡）；watchdogRef 每个 kind 一个，
       // 只清自己的计时器；完成/超时都走 finishInflight(kind) → withoutInflight(只删自己)。
@@ -928,6 +943,121 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         }
       }
       if (state.loading) return h('div', { className: 'dshnotify-note' }, '加载中…')
+      // ── 自绘下拉（issue #2：深色下原生 select 弹层白底 + 近白字）──────────────
+      // Chromium/Electron 的原生 select 弹层是操作系统原生菜单，只跟 nativeTheme 走，
+      // 页面 CSS / color-scheme 都改不动 → 唯一可靠修法是换成组件内自绘下拉。
+      // 状态沿用 SettingsView 现有 state（openSelect / selectActive），不新增子组件或 hooks。
+      const TTS_SELECT = 'tts'
+      const chooseSound = (kind, sound) => {
+        setState(s => ({ ...s, sounds: { ...s.sounds, [kind]: sound }, openSelect: null, saved: false }))
+        previewSound(sound) // 选中即试听，和原生下拉时的行为一致
+      }
+      const chooseVoice = (voice) => setState(s => ({ ...s, ttsVoice: voice, openSelect: null, saved: false }))
+      const commitSelect = (key, value) => { if (key === TTS_SELECT) chooseVoice(value); else chooseSound(key, value) }
+      // 选项来自现有数据源：提示音 = state.choices + SOUND_LABELS；TTS = 系统默认 + state.voices
+      const selectOptions = (key) => key === TTS_SELECT
+        ? [{ value: '', label: '系统默认' }].concat(state.voices.map(v => ({ value: v, label: v })))
+        : state.choices.map(c => ({ value: c, label: SOUND_LABELS[c] || c }))
+      const selectValue = (key) => key === TTS_SELECT ? (state.ttsVoice || '') : (state.sounds[key] || 'Notification.IM')
+      const selectActiveIndex = (key) => {
+        const options = selectOptions(key)
+        const i = options.findIndex(o => o.value === selectValue(key))
+        return i < 0 ? 0 : i
+      }
+      const openSelectMenu = (key, active) => setState(s => ({ ...s, openSelect: key, selectActive: typeof active === 'number' ? active : selectActiveIndex(key) }))
+      const closeSelectMenu = () => setState(s => (s.openSelect === null ? s : { ...s, openSelect: null }))
+      // 键盘：ArrowUp/Down 循环移动高亮、Home/End 到首尾、Enter/Space 选中、Escape 关闭（不冒泡给设置面板）
+      const selectKeyDown = (e, key) => {
+        const options = selectOptions(key)
+        const count = options.length
+        const open = state.openSelect === key
+        const active = open ? Math.min(Math.max(Number(state.selectActive) || 0, 0), Math.max(count - 1, 0)) : selectActiveIndex(key)
+        if (e.key === 'Escape') {
+          if (open) { e.preventDefault(); e.stopPropagation(); closeSelectMenu() }
+          return
+        }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault()
+          if (!open) { openSelectMenu(key, e.key === 'ArrowUp' ? Math.max(count - 1, 0) : active); return }
+          const delta = e.key === 'ArrowDown' ? 1 : -1
+          setState(s => ({ ...s, selectActive: (active + delta + count) % count }))
+          return
+        }
+        if (e.key === 'Home' || e.key === 'End') {
+          if (!open) return
+          e.preventDefault()
+          setState(s => ({ ...s, selectActive: e.key === 'Home' ? 0 : Math.max(count - 1, 0) }))
+          return
+        }
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+          e.preventDefault()
+          if (!open) { openSelectMenu(key, active); return }
+          const option = options[active]
+          if (option) commitSelect(key, option.value)
+          return
+        }
+        if (e.key === 'Tab' && open) closeSelectMenu()
+      }
+      // 触发器 + 弹层渲染在同一 wrap 里；点外部/失焦关闭（选项 mousedown 阻止默认，避免点选项时焦点先丢）
+      const selectControl = (key, opts = {}) => {
+        const disabled = opts.disabled === true
+        const open = state.openSelect === key && !disabled
+        const options = selectOptions(key)
+        const value = selectValue(key)
+        const hit = options.find(o => o.value === value)
+        const listId = 'dshnotify-list-' + key
+        return h('div', {
+          className: 'dshnotify-selectwrap',
+          onBlur: (e) => {
+            if (!open) return
+            const next = e.relatedTarget
+            if (next && e.currentTarget.contains(next)) return
+            closeSelectMenu()
+          },
+        },
+          h('button', {
+            type: 'button',
+            className: 'dshnotify-select',
+            'aria-haspopup': 'listbox',
+            'aria-expanded': open ? 'true' : 'false',
+            'aria-controls': open ? listId : undefined,
+            'aria-activedescendant': open ? listId + '-' + state.selectActive : undefined,
+            'aria-label': opts.label || '选择',
+            disabled,
+            style: disabled ? { opacity: 0.55, cursor: 'default' } : undefined,
+            onClick: () => {
+              if (disabled) return
+              setState(s => s.openSelect === key
+                ? { ...s, openSelect: null }
+                : { ...s, openSelect: key, selectActive: selectActiveIndex(key) })
+            },
+            onKeyDown: (e) => selectKeyDown(e, key),
+          },
+            h('span', { className: 'dshnotify-select-label' }, hit ? hit.label : value),
+            h('span', { className: 'dshnotify-select-arrow', 'aria-hidden': 'true' }, '▾')),
+          open && h('div', {
+            className: 'dshnotify-menu',
+            role: 'listbox',
+            id: listId,
+            'aria-label': opts.label || '选择',
+          },
+            ...options.map((o, i) => h('button', {
+              type: 'button',
+              role: 'option',
+              key: o.value || 'none',
+              id: listId + '-' + i,
+              'aria-selected': o.value === value ? 'true' : 'false',
+              tabIndex: -1,
+              title: o.label,
+              className: 'dshnotify-option' + (i === state.selectActive ? ' dshnotify-option-active' : '') +
+                (o.value === value ? ' dshnotify-option-current' : ''),
+              onMouseDown: (e) => e.preventDefault(),
+              onClick: () => { if (!disabled) commitSelect(key, o.value) },
+            },
+              h('span', { className: 'dshnotify-option-check', 'aria-hidden': 'true' }, o.value === value ? '✓' : ''),
+              h('span', { className: 'dshnotify-option-label' }, o.label)))),
+        )
+      }
       const Switch = P && P.Switch
       const toggleSwitch = (checked, onChange) => Switch
         ? h(Switch, { checked, label: '', onChange })
@@ -1104,8 +1234,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         ...(state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row', key: k },
           h('div', { className: 'dshnotify-rowtitle' }, KIND_LABELS[k] || k),
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
-            h('select', { className: 'dshnotify-select', value: state.sounds[k] || 'Notification.IM', onChange: (e) => { const sound = e.target.value; setState(s => ({ ...s, sounds: { ...s.sounds, [k]: sound }, saved: false })); previewSound(sound) } },
-              ...state.choices.map(c => h('option', { key: c, value: c }, SOUND_LABELS[c] || c))),
+            selectControl(k, { label: KIND_LABELS[k] || k }),
             toggleSwitch(typesSelection(state, ALL_KINDS).has(k), () => toggle(k))))) : []),
         // 静音时段 / 审批等待 / 在场也提醒：原来是环境变量，普通用户根本用不了，现在直接可配。
         h('div', { className: 'dshnotify-sec' }, '提醒时机'),
@@ -1310,16 +1439,11 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             h('div', { className: 'dshnotify-rowtitle' }, '朗读语音'),
             h('div', { className: 'dshnotify-rowdesc' }, '留空使用系统默认中文语音')),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' } },
-            h('select', {
-              className: 'dshnotify-select',
+            selectControl(TTS_SELECT, {
               // 候选 U12：语音播报关闭时此项不生效 → 置灰禁用，并说明原因（不要给一个点了没效果的下拉）
               disabled: !state.ttsEnabled,
-              style: state.ttsEnabled ? undefined : { opacity: 0.55, cursor: 'default' },
-              value: state.ttsVoice,
-              onChange: (e) => setState(s => ({ ...s, ttsVoice: e.target.value, saved: false })),
-            },
-              h('option', { value: '' }, '系统默认'),
-              ...state.voices.map(v => h('option', { key: v, value: v }, v))),
+              label: '朗读语音',
+            }),
             !state.ttsEnabled ? h('div', { className: 'dshnotify-note' }, '先开启「语音播报」，这里的选择才会生效') : null)),
         ...(state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row', key: 'custom-' + k },
           h('div', null,

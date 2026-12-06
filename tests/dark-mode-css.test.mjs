@@ -3,8 +3,10 @@
 // 背景（issue #1「深色模式没有完全适配」，审计 task-42 + 真机验证 task-41 已定论）：
 //   ① 保存反馈条在深色下纯白底（#FFFFFF 底 / #CFD3D6 字，对比 1.51:1）。根因不是"缺深色覆盖"，
 //      而是 L479 用了 DSH 主题表里**不存在**的 token（--dsw-alias-bg-layout），永远回退 #fff。
-//   ② 原生 <select> 弹层白底：当前 DSH 0.2.2-rc.5 不可复现（主题层已把 colorScheme 写到根元素）。
-//      仅为更老构建加一条 scoped 兜底，不重写下拉控件。
+//   ② 原生 select 弹层白底：task-41 当时判 REFUTED；但 issue #2 在 2026-12-06 干净重启后真机复现
+//      （原生弹层是 Chromium 原生菜单，只跟 nativeTheme 走，页面 CSS 改不动）。0.5.12 起两处下拉
+//      已换自绘（回归见 dropdown-ui.test.mjs）；这里的 scoped color-scheme 兜底只留给 time 等
+//      仍用原生弹层的控件与更老构建。
 //   ③ 修好保存条后仍必须"不透明"（sticky 要挡住滚动内容），且要跟随入口表面：全局设置页在
 //      .panel（深色 --dsw-alias-bg-layer-2 #2C2C2E）上，插件详情内嵌表单在页面（深色
 //      --dsw-alias-bg-base #151517）上。统一用一个 token 会在其中一个入口出现偏亮横带。
