@@ -1,6 +1,6 @@
-// origin: subagent/dropdown-fix | 2026-12-06T13:05+08:00 | task-53 回归护栏：两处原生 select 换自绘下拉（issue #2 深色弹层白底）
+// origin: subagent/dropdown-fix | 2026-12-06T13:05+08:00 | task-53 回归护栏：两处原生 select 换自绘下拉（公开仓 issue #1 第 2 点「下拉弹层白底」）
 //
-// 背景（公开仓 issue #2，2026-12-06 干净重启后真机复现）：深色主题下提示音下拉弹层是
+// 背景（公开仓 issue #1 第 2 点「下拉弹层白底」，2026-12-06 干净重启后真机复现；公开仓并无 issue #2）：深色主题下提示音下拉弹层是
 // Chromium/Electron 的**原生菜单**，只跟 nativeTheme 走，页面 CSS / color-scheme 改不动：
 // 弹层 #FFFFFF 白底、未选项 #F9FAFB 近白字（不可读）、选中行 #99C8FF。
 // 唯一可靠修法 = 换成组件内自绘下拉（button 触发器 + role=listbox/option 弹层，不 portal）。
@@ -40,7 +40,7 @@ function ruleBody(src, selector) {
 }
 const css = settingsCss(client)
 
-test('自绘下拉：client.js 不再渲染原生 select/option（issue #2 根因）', () => {
+test('自绘下拉：client.js 不再渲染原生 select/option（公开仓 issue #1 第 2 点根因）', () => {
   assert.ok(!client.includes("h('select'"), '还有原生 select 渲染（深色弹层会白底）')
   assert.ok(!client.includes("h('option'"), '还有原生 option 渲染')
   assert.ok(!client.includes('<select'), '源码里仍出现 select 标签')

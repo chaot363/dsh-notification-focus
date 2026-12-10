@@ -21,7 +21,8 @@ test('gap 2: in-toast approve stays inside the original waterfall', () => {
   assert.ok(host.includes('APPROVE_TOKEN_TTL_MS'))
   assert.ok(host.includes('approveStore.issue('))
   assert.ok(host.includes('parseApproveActionFile(raw)'))
-  assert.ok(host.includes('rememberToolArgs(event.data?.callId, event.data?.arguments)'))
+  // issue2: 尾参扩展 (callId, raw, sessionId, origin, toolName) 后等价更新（旧两参子串无法原样保留，行为断言不变）
+  assert.ok(host.includes("rememberToolArgs(event.data?.callId, event.data?.arguments, session?.id, 'direct', event.data?.name)"))
   // 修复：waiter 必须无条件创建，否则 6s 宽限内点击承诺被丢弃、批准点了无效
   assert.ok(host.includes('const grant = new Promise((resolve) => { approvers.push(resolve) })'))
   assert.ok(!host.includes('approveEnabledFor'))

@@ -474,7 +474,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 .dshnotify-select{display:inline-flex;align-items:center;justify-content:space-between;gap:12px;min-width:130px;height:34px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-3,#fff);font:inherit;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary,#0f1115);cursor:pointer}
 .dshnotify-select:focus-visible{outline:none;border-color:var(--dsw-alias-state-business-primary,#4176e6)}
 @media (hover:hover){.dshnotify-select:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}}
-/* 自绘下拉（issue #2：深色下原生 select 弹层白底/近白字）。触发器沿用 .dshnotify-select；
+/* 自绘下拉（issue #1 第 ② 点：深色下原生 select 弹层白底/近白字）。触发器沿用 .dshnotify-select；
    弹层在组件内绝对定位渲染（不 portal），颜色全部走 DSH 主题 token，跟随主题切换。 */
 .dshnotify-selectwrap{position:relative;display:inline-flex;flex-direction:column;min-width:130px;max-width:100%}
 .dshnotify-selectwrap>.dshnotify-select{width:100%}
@@ -943,7 +943,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         }
       }
       if (state.loading) return h('div', { className: 'dshnotify-note' }, '加载中…')
-      // ── 自绘下拉（issue #2：深色下原生 select 弹层白底 + 近白字）──────────────
+      // ── 自绘下拉（issue #1 第 ② 点：深色下原生 select 弹层白底 + 近白字）──────────────
       // Chromium/Electron 的原生 select 弹层是操作系统原生菜单，只跟 nativeTheme 走，
       // 页面 CSS / color-scheme 都改不动 → 唯一可靠修法是换成组件内自绘下拉。
       // 状态沿用 SettingsView 现有 state（openSelect / selectActive），不新增子组件或 hooks。

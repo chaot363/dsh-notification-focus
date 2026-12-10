@@ -267,8 +267,18 @@ export function createGenerationGate() {
     size() { return map.size },
   }
 }
+// issue2 PTC 核心：apply() 里定义的 buildApprovalToast 通过此钩子供测试调用（生产路径不经此钩子）。
+let buildApprovalToastHook = null
+
 export const __test = {
   shouldNotify, makeApprovalAnswerer, isSubagent, sanitizeForToast,
+  // issue2 PTC 核心测试钩子：复合键记账 / 诚实显示组合 / 审批 toast 构造
+  rememberToolArgs, peekToolArgs, toolArgsKey, commandPreview,
+  ptcPreview,
+  get toolArgs() { return toolArgs },
+  get toolArgsTombstones() { return toolArgsTombstones },
+  get TOOL_ARGS_TTL_MS() { return TOOL_ARGS_TTL_MS },
+  buildApprovalToast(pendingKey) { return buildApprovalToastHook ? buildApprovalToastHook(pendingKey) : null },
   xmlSafe, createGenerationGate,
   dedupeKey, isQuietNow, isSnoozed, priorityOf, shouldNotifyNow, shouldSkipAsCompletion,
   isTypeAllowed, audioFor, isFocusSuppressed, SOUND_CHOICES, DEFAULT_AUDIO_MAP,
@@ -363,8 +373,15 @@ const rejectWaiters = new Map() // askedId -> [resolve]
 const approveStore = createApprovalActionStore({ ttlMs: APPROVE_TOKEN_TTL_MS })
 const approveWaiters = new Map() // askedId -> [resolve]
 // tool/call 的 arguments 是批准按钮唯一的参数来源（approval/asked 没有参数）。
-// callId -> { raw, hash, at }；只保留最近 512 条，避免长期运行内存膨胀。
-const toolArgs = new Map()
+// issue2 PTC 核心：改复合键 JSON.stringify([sessionId,callId])，避免双会话同 callId 串账；
+// 记录扩展 {raw,hash,at,sessionId,toolName,origin}；TTL 360s 惰性过期；语义冲突置 tombstone。
+const TOOL_ARGS_TTL_MS = 360000
+const TOOL_ARGS_MAX_ENTRIES = 512 // 含 tombstone 的总上限，FIFO
+const TOOL_ARGS_MAX_BYTES = 65536 // 源字节上限（Buffer.byteLength），超限不落账
+const toolArgs = new Map() // compositeKey -> { raw, hash, at, sessionId, toolName, origin }
+const toolArgsTombstones = new Map() // compositeKey -> { at }（同窗 360s，期内拒写）
+const pendingToolArgsCapture = new Map() // askedId -> { sessionId, callId }（回填段捕获，decided 时删复合键记录）
+let approvalAskedIdChangeCount = 0
 
 // 跳具体会话：dsh://open 只全等匹配并聚焦窗口，不能带 sessionId。
 // toast 正文改走 dshnotify://act?op=open&t=<token>&k=<sessionId>，Host 校验后交给 client 的
@@ -382,19 +399,126 @@ let HISTORY_ENABLED = true
 function argsHash(raw) {
   try { return createHash('sha256').update(String(raw ?? '')).digest('hex').slice(0, 16) } catch { return '' }
 }
-function rememberToolArgs(callId, raw) {
+function toolArgsKey(sessionId, callId) {
+  // D5：非字符串统一归一为 ''，与记录 sessionId 字段同口径（字符串入参的键公式不变；decided 兜底 '' 与之自洽）
+  return JSON.stringify([
+    typeof sessionId === 'string' ? sessionId : '',
+    typeof callId === 'string' ? callId : '',
+  ])
+}
+function isPlainArgsObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
+function canonicalArgsJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return '[' + value.map(canonicalArgsJson).join(',') + ']'
+  return '{' + Object.keys(value).sort().map((k) => JSON.stringify(k) + ':' + canonicalArgsJson(value[k])).join(',') + '}'
+}
+function semanticArgsKey(rawStr) {
+  try { return canonicalArgsJson(JSON.parse(rawStr)) } catch { return String(rawStr) }
+}
+function pruneToolArgsExpired(now) {
+  for (const [k, rec] of toolArgs) {
+    if (!Number.isFinite(rec?.at) || now - rec.at > TOOL_ARGS_TTL_MS) toolArgs.delete(k)
+  }
+  for (const [k, rec] of toolArgsTombstones) {
+    if (!Number.isFinite(rec?.at) || now - rec.at > TOOL_ARGS_TTL_MS) toolArgsTombstones.delete(k)
+  }
+}
+function evictToolArgsOverflow() {
+  while (toolArgs.size + toolArgsTombstones.size > TOOL_ARGS_MAX_ENTRIES) {
+    const tKey = toolArgsTombstones.keys().next().value
+    const rKey = toolArgs.keys().next().value
+    if (tKey === undefined && rKey === undefined) break
+    if (rKey === undefined) { toolArgsTombstones.delete(tKey); continue }
+    if (tKey === undefined) { toolArgs.delete(rKey); continue }
+    const tAt = toolArgsTombstones.get(tKey)?.at || 0
+    const rAt = toolArgs.get(rKey)?.at || 0
+    if (tAt <= rAt) toolArgsTombstones.delete(tKey); else toolArgs.delete(rKey)
+  }
+}
+function normalizeToolArgsRaw(raw) {
+  try {
+    let rawStr
+    if (typeof raw === 'string') {
+      rawStr = raw // 字符串原始参数直存，不重新 stringify
+    } else if (raw !== null && typeof raw === 'object') {
+      rawStr = JSON.stringify(raw) // 对象同步单次 stringify（环形/BigInt 在此抛错→不落账）
+      if (typeof rawStr !== 'string') return null
+    } else {
+      return null // 标量/null 根不落账
+    }
+    if (rawStr === '' || rawStr.trim() === '') return null
+    if (Buffer.byteLength(rawStr, 'utf8') > TOOL_ARGS_MAX_BYTES) return null
+    let parsed
+    try { parsed = JSON.parse(rawStr) } catch {
+      return typeof raw === 'string' ? rawStr : null // 非 JSON 字符串保留原文（预览解析失败→无 preview）
+    }
+    if (!isPlainArgsObject(parsed)) return null // 数组/标量/null 根不落账
+    return rawStr
+  } catch { return null }
+}
+// 尾参扩展签名：(callId, raw, sessionId?, origin?, toolName?)。入口先惰性过期同键再判冲突。
+function rememberToolArgs(callId, raw, sessionId, origin, toolName) {
   try {
     if (typeof callId !== 'string' || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)) return
-    toolArgs.set(callId, { raw: String(raw ?? ''), hash: argsHash(raw), at: Date.now() })
-    if (toolArgs.size > 512) toolArgs.delete(toolArgs.keys().next().value)
+    const now = Date.now()
+    pruneToolArgsExpired(now)
+    const key = toolArgsKey(sessionId, callId)
+    if (toolArgsTombstones.has(key)) return // tombstone 期内拒写
+    const rawStr = normalizeToolArgsRaw(raw)
+    if (rawStr === null) return
+    const existing = toolArgs.get(key)
+    if (existing) {
+      if (semanticArgsKey(existing.raw) === semanticArgsKey(rawStr)) return // 语义相等：忽略，保留首条 at
+      toolArgs.delete(key)
+      toolArgsTombstones.set(key, { at: now })
+      evictToolArgsOverflow()
+      return
+    }
+    toolArgs.set(key, {
+      raw: rawStr,
+      hash: argsHash(rawStr),
+      at: now,
+      sessionId: typeof sessionId === 'string' ? sessionId : '',
+      toolName: typeof toolName === 'string' ? toolName : '',
+      origin: origin === 'ptc' ? 'ptc' : 'direct',
+    })
+    evictToolArgsOverflow()
   } catch { /* fail-open */ }
 }
+function peekToolArgs(sessionId, callId) {
+  try {
+    pruneToolArgsExpired(Date.now())
+    return toolArgs.get(toolArgsKey(sessionId, callId)) || null
+  } catch { return null }
+}
+function forgetToolArgs(sessionId, callId) {
+  try { toolArgs.delete(toolArgsKey(sessionId, callId)) } catch { /* ignore：不置 tombstone */ }
+}
 // 只展示净化后的命令摘要；模型/用户原文绝不直接进 toast XML。
+// 直连非 run_code 逐字沿用此路径（command/cmd/input，不含 code）。
 function commandPreview(raw) {
   try {
     const obj = JSON.parse(String(raw || '{}'))
     const cmd = obj.command ?? obj.cmd ?? obj.input ?? ''
     return typeof cmd === 'string' ? sanitizeForToast(cmd).slice(0, 80) : ''
+  } catch { return '' }
+}
+// PTC 预览与直连同一口径：源字段逐字选（内层 command/cmd/input；外层仅加 code 回退）→
+// sanitizeForToast → slice(0,80)；空/非字符串字段跳过取下一字段（仅本路径，直连 commandPreview 原样不动）。
+function ptcPreview(argsRec, outer) {
+  try {
+    if (!isPlainArgsObject(argsRec)) return ''
+    let obj
+    try { obj = JSON.parse(String(argsRec.raw || '')) } catch { return '' }
+    if (!isPlainArgsObject(obj)) return ''
+    const fields = outer ? ['command', 'cmd', 'input', 'code'] : ['command', 'cmd', 'input']
+    for (const f of fields) {
+      if (typeof obj[f] !== 'string' || obj[f] === '') continue
+      return sanitizeForToast(obj[f]).slice(0, 80)
+    }
+    return ''
   } catch { return '' }
 }
 
@@ -1894,8 +2018,8 @@ export function apply(ctx) {
                   suppressedApprovals.delete(k)
                   continue
                 }
-                const { actionsXml, launch, preview } = buildApprovalToast(k)
-                const shown = preview ? { ...item.formatted, body: (item.formatted.body + ' · 将执行：' + preview).slice(0, 140) } : item.formatted
+                const { actionsXml, launch, preview, previewPrefix } = buildApprovalToast(k)
+                const shown = preview ? { ...item.formatted, body: (item.formatted.body + ' · ' + (previewPrefix || '将执行：') + preview).slice(0, 140) } : item.formatted
                 void deliverTyped(shown, {
                   onDelivered: () => markHighPriority(item.sid),
                   sticky: true, // 补发的审批同样驻留
@@ -2068,7 +2192,13 @@ export function apply(ctx) {
         //    至少让人看见卡片还在等自己确认——绝不产生授权。
         try {
           const asked = typeof parsed.key === 'string' ? parsed.key : ''
-          const rec = asked ? pendingApprovals.get(asked) : null
+          // pending 的键是 callId/toolName 而非 askedId：只能线性查 p.askedId（仅换查法，触发条件不变）
+          let rec = null
+          if (asked) {
+            for (const p of pendingApprovals.values()) {
+              if (p.askedId === asked) { rec = p; break }
+            }
+          }
           const targetSid = rec && typeof rec.sessionId === 'string' ? rec.sessionId : ''
           if (!verdict.ok && verdict.reason === 'token-invalid' && targetSid) {
             pendingNavigation.sessionId = targetSid
@@ -2762,11 +2892,32 @@ export function apply(ctx) {
     const askedId = p.askedId
     const sid = p.sessionId
     const callId = typeof pendingKey === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(pendingKey) ? pendingKey : ''
-    const argsRec = callId ? toolArgs.get(callId) : null
+    const argsRec = callId ? peekToolArgs(sid, callId) : null
     const toolName = String(p.toolName || '')
-    const preview = argsRec ? commandPreview(argsRec.raw) : ''
+    // PTC 范围仅：origin=ptc 记录，或直连 toolName=run_code 的外层；其余直连逐字沿用旧路径。
+    // D7 外层名校验口径：pending 是 run_code 的直连记录也纳入本范围判名（记录名≠pending 名时撤预览，见下）
+    const isOuterPending = !!(argsRec && argsRec.origin === 'direct' && toolName === 'run_code')
+    const isOuterRecord = !!(argsRec && argsRec.origin === 'direct' && argsRec.toolName === 'run_code')
+    const inPtcScope = !!(argsRec && (argsRec.origin === 'ptc' || isOuterRecord || isOuterPending))
+    let preview = ''
+    let previewPrefix = '将执行：'
+    let approveWithdrawn = false
+    if (argsRec && inPtcScope) {
+      // name 等值校验：ptc origin、D7 直连 pending=run_code 外层，或 R1 反方向直连 record=run_code 外层（且 pending 名非空），且 record 工具名非空时启用：不等→无 preview 无 binding，只拒绝/聚焦
+      const nameMismatch = !!argsRec.toolName && argsRec.toolName !== toolName
+        && (argsRec.origin === 'ptc' || isOuterPending || (isOuterRecord && !!toolName))
+      if (nameMismatch) {
+        approveWithdrawn = true
+      } else {
+        const outer = isOuterRecord || isOuterPending
+        previewPrefix = outer ? '将运行程序：' : '将执行：'
+        preview = ptcPreview(argsRec, outer)
+      }
+    } else {
+      preview = argsRec ? commandPreview(argsRec.raw) : ''
+    }
     // 🔴 看不到实际命令就不签发批准令牌、不显示批准按钮（防止盲批）
-    const binding = (preview && argsRec && typeof askedId === 'string' && typeof sid === 'string'
+    const binding = (preview && argsRec && !approveWithdrawn && typeof askedId === 'string' && typeof sid === 'string'
       && /^[A-Za-z0-9_.-]{1,80}$/.test(toolName) && /^[a-f0-9]{16}$/.test(argsRec.hash))
       ? { callId, sessionId: sid, toolName, argsHash: argsRec.hash }
       : null
@@ -2787,8 +2938,9 @@ export function apply(ctx) {
         launch = 'dshnotify://act?op=open&t=' + encodeURIComponent(navToken) + '&k=' + encodeURIComponent(sid)
       }
     }
-    return { actionsXml, launch, preview }
+    return { actionsXml, launch, preview, previewPrefix }
   }
+  buildApprovalToastHook = buildApprovalToast
 
   const fireApprovalNotice = (info) => {
     const key = info.callId || info.toolName || 'unknown'
@@ -2822,8 +2974,8 @@ export function apply(ctx) {
         return
       }
       // 审批按钮（默认关）：拒绝 + 去 DSH 确认；拿到实际参数时才追加「批准一次」。
-      const { actionsXml, launch, preview } = buildApprovalToast(key)
-      const shown = preview ? { ...formatted, body: (formatted.body + ' · 将执行：' + preview).slice(0, 140) } : formatted
+      const { actionsXml, launch, preview, previewPrefix } = buildApprovalToast(key)
+      const shown = preview ? { ...formatted, body: (formatted.body + ' · ' + (previewPrefix || '将执行：') + preview).slice(0, 140) } : formatted
       void deliverTyped(shown, {
         onDelivered: () => markHighPriority(sid),
         sticky: true, // 审批：驻留到用户处理，别几秒就滑走
@@ -2898,6 +3050,14 @@ export function apply(ctx) {
       // 不清掉的话 6s 宽限后会弹一条没有 sessionId 的 toast（焦点门控 fail-open → 在会话里也弹）。
       const subagent = isSubagent(session)
       if (subagent && event.type !== 'approval/asked') return
+      // PTC 内层派发（仅现行名 tool/ptc-dispatch-start；第0步实测无双发，见 HANDOFF §0.3.13）：
+      // 同步落存（分支内不 await），arguments 为对象时由 rememberToolArgs 同步单次 stringify，不存引用；不记录日志原文。
+      if (event.type === 'tool/ptc-dispatch-start') {
+        const subCallId = event.data?.subCallId
+        const name = event.data?.name
+        rememberToolArgs(subCallId, event.data?.arguments, session?.id, 'ptc', name)
+        return
+      }
       // 审批事件关联（源码实证 2026-10-15）：
       //   approval/asked   事件 = { id: UUID, callId?, toolName, reason? }
       //   approval/decided 事件 = { id: UUID, outcome }   ← 没有 callId
@@ -2919,9 +3079,51 @@ export function apply(ctx) {
         if (key !== undefined) {
           // answerer 先收到过：补 askedId + sessionId
           const p = pendingApprovals.get(key)
+          // 毒化回填判定（覆写前）：会话双非空且不等，或工具名不等（哨兵 'tool'/asked 无 toolName 不触发工具名项）
+          const oldAskedId = p.askedId
+          const newAskedId = event.data?.id
+          const oldSessionId = typeof p.sessionId === 'string' ? p.sessionId : ''
+          const newSessionId = typeof session?.id === 'string' ? session.id : ''
+          const oldToolName = typeof p.toolName === 'string' ? p.toolName : ''
+          const newToolName = typeof event.data?.toolName === 'string' ? event.data.toolName : ''
+          const sessionMismatch = !!oldSessionId && !!newSessionId && oldSessionId !== newSessionId
+          const toolMismatch = !!oldToolName && oldToolName !== 'tool' && !!newToolName && oldToolName !== newToolName
+          if (sessionMismatch || toolMismatch) {
+            pendingApprovals.delete(key)
+            suppressedApprovals.delete(key)
+            if (typeof oldAskedId === 'string') pendingToolArgsCapture.delete(oldAskedId)
+            if (typeof newAskedId === 'string') pendingToolArgsCapture.delete(newAskedId)
+            for (const wid of [oldAskedId, newAskedId]) {
+              if (typeof wid !== 'string' || !wid) continue
+              try { rejectStore.revokeKey(wid) } catch { /* ignore */ }
+              try { approveStore.revokeKey(wid) } catch { /* ignore */ }
+            }
+            for (const wid of [key, oldAskedId, newAskedId]) {
+              if (typeof wid !== 'string' || !wid) continue
+              rejectWaiters.delete(wid)
+              approveWaiters.delete(wid)
+            }
+            diag('approval poisoned backfill dropped: old=' + String(oldAskedId || '').slice(0, 8) + ' new=' + String(newAskedId || '').slice(0, 8) + ' key=' + String(key).slice(0, 8))
+            return // 不落入新建 pending
+          }
+          // D2：哨兵 toolName 回填更新（不记 diag 原文）：'tool' 且新 asked 工具名非空 → 更新为新工具名
+          if (oldToolName === 'tool' && !!newToolName) p.toolName = newToolName
+          // 同会话 askedId 变更：更新并 diag 计数（同 askedId 重送不触发）
+          if (typeof oldAskedId === 'string' && oldAskedId && typeof newAskedId === 'string' && newAskedId && oldAskedId !== newAskedId) {
+            approvalAskedIdChangeCount++
+            if (pendingToolArgsCapture.has(oldAskedId)) pendingToolArgsCapture.delete(oldAskedId)
+            diag('approval askedId changed (same session): count=' + approvalAskedIdChangeCount + ' old=' + oldAskedId.slice(0, 8) + ' new=' + newAskedId.slice(0, 8))
+          }
           p.askedId = event.data?.id
           p.sessionId = session?.id
           if (typeof event.data?.reason === 'string') p.reason = event.data.reason
+          // 回填段捕获 pending 的 sessionId + key，供 decided 时删除复合键 toolArgs 记录
+          if (typeof p.askedId === 'string' && p.askedId) {
+            pendingToolArgsCapture.set(p.askedId, {
+              sessionId: typeof p.sessionId === 'string' ? p.sessionId : '',
+              callId: key,
+            })
+          }
           // 拒绝通道：askedId 一出现就登记 waiter，answerer 紧接着就会被 waterfall 调用。
           // 只在没有登记过时才建空数组：若 answerer 已经先塞进 resolve，这里覆盖会把否决指针冲掉。
           if (APPROVAL_BUTTONS && typeof p.askedId === 'string') {
@@ -2952,9 +3154,22 @@ export function apply(ctx) {
         const id = event.data?.id
         // decided 不带 callId → 用 askedId 线性反查；先记下 callId 再删 pending
         const decidedKeys = []
+        let decidedCapture = null
         for (const [key, p] of pendingApprovals) {
-          if (p.askedId === id) { decidedKeys.push(key); pendingApprovals.delete(key); break }
+          if (p.askedId === id) {
+            decidedKeys.push(key)
+            decidedCapture = pendingToolArgsCapture.get(id) || {
+              sessionId: typeof p.sessionId === 'string' ? p.sessionId : '',
+              callId: key,
+            }
+            pendingApprovals.delete(key)
+            break
+          }
         }
+        if (!decidedCapture && typeof id === 'string') decidedCapture = pendingToolArgsCapture.get(id) || null
+        if (typeof id === 'string' && pendingToolArgsCapture.has(id)) pendingToolArgsCapture.delete(id)
+        // 删除复合键 toolArgs 记录（不置 tombstone，删除后可再写）
+        if (decidedCapture) forgetToolArgs(decidedCapture.sessionId, decidedCapture.callId)
         // 拒绝/批准通道收口：裁决后令牌和 waiter（askedId + callId 两种键）立即失效
         if (typeof id === 'string') {
           rejectWaiters.delete(id)
@@ -2970,7 +3185,7 @@ export function apply(ctx) {
       // request_user_input 是提问，exit_plan_mode 是计划审阅。旧版阻塞式提问也走 tool/call。
       if (event.type === 'tool/call') {
         // 批准按钮的参数来源：按 callId 记录下来（approval/asked 本身没有参数）。
-        rememberToolArgs(event.data?.callId, event.data?.arguments)
+        rememberToolArgs(event.data?.callId, event.data?.arguments, session?.id, 'direct', event.data?.name)
         const name = event.data?.name
         const isQuestion = name === 'ask_user_question' || name === 'request_user_input'
         const isPlan = name === 'exit_plan_mode'
@@ -3072,6 +3287,10 @@ export function apply(ctx) {
     highPriorityAt.clear()
     suppressedApprovals.clear()
     rejectWaiters.clear()
+    approveWaiters.clear()
+    toolArgs.clear()
+    toolArgsTombstones.clear()
+    pendingToolArgsCapture.clear()
   })
 }
 

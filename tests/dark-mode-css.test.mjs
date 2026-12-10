@@ -3,7 +3,7 @@
 // 背景（issue #1「深色模式没有完全适配」，审计 task-42 + 真机验证 task-41 已定论）：
 //   ① 保存反馈条在深色下纯白底（#FFFFFF 底 / #CFD3D6 字，对比 1.51:1）。根因不是"缺深色覆盖"，
 //      而是 L479 用了 DSH 主题表里**不存在**的 token（--dsw-alias-bg-layout），永远回退 #fff。
-//   ② 原生 select 弹层白底：task-41 当时判 REFUTED；但 issue #2 在 2026-12-06 干净重启后真机复现
+//   ② 原生 select 弹层白底：task-41 当时判 REFUTED；但 issue #1 第 ② 点在 2026-12-06 干净重启后真机复现
 //      （原生弹层是 Chromium 原生菜单，只跟 nativeTheme 走，页面 CSS 改不动）。0.5.12 起两处下拉
 //      已换自绘（回归见 dropdown-ui.test.mjs）；这里的 scoped color-scheme 兜底只留给 time 等
 //      仍用原生弹层的控件与更老构建。
