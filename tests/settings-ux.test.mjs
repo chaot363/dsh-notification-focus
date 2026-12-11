@@ -29,8 +29,8 @@ const load = (...names) => new Function(
   names.map(n => extractFn(client, n)).join('\n') + '\nreturn { ' + names.join(', ') + ' };',
 )()
 const {
-  ctlDisabled, canStartInflight, busyMarker, withoutInflight, inflightOf, clampGrace, filterMuteGroups,
-} = load('ctlDisabled', 'canStartInflight', 'busyMarker', 'withoutInflight', 'inflightOf', 'clampGrace', 'filterMuteGroups')
+  ctlDisabled, canStartInflight, busyMarker, withoutInflight, inflightOf, clampGrace, filterMuteGroups, normalizeTimeInput,
+} = load('ctlDisabled', 'canStartInflight', 'busyMarker', 'withoutInflight', 'inflightOf', 'clampGrace', 'filterMuteGroups', 'normalizeTimeInput')
 // install 记忆函数引用模块级常量 INSTALL_DISMISSED_KEY，测试里补上同一个字面量（源码守卫另测 key）
 const { installDismissToken, readInstallDismissed, writeInstallDismissed } = new Function(
   "const INSTALL_DISMISSED_KEY = 'dsh-notification.install-dismissed';" +
@@ -103,10 +103,10 @@ test('clampGrace：120 → 60 且提示"0 表示关闭；最多 60 秒，已按 
   assert.ok(over61.notice.includes('0 表示关闭'), '实际：' + over61.notice)
   assert.ok(over61.notice.includes('60 秒'), '实际：' + over61.notice)
   assert.ok(over61.notice.includes('已按 60 秒保存'))
-  // 旧语义 Number(x)||0：非数字 / 负值落 0（0 表示关闭；不加提示）
-  assert.deepEqual(clampGrace('abc', 60), { value: 0, notice: '' })
-  assert.deepEqual(clampGrace('-5', 60), { value: 0, notice: '' })
-  assert.deepEqual(clampGrace('', 60), { value: 0, notice: '' })
+  // 非数字 / 留空 / 负值落 0，但必须提示（体验官 P3-1：0=立即弹，与"留空"直觉相反，不能静默）
+  assert.deepEqual(clampGrace('abc', 60), { value: 0, notice: '未填写数字，已按 0 秒保存（0 表示立即弹通知）' })
+  assert.deepEqual(clampGrace('', 60), { value: 0, notice: '未填写数字，已按 0 秒保存（0 表示立即弹通知）' })
+  assert.deepEqual(clampGrace('-5', 60), { value: 0, notice: '不能为负数，已按 0 秒保存' })
 })
 
 // ── 3. 安装自检横幅记忆：token = testedAt；localStorage 往返 ───────────────
@@ -176,12 +176,36 @@ test('filterMuteGroups：按工作区/会话名过滤，支持中文与大小写
   assert.deepEqual(filterMuteGroups(GROUPS, 'DSH'), filterMuteGroups(GROUPS, 'dsh'), '大小写不敏感')
 })
 
+test('normalizeTimeInput：H:mm/HH:mm/HHmm 归一化，非法回空（自绘时间输入）', () => {
+  assert.equal(normalizeTimeInput('9:30'), '09:30')
+  assert.equal(normalizeTimeInput('9:5'), '09:05', '分钟一位也要归一化（体验官 P3-2）')
+  assert.equal(normalizeTimeInput('22:00'), '22:00')
+  assert.equal(normalizeTimeInput('930'), '09:30')
+  assert.equal(normalizeTimeInput('2200'), '22:00')
+  assert.equal(normalizeTimeInput('7'), '07:00')
+  assert.equal(normalizeTimeInput('00:05'), '00:05')
+  assert.equal(normalizeTimeInput(''), '')
+  assert.equal(normalizeTimeInput('24:00'), '')
+  assert.equal(normalizeTimeInput('12:60'), '')
+  assert.equal(normalizeTimeInput('abc'), '')
+})
+
 // ── 5. 源码守卫：结构与文案改动都在位 ───────────────────────────────────
+test('设置页 CSS 热重载会更新内容而不是跳过', () => {
+  assert.ok(!client.includes('if (document.getElementById(SETTINGS_CSS_ID)) return'))
+  assert.ok(client.includes('if (!style.isConnected) document.head.appendChild(style)'))
+})
+
+test('persisted=false 不推进保存基线（失败字段下次重试）', () => {
+  assert.ok(client.includes("const persisted = !(d && d.persisted === false)"))
+  assert.ok(client.includes('if (persisted) {'), '基线推进必须在 persisted 判断之后')
+  assert.ok(client.includes('baselineRef.current = mergedBase'), '基线推进必须是叶子合并后的 mergedBase')
+})
 test('保存反馈条：wrap 顶层 sticky top，旧的页底 sticky 必须消失', () => {
   assert.ok(client.includes("className: 'dshnotify-savebar'"), '反馈条节点必须存在')
   assert.ok(client.includes('position:sticky;top:0'), 'CSS 必须是 sticky top（不是 bottom）')
   assert.ok(client.includes("role: 'status'"), '反馈条要可被读屏识别')
-  assert.ok(client.includes("state.saveError || state.autoStatus || '设置改动会自动保存'"), '三态文案')
+  assert.ok(client.includes("state.saveError || state.stickyNote || state.autoStatus || '设置改动会自动保存'"), '三态文案（+stickyNote 常驻态，体验官 P3-4）')
   assert.ok(!/position:\s*'sticky',\s*bottom:\s*0/.test(client), '旧的页底 sticky（无效实现）必须删除')
   assert.ok(client.includes('}, 2500)'), '成功反馈 2.5s 自动隐')
 })
@@ -200,7 +224,7 @@ test('审批秒数：内联提示用 clampGrace，输入框 max 仍为 60', () =
 
 test('历史：空态 + 明示最近 20 条/200 条/7 天 + 显示更多', () => {
   assert.ok(client.includes('还没有通知记录'), '空列表要有空态')
-  assert.ok(client.includes('这里显示最近 20 条'), '必须明示只显示最近 20 条')
+  assert.ok(client.includes('这里显示最近 '), '必须明示当前显示条数（随展开更新，体验官 P3-5）')
   assert.ok(client.includes('最多保留 200 条 / 7 天'), '保留策略要写清')
   assert.ok(client.includes('显示更多'), '超过 20 条要有"显示更多"')
   assert.ok(client.includes('state.historyShown'), '分页展示条数要可增')

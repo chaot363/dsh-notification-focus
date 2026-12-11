@@ -56,7 +56,10 @@ test('自绘下拉：.dshnotify-menu 弹层规则用有效主题 token（深色�
   assert.ok(menu.includes('border-radius:var(--dsw-radius-md,'), '弹层圆角必须走 radius-md，实际：' + menu)
   assert.ok(menu.includes('box-shadow:var(--dsw-elevation-prominent,'), '弹层阴影必须走 elevation-prominent（深色靠描边分离），实际：' + menu)
   assert.ok(menu.includes('color:var(--dsw-alias-label-primary,'), '弹层文字必须走 label-primary，实际：' + menu)
-  assert.ok(menu.includes('max-height:280px'), '弹层要高限 280px，实际：' + menu)
+  assert.ok(menu.includes('max-height:340px'), '弹层要高限 340px（9 项可见），实际：' + menu)
+  // P2-2：菜单方向/高度按窗口与滚动容器双侧空间计算，不能只看窗口
+  assert.ok(client.includes('menuMetrics'), '必须按容器感知计算菜单方向')
+  assert.ok(client.includes('selectMenuMaxH'), '选中高度后限高必须回写到渲染')
   assert.ok(menu.includes('overflow:auto'), '弹层要能滚动，实际：' + menu)
   assert.ok(/\bz-index:60\b/.test(menu), '弹层 z-index 必须高于行/保存条，实际：' + menu)
   // 触发器沿用既有 .dshnotify-select；禁用态 opacity 0.55
@@ -122,8 +125,8 @@ test('自绘下拉：提示音选中仍触发 previewSound，且不阻塞 UI / �
   assert.ok(client.includes('previewSound(sound)'), '选中提示音必须试听')
   assert.ok(!client.includes('await previewSound'), '试听不能阻塞界面')
   // 选中只改自己的字段 + 关闭弹层 + 标记未保存，自动保存逻辑不变
-  assert.ok(client.includes('{ ...s, sounds: { ...s.sounds, [kind]: sound }, openSelect: null, saved: false }'), '提示音选中必须走原 setState 形状')
-  assert.ok(client.includes('{ ...s, ttsVoice: voice, openSelect: null, saved: false }'), 'TTS 选中必须走原 setState 形状')
+  assert.ok(client.includes('{ ...s, sounds: { ...s.sounds, [kind]: sound }, openSelect: null, saved: false, previewNote: note }'), '提示音选中必须走原 setState 形状（+试听反馈 previewNote，体验官 P3-3）')
+  assert.ok(client.includes("{ ...s, ttsVoice: voice, openSelect: null, saved: false, previewNote: '已保存播报音色：'"), 'TTS 选中必须走原 setState 形状（+音色反馈）')
   assert.ok(!client.includes('额外触发保存'), '不应额外触发保存')
 })
 

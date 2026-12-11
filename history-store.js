@@ -113,6 +113,9 @@ export function createHistoryStore(options = {}) {
   let seq = 0
   let items = []
   let queue = Promise.resolve() // 写入串行化：并发 add/clear 不会互相踩踏
+  let loadInFlight = null
+  let everLoaded = false // 磁盘历史是否至少读过一次（防止启动早期 add 用空基线覆盖）
+  let readFailed = false // 非 ENOENT 的读失败（权限/被锁）：拒绝写入，避免覆盖磁盘历史
 
   function currentTime() {
     try {
@@ -151,21 +154,26 @@ export function createHistoryStore(options = {}) {
 
   const empty = () => ({ v: 1, items: [] })
 
-  // 读取：任何错误都 fail-open 回空列表，绝不 reject。
-  async function load() {
+  // 实际读盘（不排队）：load 与 add 的失败恢复共用。调用方必须保证已在写队列内串行执行，
+  // 这样 add 失败重试时直接调本函数，不会触发 load() 的自等待（load 会排到当前 job 后面）。
+  async function readFromDisk() {
     try {
       if (!readFn) { items = []; return empty() }
       const raw = await readFn(target, 'utf8')
-      if (typeof raw !== 'string' || raw.length === 0) { items = []; return empty() }
+      if (typeof raw !== 'string' || raw.length === 0) { items = []; readFailed = false; return empty() }
       let parsed
       try {
         parsed = JSON.parse(raw)
       } catch {
-        items = []; return empty() // 损坏 JSON
+        // 死角审查 P3-5：损坏 JSON 也置 readFailed——否则下一次 add 以空基线
+        // 原子覆盖整份历史（文件里也许还躺着能抢救的记录）。add 会先重试直读，
+        // 仍损坏就放弃写入、保住原文件；显式 clear 仍可覆盖（用户意图明确）。
+        items = []; readFailed = true; return empty()
       }
       if (!isPlainObject(parsed) || !Array.isArray(parsed.items)) {
-        items = []; return empty() // null / [] / 字符串 / 非数组 items
+        items = []; readFailed = true; return empty() // null / [] / 字符串 / 非数组 items
       }
+      readFailed = false // 读到合法结构 = 恢复，允许后续写入
       const cutoff = currentTime() - retention * DAY_MS
       const cleaned = []
       for (const rawItem of parsed.items) {
@@ -174,9 +182,24 @@ export function createHistoryStore(options = {}) {
       }
       items = sortTruncate(cleaned, limit)
       return { v: 1, items: items.slice() }
-    } catch {
-      items = []
-      return empty() // 权限 / 路径 / 磁盘错误
+    } catch (e) {
+      // 只有“文件不存在”才能当成空历史；权限/被锁等失败若也清空，
+      // 下一次 add 会用空基线把整份历史覆盖掉（C1 第 2 轮 R3）。
+      if (String(e?.code || '') === 'ENOENT') { items = []; readFailed = false }
+      else readFailed = true
+      return empty()
+    }
+  }
+
+  // 读取：任何错误都 fail-open 回空列表，绝不 reject。
+  // 走同一个写队列：不会与 add/clear 交错（C1-1/C1-3：启动早期 add 会把历史覆盖成 1 条）。
+  async function load() {
+    const job = queue.then(() => readFromDisk())
+    queue = job.catch(() => true)
+    loadInFlight = job
+    try { return await job } finally {
+      if (loadInFlight === job) loadInFlight = null
+      everLoaded = true
     }
   }
 
@@ -184,8 +207,21 @@ export function createHistoryStore(options = {}) {
   function add(item) {
     const clean = sanitizeItem(item, currentTime() + TS_FUTURE_SLACK)
     if (!clean) return Promise.resolve(false)
+    // 还没读过磁盘就先发起一次读取（load 会把自己排进 queue），再排到它后面，
+    // 否则会用空内存基线覆盖整份历史。注意：不能在这里读 `queue` 变量本身，
+    // 因为本函数随后会改写 queue，会形成自等待。
+    if (!everLoaded && !loadInFlight) void load()
     const job = queue.then(async () => {
-      const next = sortTruncate([...items, clean], limit)
+      // 上次读盘失败（权限/被锁）：先在队列内重试一次直读；仍失败就放弃本次写入，
+      // 绝不用空基线覆盖磁盘历史。瞬态故障会在下一次 add 自行恢复，不再需要等重启/手动 load。
+      if (readFailed) {
+        await readFromDisk()
+        if (readFailed) return false
+      }
+      // 死角审查 P3-5：保留期过滤过去只在 load 做，长运行进程里 add 落盘的
+      // 旧条目永不过期、界面承诺的"7 天"在显示与落盘两侧都要成立。
+      const cutoff = currentTime() - retention * DAY_MS
+      const next = sortTruncate([...items, clean].filter((it) => it.ts >= cutoff), limit)
       const ok = await writeItems(next)
       if (ok) items = next
       return ok
@@ -198,7 +234,7 @@ export function createHistoryStore(options = {}) {
   function clear() {
     const job = queue.then(async () => {
       const ok = await writeItems([])
-      if (ok) items = []
+      if (ok) { items = []; readFailed = false } // 显式清空成功后解除失败态（与 add 的保护不对称是有意的）
       return ok
     })
     queue = job.catch(() => true)
@@ -206,9 +242,15 @@ export function createHistoryStore(options = {}) {
   }
 
   // 当前内存项的降序副本；外部修改返回值不会影响存储内部。
+  // 展示侧同样过滤过期项（内存基线可能来自数天前的 load）。
   function list() {
-    return items.slice()
+    const cutoff = currentTime() - retention * DAY_MS
+    return items.filter((it) => it.ts >= cutoff)
   }
 
-  return { filePath: target, load, add, clear, list }
+  return {
+    filePath: target, load, add, clear, list,
+    // 诊断用：最近一次读盘是否失败（损坏/被锁）。调用方据此把"空历史"与"读失败"分开显示。
+    get readFailed() { return readFailed },
+  }
 }

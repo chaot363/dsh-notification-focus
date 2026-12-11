@@ -252,3 +252,12 @@ test('default path is outside repo and injectable', () => {
   const custom = createStateStore({ fs, path, filePath: 'D:\\elsewhere\\custom.json' })
   assert.equal(custom.filePath, 'D:\\elsewhere\\custom.json')
 })
+
+test('snoozeUntil 是绝对时间戳：真实静音保留，超 30 天或非安全整数丢弃（C1 第 2 轮 R1）', () => {
+  const now = 1_790_000_000_000
+  const real = now + 60 * 60 * 1000
+  assert.equal(validateState({ snoozeUntil: real }, now).snoozeUntil, real)
+  assert.equal(validateState({ snoozeUntil: now + 31 * 864e5 }, now).snoozeUntil, undefined)
+  assert.equal(validateState({ snoozeUntil: 1e300 }, now).snoozeUntil, undefined)
+  assert.equal(validateState({ snoozeUntil: -1 }, now).snoozeUntil, undefined)
+})

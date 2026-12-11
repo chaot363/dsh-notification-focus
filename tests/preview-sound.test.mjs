@@ -45,7 +45,7 @@ test('preview script knows every sound choice and the silent option', () => {
 test('preview uses the same ms-winsoundevent source the toast body uses', () => {
   assert.ok(scriptSrc.includes('ms-winsoundevent:$Sound'))
   // toast XML 侧同样是 ms-winsoundevent:<name>，两边同源才叫"听到的就是会响的"
-  assert.ok(hostSrc.includes("ms-winsoundevent:' + $audio"))
+  assert.ok(hostSrc.includes("ms-winsoundevent:' + [System.Security.SecurityElement]::Escape($audio)"), 'toast 音频属性必须转义后拼接（死角审查 P3-12）')
 })
 
 test('preview script exit codes: 0 for None, 2 for an unknown sound', () => {
@@ -60,7 +60,7 @@ test('preview route is auth-fenced, POST-only and validates against SOUND_CHOICE
   const iRoute = hostSrc.indexOf('path: PREVIEW_PATH')
   assert.ok(iRoute > 0, 'preview route not registered')
   const route = hostSrc.slice(iRoute, iRoute + 1600)
-  assert.ok(route.includes('ctx.connection.requestRejection(req)'), 'missing auth fence')
+  assert.ok(route.includes('connection.requestRejection(req)'), 'missing auth fence')
   assert.ok(route.includes("if (req.method !== 'POST')"), 'preview must be POST-only')
   assert.ok(route.includes('!SOUND_CHOICES.includes(sound)'), 'sound must be whitelisted')
   assert.ok(route.includes('res.statusCode = 400'), 'invalid sound must be rejected')

@@ -71,7 +71,7 @@ export function decideRepairs(state) {
     ? 'system'
     : setting === 'NoIdentity' ? 'no-identity' : (hasShortcut ? '' : 'missing')
   // 协议文件已经被删/被搬走时，"字符串还匹配"不算数：必须重注册（否则点正文永远无反应还判绿）
-  const needsProtocol = !s.protocolOk || s.protocolTargetExists === false
+  const needsProtocol = !s.protocolOk || s.protocolTargetExists === false || s.protocolTargetCurrent === false
   // NoIdentity = 还没注册过身份（CreateToastNotifier 返回 null），正是我们要自动补的情况
   const blockedBySystem = DISABLED_SETTINGS.includes(setting) && !repairableSystemSetting
   return {
@@ -230,6 +230,13 @@ export function describeSelfCheck(state, repair) {
       hint: replacedText(repaired, 'protocol') || '点「自动修复」重新注册一次协议即可',
     }
   }
+  if (s.protocolTargetCurrent === false) {
+    return {
+      ok: false, level: 'warn',
+      text: '通知能弹，但点通知正文和按钮会跑旧版处理器（协议指向的不是当前插件目录）',
+      hint: replacedText(repaired, 'protocol') || '点「自动修复」把协议重新注册到当前插件目录即可',
+    }
+  }
   if (setting === 'Unknown') {
     // 刚注册的身份，Windows 的判定要等第一条通知才落定：如实说，别假装已确认
     return {
@@ -292,4 +299,12 @@ function matchClosingBrace(s, start) {
     else if (c === '}') { depth--; if (depth === 0) return i }
   }
   return -1
+}
+
+// 协议被别的程序占用（REFUSED）后的退避：避免 /status 每 180s TTL 就重复
+// 探针 -> 安装脚本(必然 REFUSED) -> 探针 的 spawn 循环（US-3 P2）。
+export const PROTOCOL_REFUSED_BACKOFF_MS = 15 * 60 * 1000
+export function shouldRetryProtocolInstall(refusedAt, now = Date.now(), backoffMs = PROTOCOL_REFUSED_BACKOFF_MS) {
+  const at = Number(refusedAt) || 0
+  return !at || now - at >= backoffMs
 }

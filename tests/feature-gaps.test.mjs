@@ -24,13 +24,14 @@ test('gap 2: in-toast approve stays inside the original waterfall', () => {
   // issue2: 尾参扩展 (callId, raw, sessionId, origin, toolName) 后等价更新（旧两参子串无法原样保留，行为断言不变）
   assert.ok(host.includes("rememberToolArgs(event.data?.callId, event.data?.arguments, session?.id, 'direct', event.data?.name)"))
   // 修复：waiter 必须无条件创建，否则 6s 宽限内点击承诺被丢弃、批准点了无效
-  assert.ok(host.includes('const grant = new Promise((resolve) => { approvers.push(resolve) })'))
+  // F1：创建时带 owner 记录（同一 promise 语义不变），不按裸 callId 共享 resolve。
+  assert.ok(host.includes('const grant = new Promise((resolve) => { pushWaiter(approveWaiters, waiterKey, resolve, askedId || null) })'))
   assert.ok(!host.includes('approveEnabledFor'))
   // 修复：看不到实际命令就不签发批准令牌
   assert.ok(host.includes('preview && argsRec'))
   // 默认退回导航/拒绝：批准是独立高级开关，未开启时不签发令牌、toast 无批准按钮
   assert.ok(host.includes('let APPROVE_ENABLED ='))
-  assert.ok(host.includes('if (binding && APPROVE_ENABLED)'))
+  assert.ok(host.includes('if (binding && APPROVE_ENABLED && (waiterRestorable(approveWaiters) || hasRealCallId))'), '批准签票除双开关外还要求 waiter 可兑现或有真实 callId（死角审查）')
   assert.ok(host.includes('!APPROVE_ENABLED'))
   assert.ok(state.includes('approveEnabled: false'))
   assert.ok(client.includes('approveEnabled: s.approveEnabled'))
@@ -50,7 +51,10 @@ test('gap 3: notification body click can queue a specific session', () => {
   assert.ok(host.includes("rest.launch = 'dshnotify://act?op=open&t='"))
   // 修复：uiWorkspace 不再硬 inject，改为惰性取，避免缺服务时整个 client 停摆
   assert.ok(client.includes('function openSessionSafe('))
+  // inject 必须用数组形式：DSH ModuleLoader 不认 {required, optional} 对象形式，
+  // 对象形式会让整个 client 永久 pending（2026-12-11 真机复验：两处设置入口都不注册）
   assert.ok(client.includes("inject: ['sessions', 'slots']"))
+  assert.ok(!client.includes("inject: { required: []"))
   assert.ok(!client.includes("inject: ['sessions', 'slots', 'uiWorkspace']"))
   // dsh://open cannot carry a sessionId; the fallback must still exist
   assert.ok(host.includes("launch || 'dsh://open'"))
@@ -75,7 +79,7 @@ test('gap 4: history is local-only, fixed-template and queryable', () => {
 test('gap 6: TTS and custom audio are opt-in side channels', () => {
   assert.ok(host.includes("SPEAK_SCRIPT = fileURLToPath(new URL('./speak.ps1'"))
   assert.ok(host.includes("PLAY_FILE_SCRIPT = fileURLToPath(new URL('./play-file.ps1'"))
-  assert.ok(host.includes('spawnExternalAudio(opts)'))
+  assert.ok(host.includes('spawnExternalAudio(opts,'))
   assert.ok(host.includes('DSH_NOTIFICATION_TTS_TEXT'))
   assert.ok(host.includes('DSH_NOTIFICATION_AUDIO_FILE'))
   assert.ok(host.includes('existsSync(PLAY_FILE_SCRIPT)'))
@@ -89,11 +93,27 @@ test('gap 6: TTS and custom audio are opt-in side channels', () => {
 test('settings state merge keeps async-loaded fields (settings white-screen regression)', () => {
   // CONFIG_ROUTE 的 setState 必须合并旧 state，不能整体替换掉 voices/historyItems，
   // 否则渲染里的 .map 会抛 "Cannot read properties of undefined (reading 'map')"。
-  assert.ok(client.includes('.then(d => { if (alive && d) setState(s => {'))
+  assert.ok(client.includes('.then(d => {'), 'CONFIG_ROUTE still loads in a then block')
+  assert.ok(client.includes('setState(s => {'), 'setState must merge into old state (function form)')
   assert.ok(client.includes('voices: Array.isArray(s.voices) ? s.voices : []'))
   assert.ok(client.includes('historyItems: Array.isArray(s.historyItems) ? s.historyItems : []'))
   assert.ok(client.includes('SafeSettingsView'))
   assert.ok(host.includes('RENDER_ERROR_PATH'))
+})
+
+test('子进程绝对路径 + 鉴权缺失 fail-closed + 令牌同一时钟（C1-2 F2/F3/F4）', () => {
+  assert.ok(host.includes("const POWERSHELL_EXE = join(SYSTEM_ROOT"))
+  assert.ok(!/spawn\('powershell\.exe'/.test(host), '不得裸名 spawn powershell.exe（cwd 劫持）')
+  assert.ok(!/spawn\('reg\.exe'/.test(host), '不得裸名 spawn reg.exe')
+  assert.ok(!/spawn\('explorer\.exe'/.test(host), '不得裸名 spawn explorer.exe')
+  assert.ok(host.includes('requestRejection: () => 403'), '缺 connection 时所有本地路由必须 403')
+  assert.ok(host.includes('navVerifier.consume(parsed.token, monotonicNow())'), '导航票签发/消费同一时钟')
+  assert.ok(host.includes('verifier: actionVerifier, now: monotonicNow()'), '暂停动作票签发/消费同一时钟')
+})
+
+test('dispose 后异步启动链不再继续（自检/首装体检有 disposed 守卫）', () => {
+  assert.ok(host.includes('disposed ? undefined : ensureNotificationReady'))
+  assert.ok(host.includes('disposed ? undefined : firstRunSetup'))
 })
 
 test('startup write race is fixed by deferring saves until the disk snapshot is read', () => {
@@ -108,6 +128,15 @@ test('settings schema persists every new field', () => {
     assert.ok(host.includes(field), 'index.js missing ' + field)
     assert.ok(client.includes(field), 'client.js missing ' + field)
   }
+})
+
+test('P1 dual-instance: sounds/customSounds leaf-level delta on client + merge on host', () => {
+  // client 只发变更子键（整对象发会把另一实例的改动整包回滚）
+  assert.ok(client.includes("k === 'sounds' || k === 'customSounds'"), 'changedFields must leaf-diff nested objects')
+  assert.ok(client.includes("leaf[sub] = ''"), 'cleared leaf must be sent as empty string')
+  // host customSounds 合并语义：未出现的子键保留、空串删键
+  assert.ok(host.includes("{ ...CUSTOM_SOUNDS }"), 'host must merge customSounds onto current, not replace')
+  assert.ok(host.includes("delete next[k]"), 'empty leaf deletes only that key')
 })
 
 test('both manifests ship every runtime file added for the gaps', () => {

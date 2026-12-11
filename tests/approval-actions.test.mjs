@@ -203,3 +203,38 @@ test('fixed body hint accepts no model input', () => {
   assert.equal(A.formatApprovalBody(), A.formatApprovalBody('injected justification'));
   assert.equal(/allow|approve|reject|decide/i.test(A.formatApprovalBody()), false);
 });
+
+test('deadcorner: peek validates without burning the token; validators honour peekOnly', () => {
+  const { store } = makeStore();
+  const token = store.issue('asked-peek');
+  assert.equal(store.peek(token, 'asked-peek'), true);
+  assert.equal(store.size, 1, 'peek 绝不能消费');
+  assert.equal(store.peek(token, 'asked-other'), false);
+  assert.equal(store.peek('A'.repeat(32), 'asked-peek'), false);
+  const peeked = A.validateRejectAction({ op: 'reject', token, key: 'asked-peek' }, { store, peekOnly: true });
+  assert.equal(peeked.ok, true);
+  assert.equal(peeked.peeked, true);
+  assert.equal(store.size, 1, 'peekOnly 校验后票仍在');
+  const consumed = A.validateRejectAction({ op: 'reject', token, key: 'asked-peek' }, { store });
+  assert.equal(consumed.ok, true);
+  assert.equal(consumed.peeked, undefined, '真消费结果不带 peeked 标记');
+  assert.equal(store.size, 0);
+  assert.equal(A.validateRejectAction({ op: 'reject', token, key: 'asked-peek' }, { store, peekOnly: true }).ok, false, '已消费的票 peek 也失败');
+});
+
+test('deadcorner: per-store maxTtlMs caps explicit TTL (approve store cannot be inflated to 30min)', () => {
+  const clock = makeStore({ ttlMs: 120000, maxTtlMs: 120000 });
+  const token = clock.store.issue('asked-cap', 1800000);
+  assert.ok(token);
+  const exp = clock.store.snapshot()[0].expiresAt - clock.time;
+  assert.equal(exp, 120000, '显式 30min 传参必须被本店上限钳回 120s');
+  clock.advance(120001);
+  assert.equal(clock.store.consume(token, 'asked-cap'), false, '120s 后到期');
+});
+
+test('deadcorner: escapeXmlAttribute strips illegal XML codepoints and lone surrogates', () => {
+  const dirty = "a<b>&\"'\u0001\u000B\uFFFEc\ud800d\udc00e";
+  const out = A.escapeXmlAttribute(dirty);
+  assert.equal(out, 'a&lt;b&gt;&amp;&quot;&apos;cde');
+  assert.ok(!/[\u0000-\u001F\uFFFE\uFFFF]/.test(out), '输出不得残留 XML 非法码点');
+});

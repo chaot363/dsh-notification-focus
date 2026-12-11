@@ -87,5 +87,7 @@ test('play-file.ps1 validates the local path before any playback', () => {
   assert.ok(s.includes('-match'), 'quotes/control characters must be rejected by regex')
   assert.ok(s.includes('MediaSource') && s.includes('MediaPlayer'))
   assert.ok(s.includes('SoundPlayer'), 'wav fallback required')
-  assert.ok(s.includes('5000'), 'playback must be capped at five seconds')
+  assert.ok(s.includes('AddSeconds(5)'), 'playback must be capped at five seconds (deadline poll)')
+  assert.ok(s.includes('PlaybackState') && s.includes('sawPlaying'), 'success must require actually reaching Playing (deadcorner P2-1: no fake success)')
+  assert.ok(s.includes("Replace('%', '%25')") && s.includes("Replace('#', '%23')"), 'path URI escaping for % and #')
 })

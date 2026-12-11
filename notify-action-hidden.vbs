@@ -19,7 +19,15 @@ psPath = Left(WScript.ScriptFullName, InStrRev(WScript.ScriptFullName, "\")) & "
 ' Quotes are stripped so the value can never break out of the argument we build.
 url = Replace(url, """", "")
 
-cmd = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File """ _
+' Absolute powershell.exe path (deadcorner P3-11): bare names resolve via cwd/PATH,
+' which a writable activation cwd could use to plant a fake executable.
+Dim shell, sysRoot, psExe
+Set shell = CreateObject("WScript.Shell")
+sysRoot = shell.ExpandEnvironmentStrings("%SystemRoot%")
+If Len(sysRoot) = 0 Then sysRoot = "C:\Windows"
+psExe = sysRoot & "\System32\WindowsPowerShell\v1.0\powershell.exe"
+
+cmd = """" & psExe & """ -NoProfile -NonInteractive -ExecutionPolicy Bypass -File """ _
     & psPath & """ """ & url & """"
 
 CreateObject("WScript.Shell").Run cmd, 0, False

@@ -69,6 +69,93 @@ test('config POST 落盘成功：返回 persisted=true，且原有快照字段�
   assert.equal(saved.idleMs, 45000, '写进去的必须是这次提交的值')
 })
 
+test('P1 双实例: sounds/customSounds 按子键增量合并，互不覆盖（2026-12-11 体验官）', async () => {
+  // 实例 A 改 success 提示音；实例 B（旧草稿）只改 error——A 的改动必须保留
+  let r = await postConfig({ sounds: { success: 'Notification.Mail' } })
+  assert.equal(JSON.parse(r.body).sounds.success, 'Notification.Mail')
+  r = await postConfig({ sounds: { error: 'None' } })
+  let j = JSON.parse(r.body)
+  assert.equal(j.sounds.error, 'None')
+  assert.equal(j.sounds.success, 'Notification.Mail', 'B 的增量不能回滚 A 改的 success')
+  // customSounds：A 设 success 路径，B 设 approval 路径，两者共存；空串只删自己的子键
+  r = await postConfig({ customSounds: { success: 'C:\\a\\x.wav' } })
+  assert.equal(JSON.parse(r.body).customSounds.success, 'C:\\a\\x.wav')
+  r = await postConfig({ customSounds: { approval: 'C:\\b\\y.wav' } })
+  j = JSON.parse(r.body)
+  assert.equal(j.customSounds.approval, 'C:\\b\\y.wav')
+  assert.equal(j.customSounds.success, 'C:\\a\\x.wav', 'B 的增量不能清掉 A 的自定义路径')
+  r = await postConfig({ customSounds: { success: '' } })
+  j = JSON.parse(r.body)
+  assert.ok(!('success' in j.customSounds), '空串删除该子键')
+  assert.equal(j.customSounds.approval, 'C:\\b\\y.wav', '删 success 不影响 approval')
+  const saved = JSON.parse(readFileSync(join(stateDir, 'settings.json'), 'utf8'))
+  assert.equal(saved.sounds.success, 'Notification.Mail', '合并结果必须落盘一致')
+  assert.equal(saved.sounds.error, 'None')
+})
+
+test('P3-7: 自定义音路径无效时响应带 warnings，清空后消失', async () => {
+  // 先清掉上一例留下的 approval 路径，得到干净基线
+  let r = await postConfig({ customSounds: { approval: '' } })
+  let j = JSON.parse(r.body)
+  assert.deepEqual(j.warnings, [], '无自定义音时不应有警告')
+  r = await postConfig({ customSounds: { success: 'C:\\nope\\x.wav' } })
+  j = JSON.parse(r.body)
+  assert.ok(Array.isArray(j.warnings) && j.warnings.some((w) => w.includes('任务完成')), '坏路径必须在响应里告警：' + JSON.stringify(j.warnings))
+  r = await postConfig({ customSounds: { success: '' } })
+  j = JSON.parse(r.body)
+  assert.deepEqual(j.warnings, [], '清空后警告消失')
+})
+
+test('死角 P2: typesDelta 按种类差量合并，另一实例的关闭不被旧基线复活', async () => {
+  // 起点应是全开（前序用例未动 types）；A 关 success，B 关 error，两次差量必须叠加
+  let r = await postConfig({ typesDelta: { success: false } })
+  let j = JSON.parse(r.body)
+  assert.equal(j.typesMode, 'custom')
+  assert.deepEqual([...j.types].sort(), ['approval', 'error', 'needs-input'], 'A 关 success')
+  r = await postConfig({ typesDelta: { error: false } })
+  j = JSON.parse(r.body)
+  assert.deepEqual([...j.types].sort(), ['approval', 'needs-input'], 'B 关 error 不能复活 A 关的 success')
+  r = await postConfig({ typesDelta: { success: true } })
+  j = JSON.parse(r.body)
+  assert.deepEqual([...j.types].sort(), ['approval', 'needs-input', 'success'], '重新打开 success 不影响 error 的关闭')
+  // 全开归一：四类都在 → all + []
+  r = await postConfig({ typesDelta: { error: true } })
+  j = JSON.parse(r.body)
+  assert.equal(j.typesMode, 'all', '四类全开归一为 all')
+  assert.deepEqual(j.types, [])
+  // 非布尔值忽略，不许用垃圾值改语义
+  r = await postConfig({ typesDelta: { success: 'off' } })
+  j = JSON.parse(r.body)
+  assert.equal(j.typesMode, 'all', '非布尔差量应被忽略')
+})
+
+test('死角 P2: mutedAdd/mutedRemove 差量合并，双实例互不整表覆盖', async () => {
+  let r = await postConfig({ mutedAdd: ['session-aaaa1111'] })
+  let j = JSON.parse(r.body)
+  assert.ok(j.mutedSessions.includes('session-aaaa1111'), 'A 免打扰 X')
+  r = await postConfig({ mutedAdd: ['session-bbbb2222'] })
+  j = JSON.parse(r.body)
+  assert.ok(j.mutedSessions.includes('session-aaaa1111'), 'B 加 Y 不能整表冲掉 A 的 X')
+  assert.ok(j.mutedSessions.includes('session-bbbb2222'), 'B 的 Y 在')
+  r = await postConfig({ mutedRemove: ['session-aaaa1111'] })
+  j = JSON.parse(r.body)
+  assert.ok(!j.mutedSessions.includes('session-aaaa1111'), 'A 取消 X')
+  assert.ok(j.mutedSessions.includes('session-bbbb2222'), '取消 X 不影响 Y')
+  // 清理现场给后续用例
+  await postConfig({ mutedRemove: ['session-bbbb2222'] })
+})
+
+test('死角 P2: client 只发差量（typesDelta/mutedAdd/saveCustomSounds delta）且查 persisted', async () => {
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.ok(client.includes('changed.typesDelta = delta'), '自动保存必须按种类发差量')
+  assert.ok(client.includes('changed.mutedAdd = add'), '自动保存必须按增量发免打扰')
+  assert.ok(client.includes('JSON.stringify({ customSounds: delta })'), 'saveCustomSounds 只发差量子键')
+  assert.ok(!client.includes('JSON.stringify({ customSounds: next })'), '整对象发送必须消失')
+  assert.ok(client.includes('payload.mutedAdd = add'), 'saveMuted 只发增删差量')
+  assert.ok(client.includes("d.persisted === false"), '即时保存必须查写盘结果')
+  assert.ok(client.includes('重试保存'), '保存失败必须给手动重试入口')
+})
+
 test('config POST 写盘失败：返回 persisted=false（不再静默假装已保存）', async () => {
   // 把状态目录换成一个同名文件 → mkdir(dirname) 必然失败，save() 走 fail-open 返回 false
   rmSync(stateDir, { recursive: true, force: true })

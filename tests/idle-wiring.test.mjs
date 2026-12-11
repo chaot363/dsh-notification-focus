@@ -38,7 +38,7 @@ test('host imports and uses the idle decision core', () => {
 test('idle route has the standard auth fence', () => {
   const i = host.indexOf("path: IDLE_PATH")
   const seg = host.slice(i, i + 500)
-  assert.ok(seg.includes('ctx.connection.requestRejection(req)'))
+  assert.ok(seg.includes('connection.requestRejection(req)'))
   assert.ok(seg.includes("req.method !== 'POST'"))
 })
 

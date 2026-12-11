@@ -54,7 +54,7 @@ test('a decided approval still kills its token immediately', () => {
 
 test('host uses the shared TTL constant, no hard-coded 2 minutes left', () => {
   assert.ok(hostSrc.includes('const REJECT_TOKEN_TTL_MS = 30 * 60 * 1000'))
-  assert.ok(hostSrc.includes('createApprovalActionStore({ ttlMs: REJECT_TOKEN_TTL_MS })'))
+  assert.ok(hostSrc.includes('createApprovalActionStore({ ttlMs: REJECT_TOKEN_TTL_MS, now: monotonicNow })'))
   assert.ok(!hostSrc.includes('120000'), 'no stale 120000ms reject TTL')
 })
 
@@ -68,8 +68,10 @@ test('a dropped reject click is logged instead of failing silently', () => {
 })
 
 test('registering an approval never clobbers an existing veto waiter', () => {
-  // 修复：answerer 可能已用 callId 建好 waiter，asked 到达时挂同一数组，绝不覆盖
-  assert.ok(hostSrc.includes('rejectWaiters.get(key)'))
-  assert.ok(hostSrc.includes('rejectWaiters.set(p.askedId, linkedReject)'))
+  // 修复：answerer 可能已用 callId 建好 waiter，asked 到达时认领同一 waiter 对象，绝不覆盖
+  // F1：从"共享同一数组"改为"认领对象并记 owner"，行为断言（不丢 resolve）不变；
+  // 运行时覆盖见 f1-waiter-ownership.test.mjs。
+  assert.ok(hostSrc.includes('const claimWaiter = (map, poolKey, askedId) =>'))
+  assert.ok(hostSrc.includes('if (!own.includes(waiter)) own.push(waiter)'))
   assert.ok(hostSrc.includes('&& !rejectWaiters.has(event.data.id)'))
 })

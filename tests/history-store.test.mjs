@@ -83,6 +83,19 @@ test('add legal item then load round-trips', async () => {
   assert.ok(![...fs.files.keys()].some(k => k.includes('.tmp-')), 'no leftover temp file')
 })
 
+// 2b. 启动早期：还没 load 就 add，不得用空内存基线覆盖磁盘上已有历史（C1-1/C1-3）
+test('add before load keeps existing disk history', async () => {
+  const old1 = { ts: NOW - 5000, kind: 'success', title: 'old1', subtitle: 'x' }
+  const old2 = { ts: NOW - 4000, kind: 'success', title: 'old2', subtitle: 'y' }
+  const fs = createMemFs({ [TARGET]: JSON.stringify({ v: 1, items: [old1, old2] }) })
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+  const fresh = { ts: NOW, kind: 'success', title: 'new', subtitle: 'z' }
+  assert.equal(await store.add(fresh), true)
+  const loaded = await store.load()
+  assert.equal(loaded.items.length, 3, 'old history must survive: ' + JSON.stringify(loaded))
+  assert.ok(loaded.items.some(i => i.title === 'old1'))
+})
+
 // 3. 未知字段（含 token/key/secret）被丢弃；磁盘上已有的也不外泄
 test('unknown fields including credentials are dropped', async () => {
   const fs = createMemFs()
@@ -241,4 +254,62 @@ test('default path is outside repo and injectable', () => {
   assert.equal(p2, path.join('/home/t/.local/share', 'dsh-notification', 'history.json'))
   const store = createHistoryStore({ fs: createMemFs(), path, filePath: 'D:\\elsewhere\\history.json' })
   assert.equal(store.filePath, 'D:\\elsewhere\\history.json')
+})
+
+test('non-ENOENT read failure blocks writes instead of overwriting history (C1 R3)', async () => {
+  const keep = { ts: NOW - 1000, kind: 'success', title: 'keep', subtitle: '' }
+  const fs = createMemFs({ [TARGET]: JSON.stringify({ v: 1, items: [keep] }) })
+  const origRead = fs.readFile
+  let fail = true
+  fs.readFile = async (p) => {
+    if (fail) { const e = new Error('EACCES'); e.code = 'EACCES'; throw e }
+    return origRead(p)
+  }
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+  await store.load() // 读失败
+  assert.equal(await store.add({ ts: NOW, kind: 'success', title: 'new', subtitle: '' }), false, '读失败时拒绝写')
+  fail = false
+  // 不需要手动 load：下一次 add 会在队列内自动重试读盘并恢复（round3 P2-2）
+  assert.equal(await store.add({ ts: NOW, kind: 'success', title: 'new', subtitle: '' }), true)
+  const loaded = await store.load()
+  assert.ok(loaded.items.some(i => i.title === 'keep'), '旧历史必须还在')
+})
+
+// 14. 死角审查 P3-5：损坏 JSON 不得被下一次 add 用空基线覆盖；修复文件后自动恢复；显式 clear 仍可清空
+test('corrupt JSON is preserved across add attempts until fixed (deadcorner P3-5)', async () => {
+  const corrupt = '{"v":1,"items":[{"ts":1,"kind":"success","title":"truncat'
+  const fs = createMemFs({ [TARGET]: corrupt })
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+  assert.deepEqual(await store.load(), { v: 1, items: [] }, '损坏时 load 仍 fail-open')
+  assert.equal(store.readFailed, true, '损坏必须置失败态，供界面/诊断区分"空历史"与"读失败"')
+  assert.equal(await store.add({ ts: NOW, kind: 'success', title: 'new', subtitle: '' }), false, '损坏期间 add 拒绝写入')
+  assert.equal(fs.files.get(TARGET), corrupt, '原损坏文件必须原样保留，不得被空基线覆盖')
+  // 文件被外部修复后下一次 add 自动恢复
+  const keep = { ts: NOW - 1000, kind: 'success', title: 'keep', subtitle: '' }
+  fs.files.set(TARGET, JSON.stringify({ v: 1, items: [keep] }))
+  assert.equal(await store.add({ ts: NOW, kind: 'success', title: 'new', subtitle: '' }), true)
+  assert.equal(store.readFailed, false)
+  assert.ok(store.list().some(i => i.title === 'keep'))
+  // 显式 clear 在损坏态下仍可执行（用户意图明确，与 add 保护不对称）
+  const fs2 = createMemFs({ [TARGET]: corrupt })
+  const store2 = createHistoryStore({ fs: fs2, path, filePath: TARGET, now: () => NOW })
+  await store2.load()
+  assert.equal(store2.readFailed, true)
+  assert.equal(await store2.clear(), true, '显式清空损坏文件应允许')
+  assert.equal(fs2.files.get(TARGET), JSON.stringify({ v: 1, items: [] }))
+  assert.equal(store2.readFailed, false, '清空成功后失败态解除')
+})
+
+// 15. 死角审查 P3-5：保留期在 add 落盘与 list 展示两侧都过滤（过去只在 load 过滤）
+test('retention filters on add and list, not only on load (deadcorner P3-5)', async () => {
+  let nowVal = NOW
+  const fs = createMemFs()
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => nowVal, retentionDays: 7 })
+  await store.add({ ts: NOW, kind: 'success', title: 'fresh', subtitle: '' })
+  assert.equal(store.list().length, 1)
+  nowVal = NOW + 8 * 24 * 60 * 60 * 1000 // 8 天后
+  assert.deepEqual(store.list(), [], 'list 必须过滤过期项（内存基线不能靠 load 才过期）')
+  await store.add({ ts: nowVal, kind: 'success', title: 'newer', subtitle: '' })
+  const loaded = await store.load()
+  assert.deepEqual(loaded.items.map(i => i.title), ['newer'], 'add 落盘时过期项应一并剔除，不只靠下次 load')
 })

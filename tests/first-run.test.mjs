@@ -38,6 +38,14 @@ test('老 marker 没有 attempts 字段时按 1 次算（向后兼容）', () =>
   assert.equal(should({ testedAt: NOW - 60 * MIN, ok: false }, { now: NOW }), true)
 })
 
+test('升级后（marker 是旧版本）再验证一次；同版本不重复', () => {
+  const marker = { testedAt: NOW - 1000, ok: true, attempts: 1, pluginVersion: '0.5.12' }
+  assert.equal(should(marker, { now: NOW, version: '0.5.12' }), false, '同版本不打扰')
+  assert.equal(should(marker, { now: NOW, version: '0.5.13' }), true, '升级后跑一次')
+  assert.equal(should({ ...marker, attempts: 3 }, { now: NOW, version: '0.5.13' }), false, '仍受 3 次上限')
+  assert.equal(should({ testedAt: NOW - 1000, ok: true, attempts: 1 }, { now: NOW, version: '0.5.13' }), false, '老 marker 无版本字段：保持不打扰')
+})
+
 test('总开关关着 / 测试模式 → 一律不跑', () => {
   assert.equal(should(null, { now: NOW, enabled: false }), false)
   assert.equal(should(null, { now: NOW, noToast: true }), false)

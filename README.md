@@ -22,10 +22,10 @@ DSH Desktop 的 Windows 原生通知插件。四类事件弹成中文系统通�
 在 DSH 里点侧栏 **「插件」** → 页头 **「添加插件」** → 输入下面这行包名 → 安装：
 
 ```
-dsh-notification-focus@0.5.13
+dsh-notification-focus@0.5.14
 ```
 
-> **请带上 `@0.5.13`。** DSH 自带的 pnpm 11 默认开着供应链保护 `minimumReleaseAge=1440`：刚发布不到 24 小时的版本不会被解析，**发版后 24 小时内只写裸包名会装到旧版本**（旧版在全新机器上可能一条通知都不弹）。装完在插件页确认版本是 **0.5.13**；如果不是，卸载后按 `dsh-notification-focus@0.5.13` 重装。
+> **请带上 `@0.5.14`。** DSH 自带的 pnpm 11 默认开着供应链保护 `minimumReleaseAge=1440`：刚发布不到 24 小时的版本不会被解析，**发版后 24 小时内只写裸包名会装到旧版本**（旧版在全新机器上可能一条通知都不弹）。装完在插件页确认版本是 **0.5.14**；如果不是，卸载后按 `dsh-notification-focus@0.5.14` 重装。
 
 > ⚠️ 只跑 `npm i -g dsh-notification-focus` 不算装上。全局安装只是把文件放到机器上，插件必须装进 DSH 的 profile 才会被加载。
 
@@ -51,7 +51,7 @@ DSH 设置 → 「通知提醒」，看**「通知状态」**那一行：
 
 **升级到新版本**
 
-在 DSH 的插件页把版本号换成新版本（例如 `dsh-notification-focus@0.5.13`）重新安装，然后完全退出并重启 DSH。你的设置、通知历史和按会话免打扰名单保存在插件目录之外的状态文件里（`%LOCALAPPDATA%\dsh-notification\`），升级或重装不会丢；已注册的通知身份和协议会被直接复用，一般不需要重跑安装脚本。升级后若通知不正常，进设置页看「通知状态」那一行，按提示点「自动修复」或「重新检查」。
+在 DSH 的插件页把版本号换成新版本（例如 `dsh-notification-focus@0.5.14`）重新安装，然后完全退出并重启 DSH。你的设置、通知历史和按会话免打扰名单保存在插件目录之外的状态文件里（`%LOCALAPPDATA%\dsh-notification\`），升级或重装不会丢；已注册的通知身份和协议会被直接复用，一般不需要重跑安装脚本。升级后若通知不正常，进设置页看「通知状态」那一行，按提示点「自动修复」或「重新检查」。
 
 <details>
 <summary><b>自动注册动了什么？不想让它自动做怎么办？</b></summary>
@@ -78,7 +78,7 @@ C:\Users\你\.dsh\profiles\desktop\node_modules\dsh-notification-focus
 
 不知道装到哪了，就在 DSH 设置 → 内置插件 → 本插件详情页看它的位置。
 
-另外两种拿到文件的方式：从 [Releases](https://github.com/chaot363/dsh-notification-focus/releases) 下载附件 `dsh-notification-focus.tgz` 解压（只用来查看或取脚本；**安装请用上面的包名**，不要从解压目录安装——那样删掉目录后插件会失效）；或者把仓库里的 `plugins/dsh-notification` 用 `link:` 挂进 profile（本地开发用）。
+另外两种拿到文件的方式：从 [Releases](https://github.com/chaot363/dsh-notification-focus/releases) 下载附件 `dsh-notification-focus.tgz` 解压（只用来查看或取脚本；**安装请用上面的包名**，不要从解压目录安装——那样删掉目录后插件会失效）；或者把本仓库根目录用 `link:` 挂进 profile（本地开发用；公开仓的插件就在仓库根目录）。
 
 </details>
 
@@ -131,7 +131,7 @@ C:\Users\你\.dsh\profiles\desktop\node_modules\dsh-notification-focus
 
 **装了，但一条通知都没弹。**
 
-先做一个 5 秒判断：**按 `Win + A` 打开通知中心，看那条通知在不在里面。**
+先做一个 5 秒判断：**打开通知中心（Windows 11 按 `Win + N`，Windows 10 按 `Win + A`），看那条通知在不在里面。**
 
 - **在通知中心，但屏幕上没弹** → Windows 把横幅压掉了，插件其实已经发出去了。现在这几种情况插件自己就能查出来，并写在设置页「通知状态」里：
   - 「**这个应用的通知横幅被关掉了——通知只会进通知中心，不会在屏幕上弹出**」→ 点状态旁的「自动修复」（只改这个应用条目）；
@@ -153,6 +153,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<安装目录>\diagnose
 
 不带参数时脚本会自动判定当前用的通知身份；要检查指定的身份，加 `-Aumid "electron.app.DeepSeek Harness"`（值里**有空格就必须加引号**，否则会被拆成两个参数）。
 
+> 诊断脚本必须用 `powershell.exe`（Windows PowerShell 5.1）运行，**不要用 `pwsh`**（PowerShell 7）——脚本里有 5.1 专属的 WinRT 调用。
+
 GitHub 上的同名文件只是下载备选；npm 包里已经带了这份脚本。
 
 **通知弹了，但点正文、点按钮没反应。**
@@ -162,7 +164,7 @@ GitHub 上的同名文件只是下载备选；npm 包里已经带了这份脚本
 令牌只有 120 秒，过期后再点只会切回 DSH。这是设计如此，不是 bug。
 
 **想恢复系统原样？**
-先按下面的「卸载」跑两个脚本撤销系统注册（**顺序很重要：脚本要在移除插件之前跑**）。设置和历史会留在 `%LOCALAPPDATA%\dsh-notification\`，想彻底删干净可手动删掉那个目录。
+先按下面的「卸载」跑两个脚本撤销系统注册（**顺序很重要：脚本要在移除插件之前跑**）。注意：两个脚本只撤销通知身份、快捷方式和点击协议；如果插件之前用 `reg.exe` 打开过这个应用的通知开关（安装报告里会写明），那几项开关不会被脚本改回，请在 Windows「设置 → 系统 → 通知」里自行调整。设置和历史会留在 `%LOCALAPPDATA%\dsh-notification\`，想彻底删干净可手动删掉那个目录。
 
 ## 出问题时会发生什么（自动流程）
 
@@ -248,7 +250,7 @@ GitHub 上的同名文件只是下载备选；npm 包里已经带了这份脚本
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<安装目录>\uninstall-notify-protocol.ps1"
    ```
 
-   第一条只删自己创建的（或安装标记里记录的）快捷方式、通知身份注册表和安装标记；第二条撤销 `dshnotify://` 协议（若协议已注册）。
+   第一条只删自己创建的（或安装标记里记录的）快捷方式、通知身份注册表和安装标记；第二条只撤销**本插件注册的** `dshnotify://` 协议（带归属标记）。如果协议被别的程序占用，脚本会保留它并输出 `REFUSED`，不会误删别人的注册。
 
 2. **再在 DSH 插件管理页「禁用并移除」`dsh-notification-focus`。**
 
@@ -268,4 +270,4 @@ GitHub 上的同名文件只是下载备选；npm 包里已经带了这份脚本
 
 Native Windows toast notifications for DSH Desktop: task finished, approval needed, waiting for your input, and errors — plus an optional idle reminder, a local history of alert summaries, per-session mute, and opt-in buttons on approval toasts (reject / focus DSH / approve once behind a single-use 120-second token that ships disabled). The four per-type switches behave like plain toggles: turning all four off mutes those four alert types — use the master switch to turn every reminder off. Windows only, no admin rights needed.
 
-Two steps: install **`dsh-notification-focus@0.5.13`** in DSH's plugin page (pin the version — DSH's bundled pnpm 11 defaults to `minimumReleaseAge=1440`, so a bare package name can resolve an older release within 24 hours of a publish), then restart DSH — on first load the plugin reuses DSH's own notification identity when one exists (no writes at all), and otherwise registers its own identity plus the `dshnotify://` protocol by itself (no manual PowerShell needed), so toasts appear and clicks work. The settings page then shows a one-line verdict with a test button. To uninstall, run the two bundled uninstall scripts **before** removing the plugin from DSH. Full documentation above is in Chinese.
+Two steps: install **`dsh-notification-focus@0.5.14`** in DSH's plugin page (pin the version — DSH's bundled pnpm 11 defaults to `minimumReleaseAge=1440`, so a bare package name can resolve an older release within 24 hours of a publish), then restart DSH — on first load the plugin reuses DSH's own notification identity when one exists (no writes at all), and otherwise registers its own identity plus the `dshnotify://` protocol by itself (no manual PowerShell needed), so toasts appear and clicks work. The settings page then shows a one-line verdict with a test button. To uninstall, run the two bundled uninstall scripts **before** removing the plugin from DSH. Full documentation above is in Chinese.

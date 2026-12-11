@@ -213,10 +213,12 @@ if ($NoToast) {
   }
 }
 
-Section '7. 插件的诊断日志（如果开过 DSH_NOTIFICATION_DIAG=1）'
+Section '7. 插件的诊断日志（投递/动作两份常开，host-diag 需开环境变量）'
 $logs = @(
-  (Join-Path $env:TEMP 'dsh-notification-host-diag.log'),
+  (Join-Path $env:TEMP 'dsh-notification-delivery.log'),
   (Join-Path $env:TEMP 'dsh-notification-action-diag.log'),
+  (Join-Path $env:TEMP 'dsh-notification-render-error.log'),
+  (Join-Path $env:TEMP 'dsh-notification-host-diag.log'),
   (Join-Path $env:TEMP 'dsh-notification-idle-diag.log')
 )
 foreach ($log in $logs) {
@@ -228,7 +230,7 @@ foreach ($log in $logs) {
     KV '日志' ($log + '  (不存在)')
   }
 }
-Say '（插件默认不写日志。要开：把系统环境变量 DSH_NOTIFICATION_DIAG 设为 1，然后完全重启 DSH，再点一次「发送测试通知」，日志才会出现）'
+Say '（投递日志 delivery 与动作日志 action-diag 是常开的，最有价值；host-diag 要先把环境变量 DSH_NOTIFICATION_DIAG 设为 1 再完全重启 DSH。日志超过 1MB 会自动轮转留一份 .old）'
 
 Section '8. 残留的 toast 脚本'
 $left = Get-ChildItem $env:TEMP -Filter 'dsh-notification-toast-*.ps1' -ErrorAction SilentlyContinue
@@ -243,7 +245,8 @@ if (Test-Path $historyFile) {
     $h = Get-Content $historyFile -Raw -Encoding UTF8 | ConvertFrom-Json
     $items = if ($h.PSObject.Properties.Name -contains 'entries') { $h.entries } elseif ($h.PSObject.Properties.Name -contains 'items') { $h.items } else { $h }
     Say ('  条数: ' + @($items).Count)
-    @($items) | Select-Object -First 3 | ForEach-Object { Say ('  ' + $_.ts + '  ' + $_.kind + '  ' + $_.title) }
+    # 只打时间与类型、不打标题：诊断输出是要复制去发帖的，会话标题可能含敏感信息（与插件自有诊断报告同一口径）
+    @($items) | Select-Object -First 3 | ForEach-Object { Say ('  ' + $_.ts + '  ' + $_.kind) }
   } catch { Say '  解析失败: ' + $_.Exception.Message }
 } else {
   KV '历史文件' ($historyFile + '  (不存在)')

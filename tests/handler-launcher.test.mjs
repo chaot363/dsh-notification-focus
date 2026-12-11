@@ -31,11 +31,15 @@ test('the launcher exists, is ASCII and never evaluates the URL', () => {
   assert.ok(!/\b(Eval|Execute)\s*\(/i.test(code), 'URL is data only: no Eval/Execute')
   assert.ok(!/\.Exec\s*\(/i.test(code), 'URL is data only: no Shell.Exec')
   assert.ok(vbs.includes('Replace(url, """", "")'), 'quotes must be stripped before building the command')
+  assert.ok(vbs.includes('System32\\WindowsPowerShell\\v1.0\\powershell.exe'), 'powershell.exe must be absolute (deadcorner P3-11)')
+  assert.ok(!vbs.includes('cmd = "powershell.exe'), 'bare powershell.exe launch must be gone')
   assert.ok(vbs.includes(', 0, False'), 'must start hidden and not wait')
 })
 
 test('protocol command goes through wscript, not powershell', () => {
-  assert.ok(install.includes("'wscript.exe //B //Nologo \"' + $launcher + '\" \"%1\"'"), 'install must register wscript')
+  assert.ok(install.includes("'\" //B //Nologo \"' + $launcher + '\" \"%1\"'"), 'install must register wscript')
+  assert.ok(install.includes("Join-Path $systemRoot 'System32\\wscript.exe'"), 'wscript must be an absolute System32 path (deadcorner P3-11)')
+  assert.ok(!install.includes("$commandLine = 'wscript.exe"), 'bare wscript.exe registration must be gone')
   assert.ok(!install.includes("'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + $handler"), 'no console host in the command')
   assert.ok(install.includes('notify-action-hidden.vbs'))
   // 仍然保留占用保护与标记位

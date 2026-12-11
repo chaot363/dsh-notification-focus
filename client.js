@@ -1,10 +1,7 @@
 // origin: opencode-agent/hy4-flash-free | 2026-11-25 | client 半身：焦点上报（对齐已验证的 dsh-mobile-layout-fix 骨架）
 //
-// 重写说明（W3 承诺修好焦点）：
-//   旧版用 factory(require) + require('react') + inject:['uiSession','slots']，client 半身从未加载。
-//   本机同型插件 @local/dsh-mobile-layout-fix 用「factory() 无参 + 不 require + inject:[]」能正常工作。
-//   本版对齐该骨架：只做焦点上报（纯 DOM，不需要 react），会话 key 用 ctx.get() 惰性取。
-//   验证期 CLIENT_DIAG=true；确认修好后改回 false。浮窗功能独立实验，仍不启用。
+// 结构说明：factory() 无参、不 require react，只做焦点上报（纯 DOM），会话 key 用 ctx.get() 惰性取；
+// 设置页 UI 用 h() 手写元素。CLIENT_DIAG 控制客户端诊断上报（默认 false）。
 
 const FOCUS_ROUTE = '/api/dsh-notify/focus'
 const DIAG_ROUTE = '/api/dsh-notify/diag'
@@ -37,7 +34,7 @@ const FIELD_LABELS = {
   enabled: '总开关', types: '提醒类型', typesMode: '提醒类型', sounds: '提示音', quiet: '静音时段', idleEnabled: '空闲提醒',
   idleMs: '空闲时长', approvalGraceMs: '审批等待', alwaysNotify: '在场也提醒', clickEnabled: '点通知回 DSH',
   approvalButtons: '审批按钮', approveEnabled: '允许批准一次', ttsEnabled: '语音播报', ttsVoice: '播报音色',
-  customSounds: '自定义音效', historyEnabled: '通知历史', mutedSessions: '会话免打扰', snoozeUntil: '临时静音',
+  customSounds: '自定义音效', historyEnabled: '通知历史', mutedSessions: '会话免打扰', mutedAdd: '会话免打扰', mutedRemove: '会话免打扰', typesDelta: '提醒类型', snoozeUntil: '临时静音',
 }
 
 // 修复模式：需要动"全局通知总开关"时（health.actions 含 fix-os），要明确告诉后端改全局
@@ -177,10 +174,14 @@ function withoutInflight(inflight, kind) {
 function clampGrace(raw, maxSec = 60) {
   const max = Number.isFinite(Number(maxSec)) ? Number(maxSec) : 60
   const n = Number(raw)
-  if (!Number.isFinite(n)) return { value: 0, notice: '' }
+  // 非数字/留空不能静默变 0（2026-12-11 体验官 P3：0=立即弹，与"留空"直觉相反，必须提示）
+  // 注意 Number('')===0 是有限数，空串必须显式先判。
+  if (String(raw ?? '').trim() === '' || !Number.isFinite(n)) return { value: 0, notice: '未填写数字，已按 0 秒保存（0 表示立即弹通知）' }
   const value = Math.max(0, Math.min(max, Math.round(n)))
   // 文案要与"0 表示关闭/不等待"的语义一致，不能只说"允许 2–60"（与 0 合法相矛盾）。
-  return { value, notice: n > max ? '0 表示关闭；最多 ' + max + ' 秒，已按 ' + max + ' 秒保存' : '' }
+  const notice = n > max ? '0 表示关闭；最多 ' + max + ' 秒，已按 ' + max + ' 秒保存'
+    : n < 0 ? '不能为负数，已按 0 秒保存' : ''
+  return { value, notice }
 }
 
 // ── 安装自检横幅的"知道了"记忆（2026-11-30 P2）────────────────────────────
@@ -205,6 +206,21 @@ function writeInstallDismissed(token) {
     if (token) window.localStorage.setItem(INSTALL_DISMISSED_KEY, String(token))
     else window.localStorage.removeItem(INSTALL_DISMISSED_KEY)
   } catch { /* ignore */ }
+}
+
+// ── 时间输入归一化（US-3 P2：自绘时间输入，避免原生弹层在深色下白底）────────
+// 接受 H:mm / HH:mm / Hmm / HHmm，返回 HH:mm；非法返回 ''。与 Host 的校验同口径
+// （index.js: /^([01]?\d|2[0-3]):[0-5]\d$/），保证存进配置的一定是合法值。
+function normalizeTimeInput(value) {
+  const s = String(value ?? '').trim()
+  if (!s) return ''
+  // 冒号形式分钟可一位（9:5 → 09:05，体验官 P3）；紧凑形式分钟必须两位（930 → 09:30）
+  const m = /^(?:(\d{1,2}):(\d{1,2})|(\d{1,2})(\d{2})?)$/.exec(s)
+  if (!m) return ''
+  const hh = Number(m[1] ?? m[3])
+  const mm = Number(m[2] ?? m[4] ?? 0)
+  if (!Number.isInteger(hh) || hh > 23 || mm > 59) return ''
+  return String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0')
 }
 
 // ── 会话免打扰列表过滤（2026-11-30 P2）─────────────────────────────────────
@@ -368,6 +384,9 @@ function mountHealthBanner() {
   }
 
   async function poll() {
+    // 死角审查 P2-3：窗口隐藏时跳过轮询（横幅看不见也没必要每 20s 打一次 /status，
+    // 叠加 Host 侧慢探针缓存就是常开期间的周期耗电）；可见回来时由 visibility 监听立刻补一轮。
+    if (typeof document !== 'undefined' && document.hidden) return
     try {
       const d = await getJson(STATUS_ROUTE, { headers: { accept: 'application/json' } })
       if (d && d.health) render(d.health)
@@ -377,12 +396,15 @@ function mountHealthBanner() {
   timer = setTimeout(() => { void poll() }, 2500) // 首屏稍等，别抢 DSH 自己的加载
   const interval = setInterval(() => { void poll() }, POLL_MS)
   const onFocus = () => { void poll() }
+  const onVis = () => { if (!document.hidden) void poll() }
   try { window.addEventListener('focus', onFocus) } catch { /* ignore */ }
+  try { document.addEventListener('visibilitychange', onVis) } catch { /* ignore */ }
 
   return () => {
     try { clearTimeout(timer) } catch { /* ignore */ }
     try { clearInterval(interval) } catch { /* ignore */ }
     try { window.removeEventListener('focus', onFocus) } catch { /* ignore */ }
+    try { document.removeEventListener('visibilitychange', onVis) } catch { /* ignore */ }
     remove()
   }
 }
@@ -457,9 +479,12 @@ window.__ModuleLoader__.load({
     // 设置页样式：一次注入、带命名空间、全用 DSH token（跟随主题），不用逐元素 inline。
     const SETTINGS_CSS_ID = 'dsh-notify-settings-css'
     function injectSettingsCss() {
-      if (document.getElementById(SETTINGS_CSS_ID)) return
-      const style = document.createElement('style')
-      style.id = SETTINGS_CSS_ID
+      // 热重载时节点已存在也要更新内容（旧实现直接 return，改了 CSS 不生效）
+      let style = document.getElementById(SETTINGS_CSS_ID)
+      if (!style) {
+        style = document.createElement('style')
+        style.id = SETTINGS_CSS_ID
+      }
       style.textContent = `
 .dshnotify-wrap{display:flex;flex-direction:column;gap:12px;max-width:760px;color:var(--dsw-alias-label-primary,#0f1115);font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Hiragino Sans GB","Segoe UI",Arial,sans-serif;font-synthesis-weight:none}
 /* 兼容旧 DSH 构建：0.2.2 起主题层已把 colorScheme 写到根元素，原生弹层自动深色；
@@ -482,7 +507,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 .dshnotify-select:disabled:hover{background:var(--dsw-alias-bg-layer-3,#fff)}
 .dshnotify-select-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
 .dshnotify-select-arrow{flex:none;font-size:10px;line-height:1;color:var(--dsw-alias-label-tertiary,#81858c)}
-.dshnotify-menu{position:absolute;top:calc(100% + 6px);right:0;left:auto;z-index:60;min-width:100%;max-width:320px;max-height:280px;overflow:auto;display:flex;flex-direction:column;gap:2px;padding:6px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-3,#fff);box-shadow:var(--dsw-elevation-prominent,rgba(0,0,0,.2));color:var(--dsw-alias-label-primary,#0f1115)}
+.dshnotify-menu{position:absolute;top:calc(100% + 6px);right:0;left:auto;z-index:60;min-width:100%;max-width:320px;max-height:340px;overflow:auto;display:flex;flex-direction:column;gap:2px;padding:6px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-3,#fff);box-shadow:var(--dsw-elevation-prominent,rgba(0,0,0,.2));color:var(--dsw-alias-label-primary,#0f1115)}
+.dshnotify-menu-up{top:auto;bottom:calc(100% + 6px)}
 .dshnotify-option{display:flex;align-items:center;gap:8px;width:100%;padding:7px 10px;border:none;border-radius:8px;background:transparent;font:inherit;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary,#0f1115);text-align:left;cursor:pointer}
 .dshnotify-option:hover,.dshnotify-option-active{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}
 .dshnotify-option-current{color:var(--dsw-alias-state-business-primary,#4176e6)}
@@ -529,7 +555,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 .dshnotify-mini-save{border:none;background:var(--dsw-alias-state-business-primary,#4176e6);color:var(--dsw-alias-label-primary-foreground,#fff)}
 .dshnotify-name-count{font-size:11px;line-height:16px;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#81858c)}
 `
-      document.head.appendChild(style)
+      if (!style.isConnected) document.head.appendChild(style)
     }
 
     // 🔔 会话免打扰：按「工作区目录名 → 底下各对话」分组。
@@ -660,7 +686,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             current: id === currentId,
           })
         }
-        groups.push({ key, workspace, sessions, containsCurrent: sessions.some(s => s.current) })
+        // 没有可见会话的工作区不渲染（避免「共 0 个对话」的空分组）
+        if (sessions.length) groups.push({ key, workspace, sessions, containsCurrent: sessions.some(s => s.current) })
       }
       // 没有归属工作区的会话放最后，同样按 DSH 默认 recency 排
       const strayIds = recency(Object.keys(byId).filter(id => !accounted.has(id)))
@@ -681,7 +708,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       for (const [label, sessions] of strayGroups) {
         groups.push({ key: 'stray-' + label, workspace: label, sessions, containsCurrent: sessions.some(s => s.current) })
       }
-      return groups.slice(0, 30)
+      // 不在源头截断：先交给搜索过滤，渲染时再限制显示条数并提示（US-2 P2）
+      return groups
     }
 
     // 设置页组件（React.createElement，不用 JSX）
@@ -690,7 +718,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
     // （深色 = --dsw-alias-bg-base #151517）上。保存条跟随入口表面，避免深色下出现偏亮横带。
     function SettingsView(props = {}) {
       const surface = props && props.surface === 'base' ? 'base' : 'panel'
-      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, muteFilter: '', openSelect: null, selectActive: 0 })
+      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, muteFilter: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0 })
       // D2（2026-11-30 发版前复核）：请求生命周期按动作管理，不再共用一个 busy 槽位。
       // inflightRef 是同步镜像（setState 异步：同一 tick 连点也要被挡）；watchdogRef 每个 kind 一个，
       // 只清自己的计时器；完成/超时都走 finishInflight(kind) → withoutInflight(只删自己)。
@@ -729,6 +757,15 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       const noticeTimer = React.useRef(null)
       const feedbackTimer = React.useRef(null) // 保存成功反馈 2.5s 自动隐
       const graceNoticeTimer = React.useRef(null) // 审批秒数超界提示 2.5s 自动隐
+      const timeNoticeTimer = React.useRef(null) // 静音时段非法输入提示 4s 自动隐
+      const showTimeNotice = (raw) => {
+        if (timeNoticeTimer.current) clearTimeout(timeNoticeTimer.current)
+        setState(s => ({ ...s, timeNotice: '「' + raw + '」不是有效的时间，请填写 HH:mm（如 08:30）' }))
+        timeNoticeTimer.current = setTimeout(() => {
+          if (!aliveFlag.current) return
+          setState(s => (s.timeNotice ? { ...s, timeNotice: '' } : s))
+        }, 4000)
+      }
       // 命名反馈：只在名字旁边弹一个气泡，2.6 秒后自动消失，不占列表高度
       const showRenameNotice = (sessionId, text) => {
         if (noticeTimer.current) clearTimeout(noticeTimer.current)
@@ -745,6 +782,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         if (noticeTimer.current) clearTimeout(noticeTimer.current)
         if (feedbackTimer.current) clearTimeout(feedbackTimer.current)
         if (graceNoticeTimer.current) clearTimeout(graceNoticeTimer.current)
+        if (timeNoticeTimer.current) clearTimeout(timeNoticeTimer.current)
         for (const t of Object.values(watchdogRef.current)) { try { clearTimeout(t) } catch { /* ignore */ } }
         watchdogRef.current = {}
       }, [])
@@ -773,7 +811,11 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           // 🔴 白屏根因：这里原来用 setState({...}) 整体替换 state，丢掉了 voices / historyItems，
           // 导致 state.voices.map(...) 抛 "Cannot read properties of undefined (reading 'map')"。
           // 必须合并进旧 state，并对两个异步字段做兜底。
-          .then(d => { if (alive && d) setState(s => {
+          .then(d => {
+            if (!alive) return
+            // Host 路由缺失（插件 Host 没加载 / DSH 接口不兼容）时不能永远停在「加载中…」
+            if (!d) { setState(s => ({ ...s, loading: false, saveError: '设置接口不可用（Host 未加载或 DSH 接口不兼容），请完全重启 DSH 后重试' })); return }
+            setState(s => {
             const merged = {
             ...s,
             enabled: d.enabled !== false, types: d.types || [], typesMode: d.typesMode === 'custom' ? 'custom' : 'all', sounds: d.sounds || {}, choices: d.choices || [],
@@ -797,7 +839,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             autoSaveRef.current.last = configSignature(merged)
             autoSaveRef.current.ready = true
             return merged
-          }) })
+            })
+          })
           .catch(() => { if (alive) setState(s => {
             baselineRef.current = configFields(s)
             autoSaveRef.current.last = configSignature(s)
@@ -811,6 +854,12 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         void fetch(HISTORY_ROUTE, { headers: { accept: 'application/json' } })
           .then(r => r.ok ? r.json() : null)
           .then(d => { if (alive && d && Array.isArray(d.items)) setState(s => ({ ...s, historyItems: d.items })) })
+          .catch(() => {})
+        // 临时静音可见性（死角审查 P3-7）：snooze 会随设置落盘、重启保留至到期，
+        // 过去设置页只字不提，用户看到总开关开着却全程静默。挂载时读一次截止时间并显示。
+        void fetch(SNOOZE_ROUTE, { headers: { accept: 'application/json' } })
+          .then(r => r.ok ? r.json() : null)
+          .then(d => { if (alive && d && typeof d.snoozeUntil === 'number') setState(s => ({ ...s, snoozeUntil: d.snoozeUntil })) })
           .catch(() => {})
         return () => { alive = false }
       }, [])
@@ -834,6 +883,48 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         const base = baselineRef.current || {}
         const changed = {}
         for (const k of Object.keys(now)) {
+          // sounds/customSounds 必须按子键增量发：整对象发会把另一个实例刚改的
+          // 其它类别一起回滚（2026-12-11 体验官 P1：双表单同时挂载时整草稿互相覆盖）。
+          if (k === 'sounds' || k === 'customSounds') {
+            const leaf = {}
+            const nv = now[k] || {}
+            const bv = base[k] || {}
+            for (const sub of Object.keys(nv)) {
+              if (JSON.stringify(nv[sub]) !== JSON.stringify(bv[sub])) leaf[sub] = nv[sub]
+            }
+            // 基线里有、当前已删（customSounds 清空）→ 发空串让服务端删除该子键
+            for (const sub of Object.keys(bv)) {
+              if (!(sub in nv)) leaf[sub] = ''
+            }
+            if (Object.keys(leaf).length) changed[k] = leaf
+            continue
+          }
+          // types/typesMode 必须按种类差量发（死角审查 2026-12-11 P2）：整组发会把另一实例
+          // 刚关掉的种类用旧基线整组回滚（B 关「出错」会复活 A 关掉的「任务完成」）。
+          if (k === 'types' || k === 'typesMode') {
+            if (k === 'typesMode') continue // 与 types 成对，只在 types 上算一次
+            const nowSel = typesSelection(now, ALL_KINDS)
+            const baseSel = typesSelection(base, ALL_KINDS)
+            const delta = {}
+            for (const kind of ALL_KINDS) {
+              const nv = nowSel.has(kind)
+              if (nv !== baseSel.has(kind)) delta[kind] = nv
+            }
+            if (Object.keys(delta).length) changed.typesDelta = delta
+            continue
+          }
+          // mutedSessions 按增删差量发（同上 P2）：整表发会把另一实例刚加的免打扰整表覆盖。
+          if (k === 'mutedSessions') {
+            const baseList = Array.isArray(base.mutedSessions) ? base.mutedSessions : []
+            const nowList = Array.isArray(now.mutedSessions) ? now.mutedSessions : []
+            const baseSet = new Set(baseList)
+            const nowSet = new Set(nowList)
+            const add = nowList.filter(id => !baseSet.has(id))
+            const remove = baseList.filter(id => !nowSet.has(id))
+            if (add.length) changed.mutedAdd = add
+            if (remove.length) changed.mutedRemove = remove
+            continue
+          }
           if (JSON.stringify(now[k]) !== JSON.stringify(base[k])) changed[k] = now[k]
         }
         return changed
@@ -852,19 +943,59 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             return r.json().catch(() => ({}))
           })
           .then(d => {
-            baselineRef.current = { ...(baselineRef.current || {}), ...changed }
-            autoSaveRef.current.last = configSignature(stateRef.current)
-            if (d && d.persisted === false) {
-              setState(s => ({ ...s, saved: false, saveError: '设置没能写入磁盘（权限或空间不足），重启后可能丢失' }))
+            // 只有真正落盘才推进基线：persisted=false 的字段必须下次重试，不能被当成已保存
+            const persisted = !(d && d.persisted === false)
+            if (persisted) {
+              // 基线按同样的叶子粒度推进（sounds/customSounds 只并子键，不能整对象替换）
+              const mergedBase = { ...(baselineRef.current || {}) }
+              for (const ck of Object.keys(changed)) {
+                if ((ck === 'sounds' || ck === 'customSounds') && changed[ck] && typeof changed[ck] === 'object') {
+                  const leafMerged = { ...(mergedBase[ck] || {}) }
+                  for (const sub of Object.keys(changed[ck])) {
+                    if (changed[ck][sub] === '') delete leafMerged[sub] // 清空的子键别留在基线里
+                    else leafMerged[sub] = changed[ck][sub]
+                  }
+                  mergedBase[ck] = leafMerged
+                } else if (ck === 'typesDelta') {
+                  // 基线按差量推进：只动 delta 里的种类，在途的后续编辑不提前进基线
+                  const sel = typesSelection(mergedBase, ALL_KINDS)
+                  for (const kind of Object.keys(changed.typesDelta)) {
+                    if (changed.typesDelta[kind]) sel.add(kind); else sel.delete(kind)
+                  }
+                  if (sel.size === ALL_KINDS.length) { mergedBase.types = []; mergedBase.typesMode = 'all' }
+                  else { mergedBase.types = ALL_KINDS.filter(kind => sel.has(kind)); mergedBase.typesMode = 'custom' }
+                } else if (ck === 'mutedAdd' || ck === 'mutedRemove') {
+                  const cur = new Set(Array.isArray(mergedBase.mutedSessions) ? mergedBase.mutedSessions : [])
+                  if (ck === 'mutedRemove') for (const id of changed.mutedRemove) cur.delete(id)
+                  if (ck === 'mutedAdd') for (const id of changed.mutedAdd) cur.add(id)
+                  mergedBase.mutedSessions = [...cur].slice(0, 200)
+                } else {
+                  mergedBase[ck] = changed[ck]
+                }
+              }
+              baselineRef.current = mergedBase
+              autoSaveRef.current.last = configSignature(stateRef.current)
+            }
+            const warnText = (d && Array.isArray(d.warnings) && d.warnings.length) ? d.warnings.join('；') : ''
+            if (!persisted) {
+              setState(s => ({ ...s, saved: false, previewNote: warnText || s.previewNote, saveError: '设置没能写入磁盘（权限或空间不足），重启后可能丢失' }))
             } else {
               // types 和 typesMode 总是一起变，提示里只显示一次"提醒类型"
               const labels = [...new Set(keys.map(k => FIELD_LABELS[k] || k))]
-              setState(s => ({ ...s, saved: true, saveError: '',
+              setState(s => ({ ...s, saved: true, saveError: '', stickyNote: '', previewNote: warnText || s.previewNote,
                 autoStatus: '已保存 ' + labels.join('、') + ' @ ' + new Date().toLocaleTimeString() }))
             }
             // 🔴 审计 #5：空闲提醒的开关/阈值只在页面加载时读过一次，改了不生效（等于默认失效）。
             //    保存成功后广播一个本地事件，让焦点上报那半边立刻重读 config。
             try { window.dispatchEvent(new window.Event('dsh-notification:config-saved')) } catch { /* ignore */ }
+            // 总开关切换后状态行必须立刻跟上：Host 健康文案按当前 enabled 实时计算，
+            // 不重查就会出现「开关开着、状态行却说已关闭」的矛盾（2026-12-11 体验官 P2）。
+            if (keys.includes('enabled')) {
+              void fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
+                .then(r => r.ok ? r.json() : null)
+                .then(d => { if (d) setState(s => ({ ...s, selfCheck: d })) })
+                .catch(() => {})
+            }
           })
           .catch(() => setState(s => ({ ...s, saved: false, saveError: '保存失败，请重试', autoStatus: '保存失败' })))
       }
@@ -883,22 +1014,70 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         && /\.(wav|mp3|m4a|wma|aac|flac)$/i.test(v)
       const saveCustomSounds = (next) => {
         dirtyRef.current = true
+        // 死角审查 P2：只发相对本实例基线的差量子键。整对象发会把另一实例刚存的
+        // 其它类别路径以旧值覆盖（服务端合并只跳过未出现的子键，抵消不掉整发）。
+        const baseCs = (baselineRef.current && baselineRef.current.customSounds) || {}
+        const delta = {}
+        for (const sub of Object.keys(next || {})) if (next[sub] !== baseCs[sub]) delta[sub] = next[sub]
+        for (const sub of Object.keys(baseCs)) if (!((next || {})[sub] !== undefined)) delta[sub] = ''
+        if (!Object.keys(delta).length) return
         void fetch(CONFIG_ROUTE, {
           method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ customSounds: next }),
+          body: JSON.stringify({ customSounds: delta }),
         }).then(r => {
           if (!r.ok) throw new Error('HTTP ' + r.status)
-          setState(s => ({ ...s, saveError: '' }))
+          return r.json().catch(() => ({}))
+        }).then(d => {
+          const warnText = (d && Array.isArray(d.warnings) && d.warnings.length) ? d.warnings.join('；') : ''
+          // 死角审查 P3：写盘失败不能当成功——不推进基线、不清错，自动保存/重试按钮还能补发
+          if (d && d.persisted === false) {
+            setState(s => ({ ...s, previewNote: warnText || s.previewNote, saveError: '自定义音效没能写入磁盘（权限或空间不足），重启后可能丢失' }))
+            return
+          }
+          // 推进基线（按差量合并，空串删键）：下一次自动保存的 diff 以这里为起点
+          try {
+            const b = baselineRef.current || {}
+            const cs = { ...(b.customSounds || {}) }
+            for (const sub of Object.keys(delta)) { if (delta[sub] === '') delete cs[sub]; else cs[sub] = delta[sub] }
+            baselineRef.current = { ...b, customSounds: cs }
+          } catch { /* ignore */ }
+          setState(s => ({ ...s, saveError: '', previewNote: warnText || s.previewNote }))
         }).catch(() => setState(s => ({ ...s, saveError: '自定义音效保存失败，请重试' })))
       }
-      // 铃铛是即时开关：点一下就写盘，否则图标变了但通知照弹
+      // 铃铛是即时开关：点一下就写盘，否则图标变了但通知照弹。
+      // 死角审查 P2：只发相对基线的增删差量，整表发会覆盖另一实例刚加的免打扰。
       const saveMuted = (list) => {
         dirtyRef.current = true
+        const baseList = (baselineRef.current && Array.isArray(baselineRef.current.mutedSessions)) ? baselineRef.current.mutedSessions : []
+        const nextList = Array.isArray(list) ? list : []
+        const baseSet = new Set(baseList)
+        const nextSet = new Set(nextList)
+        const add = nextList.filter(id => !baseSet.has(id))
+        const remove = baseList.filter(id => !nextSet.has(id))
+        if (!add.length && !remove.length) return
+        const payload = {}
+        if (add.length) payload.mutedAdd = add
+        if (remove.length) payload.mutedRemove = remove
         void fetch(CONFIG_ROUTE, {
           method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ mutedSessions: list }),
+          body: JSON.stringify(payload),
         }).then(r => {
           if (!r.ok) throw new Error('HTTP ' + r.status)
+          return r.json().catch(() => ({}))
+        }).then(d => {
+          // 写盘失败不推进基线、不清错：之后自动保存仍会按差量补发
+          if (d && d.persisted === false) {
+            setState(s => ({ ...s, saveError: '免打扰设置没能写入磁盘（权限或空间不足），重启后可能丢失' }))
+            return
+          }
+          try {
+            const b = baselineRef.current || {}
+            const cur = new Set(Array.isArray(b.mutedSessions) ? b.mutedSessions : [])
+            for (const id of remove) cur.delete(id)
+            for (const id of add) cur.add(id)
+            baselineRef.current = { ...b, mutedSessions: [...cur].slice(0, 200) }
+          } catch { /* ignore */ }
+          setState(s => (s.saveError && s.saveError.indexOf('免打扰') >= 0 ? { ...s, saveError: '' } : s))
         }).catch(() => setState(s => ({ ...s, saveError: '免打扰设置保存失败，请重试' })))
       }
       // D4（2026-11-30 发版前复核）：历史列表原来只在挂载时拉一次，点「发送测试」成功写进了历史，
@@ -949,10 +1128,12 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       // 状态沿用 SettingsView 现有 state（openSelect / selectActive），不新增子组件或 hooks。
       const TTS_SELECT = 'tts'
       const chooseSound = (kind, sound) => {
-        setState(s => ({ ...s, sounds: { ...s.sounds, [kind]: sound }, openSelect: null, saved: false }))
+        // 试听/静音选择给一行可见反馈（体验官 P3-3：以前选中后界面无任何变化）
+        const note = sound === 'None' ? '已选「静音」：该类通知不发声' : '已试听：' + (SOUND_LABELS[sound] || sound)
+        setState(s => ({ ...s, sounds: { ...s.sounds, [kind]: sound }, openSelect: null, saved: false, previewNote: note }))
         previewSound(sound) // 选中即试听，和原生下拉时的行为一致
       }
-      const chooseVoice = (voice) => setState(s => ({ ...s, ttsVoice: voice, openSelect: null, saved: false }))
+      const chooseVoice = (voice) => setState(s => ({ ...s, ttsVoice: voice, openSelect: null, saved: false, previewNote: '已保存播报音色：' + (voice || '系统默认') }))
       const commitSelect = (key, value) => { if (key === TTS_SELECT) chooseVoice(value); else chooseSound(key, value) }
       // 选项来自现有数据源：提示音 = state.choices + SOUND_LABELS；TTS = 系统默认 + state.voices
       const selectOptions = (key) => key === TTS_SELECT
@@ -964,7 +1145,34 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         const i = options.findIndex(o => o.value === selectValue(key))
         return i < 0 ? 0 : i
       }
-      const openSelectMenu = (key, active) => setState(s => ({ ...s, openSelect: key, selectActive: typeof active === 'number' ? active : selectActiveIndex(key) }))
+      // 菜单方向与高度：看窗口和最近滚动容器的可用空间（取较小一侧），避免被容器裁剪
+      // （2026-12-11 体验官 P2：只看窗口时选项区底部附近仍向下开、被对话框吞掉；
+      //  菜单还要装得下 9 项，高度不够就内部滚动）。空间不够上翻时向下开并限高。
+      const menuMetrics = (el) => {
+        try {
+          const r = el.getBoundingClientRect()
+          let below = window.innerHeight - r.bottom
+          let above = r.top
+          let anc = el.parentElement
+          while (anc) {
+            const cs = window.getComputedStyle(anc)
+            if (/(auto|scroll)/.test(cs.overflowY || '')) {
+              const ar = anc.getBoundingClientRect()
+              below = Math.min(below, ar.bottom - r.bottom)
+              above = Math.min(above, r.top - ar.top)
+              break
+            }
+            anc = anc.parentElement
+          }
+          const flip = below < 320 && above > 320
+          const avail = Math.floor(flip ? above : below) - 12
+          return { flip, maxH: Math.max(180, Math.min(340, avail)) }
+        } catch { return { flip: false, maxH: 340 } }
+      }
+      const openSelectMenu = (key, active, anchorEl) => {
+        const m = anchorEl ? menuMetrics(anchorEl) : { flip: false, maxH: 340 }
+        return setState(s => ({ ...s, openSelect: key, selectFlipUp: m.flip, selectMenuMaxH: m.maxH, selectActive: typeof active === 'number' ? active : selectActiveIndex(key) }))
+      }
       const closeSelectMenu = () => setState(s => (s.openSelect === null ? s : { ...s, openSelect: null }))
       // 键盘：ArrowUp/Down 循环移动高亮、Home/End 到首尾、Enter/Space 选中、Escape 关闭（不冒泡给设置面板）
       const selectKeyDown = (e, key) => {
@@ -978,7 +1186,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         }
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           e.preventDefault()
-          if (!open) { openSelectMenu(key, e.key === 'ArrowUp' ? Math.max(count - 1, 0) : active); return }
+          if (!open) { openSelectMenu(key, e.key === 'ArrowUp' ? Math.max(count - 1, 0) : active, e.currentTarget); return }
           const delta = e.key === 'ArrowDown' ? 1 : -1
           setState(s => ({ ...s, selectActive: (active + delta + count) % count }))
           return
@@ -991,13 +1199,34 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         }
         if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
           e.preventDefault()
-          if (!open) { openSelectMenu(key, active); return }
+          if (!open) { openSelectMenu(key, active, e.currentTarget); return }
           const option = options[active]
           if (option) commitSelect(key, option.value)
           return
         }
         if (e.key === 'Tab' && open) closeSelectMenu()
       }
+      // 时间输入（US-3 P2）：原生 input[type=time] 的弹层在深色下不可控，改成文本输入 HH:mm。
+      // 非受控：输入过程不写 state（避免半截值被自动保存成空），失焦/回车才归一化提交；
+      // 非法值回退到原值，不静默清空设置。
+      const timeInput = (label, value, onCommit, onInvalid) => h('input', {
+        type: 'text', inputMode: 'numeric', className: 'dshnotify-select', 'aria-label': label,
+        placeholder: 'HH:mm', maxLength: 5, defaultValue: value, key: 'time-' + label + '-' + value,
+        onKeyDown: (e) => { if (e.key === 'Enter') e.currentTarget.blur() },
+        onBlur: (e) => {
+          const raw = String(e.currentTarget.value || '').trim()
+          if (!raw) { onCommit(''); return }
+          const v = normalizeTimeInput(raw)
+          if (!v) {
+            e.currentTarget.value = value
+            // 非法输入不再静默还原：行内提示（体验官 P3-2）
+            if (onInvalid) onInvalid(raw)
+            return
+          }
+          e.currentTarget.value = v
+          onCommit(v)
+        },
+      })
       // 触发器 + 弹层渲染在同一 wrap 里；点外部/失焦关闭（选项 mousedown 阻止默认，避免点选项时焦点先丢）
       const selectControl = (key, opts = {}) => {
         const disabled = opts.disabled === true
@@ -1025,21 +1254,23 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             'aria-label': opts.label || '选择',
             disabled,
             style: disabled ? { opacity: 0.55, cursor: 'default' } : undefined,
-            onClick: () => {
+            onClick: (e) => {
               if (disabled) return
+              const m = menuMetrics(e.currentTarget)
               setState(s => s.openSelect === key
                 ? { ...s, openSelect: null }
-                : { ...s, openSelect: key, selectActive: selectActiveIndex(key) })
+                : { ...s, openSelect: key, selectFlipUp: m.flip, selectMenuMaxH: m.maxH, selectActive: selectActiveIndex(key) })
             },
             onKeyDown: (e) => selectKeyDown(e, key),
           },
             h('span', { className: 'dshnotify-select-label' }, hit ? hit.label : value),
             h('span', { className: 'dshnotify-select-arrow', 'aria-hidden': 'true' }, '▾')),
           open && h('div', {
-            className: 'dshnotify-menu',
+            className: 'dshnotify-menu' + (state.selectFlipUp ? ' dshnotify-menu-up' : ''),
             role: 'listbox',
             id: listId,
             'aria-label': opts.label || '选择',
+            style: state.selectMenuMaxH ? { maxHeight: state.selectMenuMaxH + 'px' } : undefined,
           },
             ...options.map((o, i) => h('button', {
               type: 'button',
@@ -1059,9 +1290,10 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         )
       }
       const Switch = P && P.Switch
-      const toggleSwitch = (checked, onChange) => Switch
-        ? h(Switch, { checked, label: '', onChange })
-        : h('input', { type: 'checkbox', className: 'dshnotify-check', checked, onChange })
+      // label 用作无障碍名称（屏幕阅读器读得出是哪个开关）；空值保持旧行为
+      const toggleSwitch = (checked, onChange, label) => Switch
+        ? h(Switch, { checked, label: label || '', onChange })
+        : h('input', { type: 'checkbox', className: 'dshnotify-check', checked, onChange, 'aria-label': label || undefined })
       // 2026-11-30 P2：安装自检横幅按报告 token 记忆（localStorage）。新报告（新 testedAt）→ token 变 → 再显示。
       const installToken = installDismissToken(state.selfCheck && state.selfCheck.install)
       const showInstall = Boolean(state.enabled && state.selfCheck && state.selfCheck.install &&
@@ -1073,11 +1305,15 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           className: 'dshnotify-savebar' + (surface === 'base' ? ' dshnotify-savebar-base' : '') +
             (state.saveError ? ' dshnotify-savebar-error' : ''),
           role: 'status',
-        }, state.saveError || state.autoStatus || '设置改动会自动保存'),
+        }, state.saveError || state.stickyNote || state.autoStatus || '设置改动会自动保存',
+          // 保存失败给个明确出路（死角审查 P3）：不自动循环重试，只让用户点一次按当前差量重发
+          state.saveError && (state.saveError.includes('保存失败') || state.saveError.includes('没能写入磁盘'))
+            ? h('button', { type: 'button', className: 'dshnotify-savebar-retry', style: { marginLeft: '8px' }, onClick: () => save() }, '重试保存')
+            : null),
         // 总开关（一句说明，克制）
         h('div', { className: 'dshnotify-row' },
           h('div', { className: 'dshnotify-rowtitle' }, '启用通知提醒'),
-          toggleSwitch(state.enabled, () => setState(s => ({ ...s, enabled: !s.enabled, saved: false })))),
+          toggleSwitch(state.enabled, () => setState(s => ({ ...s, enabled: !s.enabled, saved: false })), '启用通知提醒')),
         !state.enabled && h('div', { className: 'dshnotify-note', style: { color: 'var(--dsw-alias-state-warn-primary,#b26a00)' } }, '通知已关闭'),
         // 自检入口：新用户装完不用等真实任务，点一下就能确认通知链路是否通
         // 安装自检报告（装的时候已经自动配好什么，只显示一次）
@@ -1185,6 +1421,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                     finishInflight('export', {
                       saveError: '',
                       autoStatus: copied ? '诊断已复制到剪贴板，直接粘给作者即可' : '诊断已生成（复制失败，请到 %TEMP% 找 dsh-notification-delivery.log）',
+                      // 常驻不自动隐（2.5s 一闪太易错过，体验官 P3-4）；下次任意保存成功再切换
+                      stickyNote: copied ? '诊断已复制到剪贴板，直接粘给作者即可' : '',
                     })
                   })
                   .catch(() => finishInflight('export', { saveError: '导出诊断失败' }))
@@ -1207,7 +1445,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         // 测试入口：发一条示例提醒，并把真实结果（成功 / 失败原因）回显出来
         state.enabled && h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '发送测试通知'),
+            h('div', { className: 'dshnotify-rowtitle' }, '示例提醒'),
             h('div', { className: 'dshnotify-rowdesc' }, '立刻弹一条示例提醒，只用于确认通知链路')),
           h('button', {
             type: 'button', className: 'dshnotify-save', disabled: ctlDisabled('test', state.inflight),
@@ -1235,24 +1473,32 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           h('div', { className: 'dshnotify-rowtitle' }, KIND_LABELS[k] || k),
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
             selectControl(k, { label: KIND_LABELS[k] || k }),
-            toggleSwitch(typesSelection(state, ALL_KINDS).has(k), () => toggle(k))))) : []),
+            toggleSwitch(typesSelection(state, ALL_KINDS).has(k), () => toggle(k), KIND_LABELS[k] || k)))) : []),
         // 静音时段 / 审批等待 / 在场也提醒：原来是环境变量，普通用户根本用不了，现在直接可配。
         h('div', { className: 'dshnotify-sec' }, '提醒时机'),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '静音时段'),
-            h('div', { className: 'dshnotify-rowdesc' }, '留空表示不静音；这段时间内不通知，结束后不补发')),
+            h('div', { className: 'dshnotify-rowdesc' }, '两边都填才生效（HH:mm，如 08:30），留空表示不静音；起止填成同一个时间等于不静音；这段时间内不通知，结束后不补发'),
+            state.timeNotice ? h('div', { className: 'dshnotify-inline-warn', role: 'status' }, state.timeNotice) : null),
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-            h('input', { type: 'time', className: 'dshnotify-select', value: state.quietStart, onChange: (e) => setState(s => ({ ...s, quietStart: e.target.value, saved: false })) }),
+            timeInput('静音开始时间', state.quietStart, (v) => setState(s => ({ ...s, quietStart: v, saved: false })), showTimeNotice),
             h('span', { className: 'dshnotify-note' }, '至'),
-            h('input', { type: 'time', className: 'dshnotify-select', value: state.quietEnd, onChange: (e) => setState(s => ({ ...s, quietEnd: e.target.value, saved: false })) }))),
+            timeInput('静音结束时间', state.quietEnd, (v) => setState(s => ({ ...s, quietEnd: v, saved: false })), showTimeNotice))),
+        // 临时静音生效行：只有截止时间在未来才显示，解释"总开关开着却不响"的落差
+        state.snoozeUntil && state.snoozeUntil > Date.now()
+          ? h('div', { className: 'dshnotify-row' },
+            h('div', null,
+              h('div', { className: 'dshnotify-rowtitle' }, '临时静音生效中'),
+              h('div', { className: 'dshnotify-rowdesc' }, '已静默至 ' + new Date(state.snoozeUntil).toLocaleTimeString() + '；重启后仍有效，到期自动结束')))
+          : null,
         h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '审批等待（秒）'),
-            h('div', { className: 'dshnotify-rowdesc' }, '请求审批后等几秒；期间你已处理就不弹通知')),
+            h('div', { className: 'dshnotify-rowdesc' }, '请求审批后等几秒；0–60 秒，0 表示立即弹；期间你已处理就不弹通知')),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' } },
             h('input', {
-              type: 'number', min: 0, max: 60, className: 'dshnotify-select', value: state.graceSeconds,
+              type: 'number', min: 0, max: 60, className: 'dshnotify-select', 'aria-label': '审批等待（秒）', value: state.graceSeconds,
               onChange: (e) => {
                 // 2026-11-30 P2：上限 60 是有意设计（Host 0..60000ms + 120s 令牌），不放宽；
                 // 但超界不能静默改值 —— 行内提示"已按 60 秒保存"，2.5s 后自动隐。
@@ -1272,18 +1518,20 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '在场也提醒'),
             h('div', { className: 'dshnotify-rowdesc' }, '你正看着会话时也弹系统通知；静音时段仍优先')),
-          toggleSwitch(state.alwaysNotify, () => setState(s => ({ ...s, alwaysNotify: !s.alwaysNotify, saved: false })))),
+          toggleSwitch(state.alwaysNotify, () => setState(s => ({ ...s, alwaysNotify: !s.alwaysNotify, saved: false })), '在场也提醒')),
         // 空闲提醒：独立开关 + 等待秒数（每轮结束后最多提醒一次，用户活动只推迟计时）
         h('div', { className: 'dshnotify-sec' }, '空闲提醒'),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '启用空闲提醒'),
             h('div', { className: 'dshnotify-rowdesc' }, '一轮结束后一直没回来时提醒一次')),
-          toggleSwitch(state.idleEnabled, () => setState(s => ({ ...s, idleEnabled: !s.idleEnabled, saved: false })))),
+          toggleSwitch(state.idleEnabled, () => setState(s => ({ ...s, idleEnabled: !s.idleEnabled, saved: false })), '启用空闲提醒')),
         ...(state.idleEnabled ? [h('div', { className: 'dshnotify-row' },
-          h('div', { className: 'dshnotify-rowtitle' }, '等待时间（秒）'),
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle' }, '等待时间（秒）'),
+            h('div', { className: 'dshnotify-rowdesc' }, '1–86400 秒（最长一天），超出自动限制')),
           h('input', {
-            type: 'number', min: 1, max: 86400, className: 'dshnotify-select',
+            type: 'number', min: 1, max: 86400, className: 'dshnotify-select', 'aria-label': '空闲提醒等待时间（秒）',
             value: state.idleSeconds,
             onChange: (e) => setState(s => ({ ...s, idleSeconds: Math.max(1, Math.min(86400, Number(e.target.value) || 1)), saved: false })),
           }))] : []),
@@ -1316,13 +1564,19 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
               h('div', { className: 'dshnotify-note' }, '暂未获取到会话'))]
           }
           const rows = []
-          for (const g of groups) {
+          for (const g of groups.slice(0, 30)) {
             // 工作区标题只显示目录名（用户选择），不显示完整路径；默认折叠，点击展开。
             const expanded = !!(state.muteExpanded && state.muteExpanded[g.key])
             rows.push(h('div', {
               className: 'dshnotify-wsgroup' + (expanded ? ' dshnotify-wsgroup-open' : ''), key: 'ws-' + g.key,
               role: 'button', tabIndex: 0,
               onClick: () => toggleGroup(g, expanded),
+              // 键盘可达：Enter/空格与点击等价（C1-3）
+              onKeyDown: (e) => {
+                if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return
+                e.preventDefault()
+                toggleGroup(g, expanded)
+              },
             },
               h('span', { className: 'dshnotify-chevron' }, expanded ? '▾' : '▸'),
               folderIcon(expanded, !!g.containsCurrent),
@@ -1380,7 +1634,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                     draft
                       ? h('div', { className: 'dshnotify-name-editor' },
                         h('input', {
-                          type: 'text', value: draft.value,
+                          type: 'text', value: draft.value, 'aria-label': '会话名称',
                           onChange: (e) => setState(prev => ({ ...prev, renameDraft: { ...prev.renameDraft, value: e.target.value } })),
                         }),
                         h('button', { type: 'button', className: 'dshnotify-mini dshnotify-mini-save', onClick: saveDraft }, '保存'),
@@ -1405,6 +1659,10 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                 }, muted ? '🔕 免打扰中' : '🔔 提醒中')))
             }
           }
+          if (groups.length > 30) {
+            rows.push(h('div', { className: 'dshnotify-row', key: 'mute-truncated' },
+              h('div', { className: 'dshnotify-note' }, '工作区太多，仅显示前 30 个；用上面的搜索框可找到其余工作区/会话')))
+          }
           return rows
         })(),
         // 实验功能：默认关。措辞克制，不承诺未真机验证的行为。
@@ -1413,27 +1671,28 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '点通知回到 DSH'),
             h('div', { className: 'dshnotify-rowdesc' }, '点击通知正文时把 DSH 窗口放到前面')),
-          toggleSwitch(state.clickEnabled, () => setState(s => ({ ...s, clickEnabled: !s.clickEnabled, saved: false })))),
+          toggleSwitch(state.clickEnabled, () => setState(s => ({ ...s, clickEnabled: !s.clickEnabled, saved: false })), '点通知回到 DSH')),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '审批通知显示操作按钮'),
             h('div', { className: 'dshnotify-rowdesc' }, '开启后显示「拒绝 / 去 DSH 确认」；默认不含批准按钮')),
-          toggleSwitch(state.approvalButtons, () => setState(s => ({ ...s, approvalButtons: !s.approvalButtons, saved: false })))),
+          toggleSwitch(state.approvalButtons, () => setState(s => ({ ...s, approvalButtons: !s.approvalButtons, saved: false })), '审批通知显示操作按钮')),
         // 🔴 高级选项：批准默认关闭，单独开关；小字风险须知常驻这一栏。
         h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '允许通知内「批准一次」（高级）'),
             h('div', { className: 'dshnotify-rowdesc' }, '默认关闭；开启后，能看到实际命令的通知才会出现批准按钮'),
             h('div', { className: 'dshnotify-risk' }, '风险须知：批准令牌保存在系统通知记录中，同一账号下的其他程序可能读取并伪造点击；仅在你信任本机环境时开启。')),
-          toggleSwitch(state.approveEnabled, () => setState(s => ({ ...s, approveEnabled: !s.approveEnabled, saved: false })))),
+          toggleSwitch(state.approveEnabled, () => setState(s => ({ ...s, approveEnabled: !s.approveEnabled, saved: false })), '允许通知内批准一次')),
         // 缺口 6：语音播报 + 本地自定义音效（都不改系统通知的声音标识，失败静默降级）
         h('div', { className: 'dshnotify-sec' }, '语音与自定义音'),
-        h('div', { className: 'dshnotify-note' }, '注意：上面下拉里的「循环2」等是内置系统音效；要用自己的音频文件，请在下面对应类型的「本地音频文件」框里填完整路径。同时开启语音播报与自定义音时，只播放语音播报，自定义音被忽略（避免两种声音叠在一起）'),
+        h('div', { className: 'dshnotify-note' }, '注意：上面下拉里的「循环来电2」「循环闹钟2」等是内置系统音效；要用自己的音频文件，请在下面对应类型的「本地音频文件」框里填完整路径。同时开启语音播报与自定义音时，只播放语音播报，自定义音被忽略（避免两种声音叠在一起）'),
+        state.previewNote ? h('div', { className: 'dshnotify-note', role: 'status' }, state.previewNote) : null,
         h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '语音播报'),
             h('div', { className: 'dshnotify-rowdesc' }, '通知时用中文读出摘要；开启后系统提示音不重复播放')),
-          toggleSwitch(state.ttsEnabled, () => setState(s => ({ ...s, ttsEnabled: !s.ttsEnabled, saved: false })))),
+          toggleSwitch(state.ttsEnabled, () => setState(s => ({ ...s, ttsEnabled: !s.ttsEnabled, saved: false })), '语音播报')),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '朗读语音'),
@@ -1449,9 +1708,10 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, KIND_LABELS[k] + '·本地音频文件'),
             h('div', { className: 'dshnotify-rowdesc' }, '填自己的 .wav/.mp3 完整路径（可含中文），例如 C:\\音效\\提示.wav；留空则用上面下拉里的内置音效，失焦即保存；开启语音播报时此项不生效')),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 } },
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: '1 1 auto' } },
             h('input', {
-              type: 'text', className: 'dshnotify-select', placeholder: '留空用系统音',
+              type: 'text', className: 'dshnotify-select', placeholder: '留空=系统音', 'aria-label': (KIND_LABELS[k] || k) + '本地音频文件路径',
+              style: { width: '100%', minWidth: 0, boxSizing: 'border-box' },
               value: state.customSounds[k] || '',
               onChange: (e) => {
                 const v = e.target.value
@@ -1489,10 +1749,10 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '记录通知'),
             h('div', { className: 'dshnotify-rowdesc' }, '只记录提醒摘要，不记录会话正文；最多保留 200 条 / 7 天')),
-          toggleSwitch(state.historyEnabled, () => setState(s => ({ ...s, historyEnabled: !s.historyEnabled, saved: false })))),
+          toggleSwitch(state.historyEnabled, () => setState(s => ({ ...s, historyEnabled: !s.historyEnabled, saved: false })), '记录通知')),
         // 2026-11-30 P2：明示"这里只显示最近 20 条"（后端返回 ≤200 条，前端分页展示），空列表给空态。
-        h('div', { className: 'dshnotify-note' }, '这里显示最近 20 条，最多保留 200 条 / 7 天' +
-          (state.historyItems.length > 20 ? '；点「显示更多」可看更早的记录' : '')),
+        h('div', { className: 'dshnotify-note' }, '这里显示最近 ' + Math.min(state.historyShown || 20, state.historyItems.length) + ' 条（共 ' + state.historyItems.length + ' 条），最多保留 200 条 / 7 天' +
+          (state.historyItems.length > (state.historyShown || 20) ? '；点「显示更多」可看更早的记录' : '')),
         state.historyItems.length === 0
           ? h('div', { className: 'dshnotify-note', style: { padding: '8px 0' } }, '还没有通知记录。发生通知后会在这里看到最近 20 条；本机最多保留 200 条、7 天。')
           : h('div', { className: 'dshnotify-history' },
@@ -1565,8 +1825,10 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
     const SettingsViewForBundle = (props) => React.createElement(SafeSettingsView, { ...(props || {}), surface: 'base' })
 
     return {
-      // 不含 uiSession / uiWorkspace：两者都是硬门卫，缺服务会让整个 client 停摆。
-      // uiWorkspace 改为惰性 ctx.get + try/catch，只影响"跳具体会话"。
+      // inject 必须用数组形式：DSH 0.2.2-rc.5 的 ModuleLoader 只认数组；对象形式
+      // {required, optional} 会被当成未知依赖名，整个 client 永久 pending（组件行显示
+      // 「等待依赖」、设置页两处入口都不注册）。2026-12-11 真机复验实测回退（US-3 P1 的
+      // 可选注入诉求在客户 loader 上不可行；本机 DSH 的 sessions/slots 服务存在）。
       inject: ['sessions', 'slots'],
       apply(ctx) {
         viewCtx = ctx

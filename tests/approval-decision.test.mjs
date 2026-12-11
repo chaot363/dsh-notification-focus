@@ -49,7 +49,9 @@ test('reject validator consumes once, binds key, rejects replay and wrong key', 
 
 test('host answerer only vetoes in original waterfall and never calls decide/request', () => {
   assert.ok(host.includes('{ prepend: true }'))
-  assert.ok(host.includes("const veto = new Promise((resolve) => { waiters.push(resolve) })"))
+  // F1：waiter 仍是每个 answerer 无条件创建的 promise；结构从裸数组 push 改为带归属的 pushWaiter。
+  assert.ok(host.includes('const veto = new Promise((resolve) => { pushWaiter(rejectWaiters, waiterKey, resolve, askedId || null) })'))
+  assert.ok(host.includes('const grant = new Promise((resolve) => { pushWaiter(approveWaiters, waiterKey, resolve, askedId || null) })'))
   // 拒绝/批准胜出后都顺手取消已转发给客户端的 remote event（收掉应用内卡片），
   // 裁决仍只在原 waterfall 内兑现；用户 2026-11-27 授权就地批准。
   assert.ok(host.includes('return Promise.race(['))
@@ -81,6 +83,6 @@ test('persisted approval flag restores the action watcher too', () => {
 
 test('reject action file is validated by its own store with TTL one-time token', () => {
   assert.ok(host.includes('validateRejectAction(parsed, { store: rejectStore })'))
-  assert.ok(host.includes('createApprovalActionStore({ ttlMs: REJECT_TOKEN_TTL_MS })'))
+  assert.ok(host.includes('createApprovalActionStore({ ttlMs: REJECT_TOKEN_TTL_MS, now: monotonicNow })'))
   assert.ok(host.includes('rejectWaiters.delete(wKey)'))
 })

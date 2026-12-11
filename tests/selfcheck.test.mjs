@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import {
   parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson, shouldAttemptAumidInstall,
-  shouldFallbackToOwnIdentity, shouldReprobePowerShell,
+  shouldFallbackToOwnIdentity, shouldReprobePowerShell, shouldRetryProtocolInstall, PROTOCOL_REFUSED_BACKOFF_MS,
 } from '../selfcheck.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -271,7 +271,7 @@ test('安装报告只报"这一次真的写了什么"（独立复核 P0）', () 
 test('每个 PowerShell 子进程都要带清理过的环境', () => {
   const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
   const idx = []
-  const re = /spawn\(\s*'powershell\.exe'/g
+  const re = /spawn\(\s*POWERSHELL_EXE/g
   let m
   while ((m = re.exec(src)) !== null) idx.push(m.index)
   assert.ok(idx.length >= 5, '至少 5 处 powershell spawn，实际 ' + idx.length)
@@ -324,6 +324,17 @@ test('decideRepairs: 协议指向的文件不存在时，即使 protocolOk=true 
   // 旧探针没有该字段（undefined）→ 保持原逻辑
   const legacy = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true })
   assert.equal(legacy.needsProtocol, false)
+})
+
+test('decideRepairs: 协议指向旧目录（死角 P2-2）时也要重注册到当前目录', () => {
+  const stale = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true, protocolTargetExists: true, protocolTargetCurrent: false })
+  assert.equal(stale.needsProtocol, true, '文件还在 ≠ 跑的是当前版本')
+  assert.equal(stale.actionable, true)
+  const current = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true, protocolTargetExists: true, protocolTargetCurrent: true })
+  assert.equal(current.needsProtocol, false)
+  const d = describeSelfCheck({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true, protocolTargetCurrent: false }, { done: [] })
+  assert.equal(d.ok, false)
+  assert.ok(d.text.includes('旧版') || d.text.includes('当前'), '状态文案要点明旧处理器：' + d.text)
 })
 
 test('describeSelfCheck: MANIFEST 禁用不再说"链路正常"，给修复/导出指引', () => {
@@ -447,7 +458,7 @@ test('config POST 响应带 persisted，且旧字段保持兼容', () => {
   // 为不污染用户配置，这里只断言 client 侧契约字段在源码里出现（真跑落盘见 config-persist.test.mjs）。
   const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
   assert.ok(src.includes('const persisted = await persistSettings()'), '必须等落盘结果再响应')
-  assert.ok(src.includes('{ ...snapshot(), persisted }'), '响应必须带上 persisted，且保留原有快照字段')
+  assert.ok(src.includes('{ ...snapshot(), persisted, warnings }'), '响应必须带上 persisted+warnings，且保留原有快照字段')
   assert.ok(src.includes('config POST keys:'), '保留既有诊断日志（per-session-mute 测试依赖）')
 })
 
@@ -520,16 +531,18 @@ test('P2-9/P2 候选接线守卫: 成功投递恢复 psOk、自检路径走 30s 
 // ── 2026-11-30 P2：selfRunning 单飞互斥（两个入口并发自检不再互相覆盖/重复写） ──
 test('ensureNotificationReady 单飞：并发调用共享同一个 in-flight promise', () => {
   const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
-  assert.ok(src.includes('if (selfRunning) return selfRunning'), '已在跑时直接复用，不再起一轮')
-  assert.ok(src.includes('selfRunning = runSelfCheck(trigger).finally(() => { selfRunning = null })'),
+  assert.ok(src.includes('if (selfRunning) {') && src.includes('return selfRunning'), '已在跑时直接复用，不再起一轮')
+  assert.ok(src.includes('.finally(() => { selfRunning = null })'),
     '结束后必须清空，下一轮才能重新跑')
+  assert.ok(src.includes("if (trigger === 'repair') selfQueuedRepair = true"), '修复请求不能被在飞的自检吞掉')
   assert.ok(src.includes('async function runSelfCheck(trigger)'), '原实现抽成内部函数')
 })
 
 // ── 2026-11-30 P2 候选：协议被别的程序占用（REFUSED）的原因要能被界面看到 ──
 test('REFUSED 原因写进 selfState.repair，并由 selfCheckPayload 追加到 health.hint', () => {
   const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
-  assert.ok(src.includes('else if (parsed.refused) protocolRefused ='), '协议 REFUSED 必须留痕，不能只写日志')
+  assert.ok(src.includes('else if (parsed.refused) { protocolRefused ='), '协议 REFUSED 必须留痕，不能只写日志')
+  assert.ok(src.includes('protocolRefusedAt = protocolRefused.at'), 'REFUSED 时间要记录，供退避判断')
   assert.ok(src.includes('...(protocolRefused ? { protocolRefused } : {})'), '原因要进 selfState.repair')
   assert.ok(src.includes("health.hint = String(health.hint || '') + '（原因：'"), 'health.hint 要追加真实原因')
   assert.ok(src.includes('...(protocolRefused ? { repair: { protocolRefused } } : {})'),
@@ -561,4 +574,12 @@ test('runPsFile 先累积 Buffer、结束时一次性 decodeBytes（跨 chunk �
   assert.ok(!src.includes("err += d.toString('utf8')"), '旧的 UTF-8 硬解必须消失')
   assert.ok(!/function decodeBytes\(buf\)/.test(src), '实现只在 bytes-decode.js 一份')
   assert.ok(src.includes("import { decodeBytes } from './bytes-decode.js'"))
+})
+
+test('协议 REFUSED 后按退避重试（15 分钟内不重复 spawn）', () => {
+  const now = 1_000_000_000
+  assert.equal(shouldRetryProtocolInstall(0, now), true, '没有失败记录时照常尝试')
+  assert.equal(shouldRetryProtocolInstall(now - 60_000, now), false, '1 分钟前失败过：不重试')
+  assert.equal(shouldRetryProtocolInstall(now - PROTOCOL_REFUSED_BACKOFF_MS, now), true, '恰好到期可重试')
+  assert.equal(shouldRetryProtocolInstall(now - PROTOCOL_REFUSED_BACKOFF_MS - 1, now), true)
 })

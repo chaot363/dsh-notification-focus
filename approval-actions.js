@@ -124,6 +124,9 @@ export function createApprovalActionStore(options = {}) {
   const now = typeof cfg.now === 'function' ? cfg.now : Date.now
   const randomBytes = typeof cfg.randomBytes === 'function' ? cfg.randomBytes : nodeRandomBytes
   const defaultTtl = Number.isFinite(cfg.ttlMs) ? Math.min(MAX_TTL_MS, Math.max(1, cfg.ttlMs)) : DEFAULT_TTL_MS
+  // per-store 硬上限（死角审查 P3）：approveStore 传 120s 后，任何调用方显式传大 TTL
+  // 也不能放大到全局 30min——"批准 ≤120s"红线不能只靠调用方纪律。
+  const maxTtl = Number.isFinite(cfg.maxTtlMs) ? Math.min(MAX_TTL_MS, Math.max(1, cfg.maxTtlMs)) : MAX_TTL_MS
   const maxEntries = Number.isFinite(cfg.maxEntries) ? Math.max(1, Math.min(4096, cfg.maxEntries)) : 512
   /** token -> { key, expiresAt, binding? } (binding added 2026-11-27 for approve) */
   const entries = new Map()
@@ -153,7 +156,7 @@ export function createApprovalActionStore(options = {}) {
       if (!Number.isFinite(ttl) || ttl <= 0) return ''
       const token = randomToken(randomBytes)
       if (!validTokenShape(token) || entries.has(token)) return ''
-      const expiresAt = Number(now()) + Math.min(MAX_TTL_MS, ttl)
+      const expiresAt = Number(now()) + Math.min(maxTtl, ttl)
       if (!Number.isFinite(expiresAt)) return ''
       const storedBinding = isPlainObject(binding) ? { ...binding } : undefined
       entries.set(token, { key, expiresAt, binding: storedBinding })
@@ -187,6 +190,27 @@ export function createApprovalActionStore(options = {}) {
     }
   }
 
+  /**
+   * Non-consuming validity check (死角审查 P3-2): same shape/expiry/key/binding
+   * checks as consume(), but never deletes. Host peeks first and only consumes
+   * once a deliverable waiter exists, so a click whose waiter is unavailable
+   * (ambiguous pool / missing pending) does not burn the one-time token.
+   */
+  function peek(token, key, binding) {
+    try {
+      if (!validTokenShape(token) || !validKey(key)) return false
+      const rec = entries.get(token)
+      if (!rec) return false
+      const t = Number(now())
+      if (!Number.isFinite(t) || !Number.isFinite(rec.expiresAt) || t >= rec.expiresAt) return false
+      if (rec.key !== key) return false
+      if (binding !== undefined && !sameBinding(rec.binding, binding)) return false
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /** Revoke all tokens for a key (called on approval/decided). */
   function revokeKey(key) {
     try {
@@ -204,6 +228,7 @@ export function createApprovalActionStore(options = {}) {
   return {
     issue,
     consume,
+    peek,
     revokeKey,
     prune,
     get size() { return entries.size },
@@ -250,8 +275,12 @@ export function validateApprovalAction(action, deps = {}) {
     if (!validTokenShape(token)) return { ok: false, reason: 'bad-token-shape' }
     if (!validKey(key)) return { ok: false, reason: 'bad-key' }
     const store = isPlainObject(deps) && deps.store ? deps.store : defaultStore
-    if (!store.consume(token, key)) return { ok: false, reason: 'token-invalid' }
-    return { ok: true, op, key, navigate: NAVIGATION_TARGET }
+    const peekOnly = isPlainObject(deps) && deps.peekOnly === true
+    const valid = peekOnly
+      ? (typeof store.peek === 'function' ? store.peek(token, key) : false)
+      : store.consume(token, key)
+    if (!valid) return { ok: false, reason: 'token-invalid' }
+    return { ok: true, op, key, navigate: NAVIGATION_TARGET, ...(peekOnly ? { peeked: true } : {}) }
   } catch {
     return { ok: false, reason: 'rejected' }
   }
@@ -274,8 +303,12 @@ export function validateApproveAction(action, deps = {}) {
     const binding = { callId, sessionId, toolName, argsHash }
     if (!validApproveBinding(binding)) return { ok: false, reason: 'bad-binding' }
     const store = isPlainObject(deps) && deps.store ? deps.store : defaultStore
-    if (!store.consume(token, key, binding)) return { ok: false, reason: 'token-invalid' }
-    return { ok: true, op: APPROVE_OP, key, binding }
+    const peekOnly = isPlainObject(deps) && deps.peekOnly === true
+    const valid = peekOnly
+      ? (typeof store.peek === 'function' ? store.peek(token, key, binding) : false)
+      : store.consume(token, key, binding)
+    if (!valid) return { ok: false, reason: 'token-invalid' }
+    return { ok: true, op: APPROVE_OP, key, binding, ...(peekOnly ? { peeked: true } : {}) }
   } catch {
     return { ok: false, reason: 'rejected' }
   }
@@ -299,7 +332,11 @@ export function buildApprovalActions({ askedId, token, label = 'Open approval in
 
 /** Escape every character that could break a double-quoted XML attribute. */
 export function escapeXmlAttribute(value) {
+  // 死角审查 P3-12：只转义不够——XML 非法码点/孤立代理项会让整条 LoadXml 失败。
+  // 与 index.js 的 xmlSafe 同口径先剥掉，再做属性转义。
   return String(value ?? '')
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFE\uFFFF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -376,8 +413,12 @@ export function validateRejectAction(action, deps = {}) {
     if (!validTokenShape(token)) return { ok: false, reason: 'bad-token-shape' }
     if (!validKey(key)) return { ok: false, reason: 'bad-key' }
     const store = isPlainObject(deps) && deps.store ? deps.store : defaultStore
-    if (!store.consume(token, key)) return { ok: false, reason: 'token-invalid' }
-    return { ok: true, op: REJECT_OP, key } // 无 grant 语义
+    const peekOnly = isPlainObject(deps) && deps.peekOnly === true
+    const valid = peekOnly
+      ? (typeof store.peek === 'function' ? store.peek(token, key) : false)
+      : store.consume(token, key)
+    if (!valid) return { ok: false, reason: 'token-invalid' }
+    return { ok: true, op: REJECT_OP, key, ...(peekOnly ? { peeked: true } : {}) } // 无 grant 语义
   } catch {
     return { ok: false, reason: 'rejected' }
   }

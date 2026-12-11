@@ -29,7 +29,12 @@ if (-not (Test-Path -LiteralPath $launcher)) {
   Write-Output "REFUSED: hidden launcher not found at $launcher"
   exit 1
 }
-$commandLine = 'wscript.exe //B //Nologo "' + $launcher + '" "%1"'
+# Absolute wscript path (deadcorner P3-11): a bare "wscript.exe" is resolved via the
+# activator's cwd/PATH at click time - a writable cwd could plant a fake host exe.
+$systemRoot = $env:SystemRoot
+if (-not $systemRoot) { $systemRoot = 'C:\Windows' }
+$wscriptExe = Join-Path $systemRoot 'System32\wscript.exe'
+$commandLine = '"' + $wscriptExe + '" //B //Nologo "' + $launcher + '" "%1"'
 
 New-Item -Path $key -Force | Out-Null
 Set-Item -LiteralPath $key -Value 'URL:dshnotify protocol' -Force

@@ -168,16 +168,55 @@ test('ptc name mismatch withdraws preview and approve button', () => {
   assert.ok(toast.actionsXml.includes('op=reject&amp;'), 'reject kept')
 })
 
-test('poison: session mismatch backfill drops pending, waiters and stores', async () => {
+test('B2: same callId in two sessions keeps independent pending (no cross-session poison)', async () => {
   fire('sessPoisA', 'approval/asked', { id: 'idPois1', callId: 'callPois1', toolName: 'Bash', reason: 'x' })
-  assert.ok(getState().approvals.some((a) => a.key === 'callPois1'))
+  assert.ok(getState().approvals.some((a) => a.key === 'callPois1' && a.sessionId === 'sessPoisA'))
   void waterfall({ callId: 'callPois1', toolName: 'Bash', reason: 'x' })
   fire('sessPoisB', 'approval/asked', { id: 'idPois2', callId: 'callPois1', toolName: 'Bash', reason: 'x' })
-  assert.equal(getState().approvals.some((a) => a.key === 'callPois1'), false, 'poisoned pending removed, no new pending')
-  assert.equal(t.triggerReject('idPois1'), false)
+  const both = getState().approvals.filter((a) => a.key === 'callPois1')
+  assert.equal(both.length, 2, 'both sessions keep their own pending')
+  assert.deepEqual(both.map((a) => a.sessionId).sort(), ['sessPoisA', 'sessPoisB'])
+  // A 的 waiter 不受 B 影响（旧行为会把 A 的 pending/令牌/waiter 一起毒掉）
+  assert.equal(t.triggerReject('idPois1'), true)
+  // F1：waiter 归属到 askedId 后不再挂在裸 callId 上；仍断言 A 的批准 waiter 活着
+  assert.equal(t.triggerApprove('idPois1'), true)
+  // decided A 只删 A，B 仍在
+  fire('sessPoisA', 'approval/decided', { id: 'idPois1', outcome: 'allowed-once' })
+  const left = getState().approvals.filter((a) => a.key === 'callPois1')
+  assert.equal(left.length, 1)
+  assert.equal(left[0].sessionId, 'sessPoisB')
   assert.equal(t.triggerReject('idPois2'), false)
-  assert.equal(t.triggerApprove('idPois1'), false)
-  assert.equal(t.triggerApprove('callPois1'), false)
+})
+
+test('P2-3: dropPoisonedWaiters keepUnclaimed preserves other approvals unclaimed waiters', () => {
+  const mk = (owner) => ({ owner, done: false, resolve() {} })
+  // keepUnclaimed=true（同裸 callId 还有别的 live pending）：只丢自己的（含已认领毒化 owner），
+  // 对方已认领的与未认领的都保留——多留未认领只会让认领 fail-closed，不会跨审批兑现。
+  const wPoison = mk('askedPoison'); const wOther = mk('askedOther'); const wUnclaimed = mk('')
+  const map1 = new Map([['callX', [wPoison, wOther, wUnclaimed]]])
+  t.dropPoisonedWaiters(map1, 'callX', ['askedPoison', 'askedNew'], true)
+  assert.equal(wPoison.done, true)
+  assert.equal(wOther.done, false)
+  assert.equal(wUnclaimed.done, false)
+  assert.deepEqual(map1.get('callX').map((w) => w.owner), ['askedOther', ''])
+  // keepUnclaimed=false（没有别的 live pending）：旧清理行为不变，未认领一并丢弃
+  const wP2 = mk('askedPoison'); const wU2 = mk('')
+  const map2 = new Map([['callX', [wP2, wU2]]])
+  t.dropPoisonedWaiters(map2, 'callX', ['askedPoison'], false)
+  assert.equal(wP2.done, true)
+  assert.equal(wU2.done, true)
+  assert.equal(map2.has('callX'), false)
+})
+
+test('P2-3: poisoned backfill keeps other session pending on same callId', () => {
+  fire('sessPPA', 'approval/asked', { id: 'idPPA', callId: 'callPP1', toolName: 'Bash', reason: 'x' })
+  fire('sessPPB', 'approval/asked', { id: 'idPPB', callId: 'callPP1', toolName: 'Bash', reason: 'x' })
+  assert.equal(getState().approvals.filter((a) => a.key === 'callPP1').length, 2)
+  // A 侧工具名不一致的回填是毒化：只丢 A，B 仍在
+  fire('sessPPA', 'approval/asked', { id: 'idPPA2', callId: 'callPP1', toolName: 'Write', reason: 'x' })
+  const left = getState().approvals.filter((a) => a.key === 'callPP1')
+  assert.equal(left.length, 1)
+  assert.equal(left[0].sessionId, 'sessPPB')
 })
 
 test('poison: toolName mismatch drops pending', () => {
@@ -437,4 +476,36 @@ test('FIFO cap 512 including tombstones keeps newest', () => {
   assert.equal(t.peekToolArgs('sessFIFO', 'fifo-0'), null, 'oldest evicted')
   assert.ok(t.peekToolArgs('sessFIFO', 'fifo-519') !== null, 'newest kept')
   assert.ok(t.toolArgs.size + t.toolArgsTombstones.size <= 512)
+})
+
+test('truncation never splits a surrogate pair (code-point preview + UTF-16-safe body)', () => {
+  const astral = '𝄞' // one code point, two UTF-16 units
+  assert.equal(t.sliceCodePoints('a' + astral + 'b', 2), 'a' + astral)
+  const long = 'a'.repeat(139) + astral // 141 UTF-16 units
+  const cut = t.sliceUtf16Safe(long, 140)
+  assert.equal(cut.length, 139, 'trailing high surrogate dropped')
+  assert.ok(!/[\uD800-\uDBFF]$/.test(cut))
+  assert.equal(t.sliceUtf16Safe('abc', 10), 'abc')
+})
+
+test('TTL boundary: exactly 360s is expired (same rule as token store)', () => {
+  t.rememberToolArgs('ttlEdge', JSON.stringify({ command: 'edge' }), 'sessEdge', 'ptc', 'Bash')
+  const k = t.toolArgsKey('sessEdge', 'ttlEdge')
+  t.toolArgs.get(k).at = Date.now() - t.TOOL_ARGS_TTL_MS
+  assert.equal(t.peekToolArgs('sessEdge', 'ttlEdge'), null, 'at exactly TTL is expired')
+})
+
+test('askedId change revokes old waiters (old toast can no longer reject)', async () => {
+  void waterfall({ callId: 'callAU2', toolName: 'Bash', reason: 'x' })
+  fire('sessAU2', 'approval/asked', { id: 'aU1', callId: 'callAU2', toolName: 'Bash', reason: 'x' })
+  fire('sessAU2', 'approval/asked', { id: 'aU2', callId: 'callAU2', toolName: 'Bash', reason: 'x' })
+  assert.equal(t.triggerReject('aU1'), false, 'old askedId waiter removed')
+  assert.equal(t.triggerReject('aU2'), true, 'new askedId waiter alive')
+})
+
+test('answerer-first direct approval still finds preview by callId fallback', async () => {
+  fire('sessFallback', 'tool/call', { callId: 'callFb', name: 'Bash', arguments: JSON.stringify({ command: 'echo fb' }) })
+  void waterfall({ callId: 'callFb', toolName: 'Bash', reason: 'x' })
+  const toast = t.buildApprovalToast('callFb')
+  assert.equal(toast.preview, 'echo fb')
 })

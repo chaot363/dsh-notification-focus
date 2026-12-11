@@ -95,7 +95,7 @@ function normalizeQuiet(value) {
 }
 
 // 只保留白名单字段；每个字段独立判断，非法字段丢弃、其余照常保留。
-export function validateState(state) {
+export function validateState(state, now = Date.now()) {
   const out = {}
   if (!isPlainObject(state)) return out
 
@@ -147,8 +147,10 @@ export function validateState(state) {
   if (quiet) out.quiet = quiet
 
   // 上界必须存在：否则损坏/篡改文件里的 1e300 会让 isSnoozed() 恒真 = 永久静音（对抗审查 P2-2）。
-  // 上限 30 天，远超 snooze 路由自身允许的 1440 分钟。
-  if (Number.isSafeInteger(state.snoozeUntil) && state.snoozeUntil >= 0 && state.snoozeUntil <= 30 * 864e5) {
+  // snoozeUntil 是**绝对时间戳**（毫秒），所以上界必须相对 now：上限 30 天，
+  // 远超 snooze 路由自身允许的 1440 分钟（C1 第 2 轮 R1：旧上界 30*864e5 是 1970 年起的 30 天，
+  // 任何真实静音都会被丢弃，静音永远不跨重启）。
+  if (Number.isSafeInteger(state.snoozeUntil) && state.snoozeUntil >= 0 && state.snoozeUntil <= now + 30 * 864e5) {
     out.snoozeUntil = state.snoozeUntil
   }
 

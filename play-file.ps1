@@ -43,20 +43,32 @@ try {
   [void][Windows.Media.Playback.MediaPlayer, Windows.Media.Playback, ContentType = WindowsRuntime]
   [void][Windows.Media.Core.MediaSource, Windows.Media.Core, ContentType = WindowsRuntime]
   $player = New-Object Windows.Media.Playback.MediaPlayer
-  $player.Source = [Windows.Media.Core.MediaSource]::CreateFromUri((New-Object System.Uri($path)))
+  # Uri parsing would treat # as fragment and %xx as escapes; escape both first.
+  $escaped = $path.Replace('%', '%25').Replace('#', '%23')
+  $player.Source = [Windows.Media.Core.MediaSource]::CreateFromUri((New-Object System.Uri($escaped)))
   $player.Play()
-  # Cap the wait at five seconds so a long file cannot hang the notification host.
-  Start-Sleep -Milliseconds 5000
-  $player.Dispose()
-  exit 0
+  # Deadcorner fix: never report success without real playback. WinRT open/decode
+  # failures do not throw - the state falls back without reaching Playing. Success
+  # requires reaching Playing (ended, or still playing at the 5s cap = long file).
+  $sawPlaying = $false
+  $firstSeen = [DateTime]::UtcNow
+  $deadline = $firstSeen.AddSeconds(5)
+  while ([DateTime]::UtcNow -lt $deadline) {
+    $stateName = $player.PlaybackState.ToString()
+    if ($stateName -eq 'Playing') { $sawPlaying = $true }
+    elseif ($sawPlaying) { break }
+    elseif ($stateName -eq 'None' -and ([DateTime]::UtcNow - $firstSeen).TotalSeconds -gt 2) { break }
+    Start-Sleep -Milliseconds 50
+  }
+  try { $player.Dispose() } catch { }
+  if ($sawPlaying) { exit 0 }
+  throw 'playback never started'
 } catch {
   # WinRT projections are missing on some systems; .wav has a managed fallback.
   if ($ext -eq '.wav') {
     try {
       $sound = New-Object System.Media.SoundPlayer $path
-      $sound.Play()
-      Start-Sleep -Milliseconds 5000
-      $sound.Stop()
+      $sound.PlaySync()
       $sound.Dispose()
       exit 0
     } catch {

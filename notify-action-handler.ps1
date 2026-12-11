@@ -136,6 +136,10 @@ $json = $payload | ConvertTo-Json -Compress
 
 try {
   [System.IO.File]::WriteAllText($TempFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+  # Single-slot mailbox: if the previous click has not been consumed by the Host yet,
+  # wait briefly before overwriting it, otherwise the earlier action is lost (C1-1).
+  $deadline = (Get-Date).AddSeconds(3)
+  while ((Test-Path -LiteralPath $ActionFile) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 100 }
   Move-Item -LiteralPath $TempFile -Destination $ActionFile -Force
 } catch {
   try { Remove-Item -LiteralPath $TempFile -Force -ErrorAction SilentlyContinue } catch { }

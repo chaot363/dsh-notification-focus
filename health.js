@@ -246,9 +246,11 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     const why = String(lastDelivery.stderr || '').replace(/\s+/g, ' ').slice(0, 140)
     // suppressed = toast 脚本在 Show 前读到 Windows 禁用并主动 exit 3（stderr 是英文原文）。
     // 给用户看中文结论，别把 "toast suppressed by Windows: Setting=..." 直接糊到界面上。
-    const hint = lastDelivery.suppressed
-      ? 'Windows 明确拒绝了这个通知身份（Setting=' + setting + '），不是脚本报错；点「自动修复」重新注册身份，或点「导出诊断」'
-      : why ? '底层报错：' + why : '点「发送测试通知」再试一次，或点「导出诊断」把报告发给作者'
+    const hint = lastDelivery.timeout
+      ? '最近一次投递超时（15 秒内没有返回，可能是杀毒软件在扫描脚本或系统卡住）；点「发送测试通知」重试，或点「导出诊断」'
+      : lastDelivery.suppressed
+        ? 'Windows 明确拒绝了这个通知身份（Setting=' + setting + '），不是脚本报错；点「自动修复」重新注册身份，或点「导出诊断」'
+        : why ? '底层报错：' + why : '点「发送测试通知」再试一次，或点「导出诊断」把报告发给作者'
     return {
       level: 'error', code: 'delivery_failed',
       title: '通知发不出去：最近一次发送失败' + (failStreak >= 3 ? '（已连续 ' + failStreak + ' 次）' : ''),
@@ -296,6 +298,35 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
       title: '通知能弹，但点正文/点按钮不会有反应（协议指向的文件已不存在）',
       hint: '点「自动修复」重新注册一次协议即可（插件升级/移动目录后常见）',
       actions: [ACTIONS.REPAIR],
+    }
+  }
+  // 旧目录的处理器还在（pnpm 升级常保留旧版目录）也会判绿，但点按钮实际跑旧 handler、
+  // 新按钮会被静默吞掉。探针明确给出「不是当前目录」时按需重注册处理（死角审查 P2-2）。
+  if (p.protocolTargetCurrent === false) {
+    return {
+      level: 'warn', code: 'protocol_target_stale',
+      title: '通知能弹，但点正文/点按钮会跑旧版处理器（协议指向的不是当前插件目录）',
+      hint: '点「自动修复」把协议重新注册到当前插件目录即可',
+      actions: [ACTIONS.REPAIR],
+    }
+  }
+  // dsh:// 指向的程序不存在：通知里的「去 DSH 确认」和点正文跳转会无反应（US-3 P2）。
+  // 这是 DSH 自己注册的协议，插件不替它改，只如实告警。
+  if (p.dshOpenTargetExists === false) {
+    return {
+      level: 'warn', code: 'dsh_open_target_missing',
+      title: '通知能弹，但「去 DSH 确认」/点通知跳转可能没反应（dsh:// 指向的程序不存在）',
+      hint: '通常重装或升级 DSH 会重新注册；也可以检查 Windows 默认应用里的 dsh 链接',
+      actions: [],
+    }
+  }
+  // wscript/VBScript 缺失或被策略禁用：toast 按钮点了没反应（US-3 P2）。
+  if (p.wscriptExists === false) {
+    return {
+      level: 'warn', code: 'wscript_missing',
+      title: '通知里的按钮可能点了没反应（系统缺少 wscript.exe 或已禁用 VBScript）',
+      hint: '请在 Windows「设置 → 应用 → 可选功能」或组策略里启用 Windows Script Host',
+      actions: [],
     }
   }
   // 安装时刚验证通过、进程又刚重启（还没有本进程的投递记录）：别一上来就报黄制造焦虑。
@@ -369,6 +400,12 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
   // （2026-11-30 用户模拟复核 P1-2）。旧探针没有这个字段时写 unknown，不猜。
   put('协议目标文件存在', probe?.protocolTargetExists === true ? 'yes'
     : probe?.protocolTargetExists === false ? 'NO（点通知正文/按钮会没反应，需重新注册）' : 'unknown')
+  put('协议目标是当前版本', probe?.protocolTargetCurrent === true ? 'yes'
+    : probe?.protocolTargetCurrent === false ? 'NO（指向旧目录的处理器，点按钮会跑旧版，需重新注册）' : 'unknown')
+  put('dsh:// 目标程序存在', probe?.dshOpenTargetExists === true ? 'yes'
+    : probe?.dshOpenTargetExists === false ? 'NO（「去 DSH 确认」/跳转可能没反应）' : 'unknown')
+  put('wscript.exe 可用', probe?.wscriptExists === true ? 'yes'
+    : probe?.wscriptExists === false ? 'NO（通知按钮可能点击无效）' : 'unknown')
   put('探针报错', probe?.error || '')
   lines.push('')
   // 系统抑制状态：这三项决定"通知进了通知中心但屏幕上没弹"。
@@ -386,6 +423,7 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
   if (lastDelivery) {
     put('成功', lastDelivery.ok ? 'yes' : 'NO')
     put('退出码', String(lastDelivery.code))
+    put('超时(15s)', lastDelivery.timeout ? 'yes' : 'no')
     put('兜底脚本', lastDelivery.fallback ? 'yes' : 'no')
     put('时间', new Date(lastDelivery.at).toISOString())
     put('报错尾巴', String(lastDelivery.stderr || '').replace(/\s+/g, ' ').slice(0, 400))

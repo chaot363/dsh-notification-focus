@@ -21,7 +21,7 @@ const ps51 = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsP
 const FIELDS = [
   'aumid', 'shortcut', 'shortcutConflict', 'setting', 'toastEnabled', 'appEnabled',
   'appShowBanner', 'globalToastsEnabled', 'quns', 'qunsName',
-  'protocolCommand', 'protocolOk', 'protocolTargetExists', 'psVersion', 'osBuild', 'sessionName', 'sessionId',
+  'protocolCommand', 'protocolOk', 'protocolTargetExists', 'dshOpenCommand', 'dshOpenTargetExists', 'wscriptExists', 'psVersion', 'osBuild', 'sessionName', 'sessionId',
   'explorerInSession', 'languageMode', 'error',
 ]
 
@@ -94,10 +94,13 @@ test('真跑一次：20 个字段齐全，新旧字段都在同一份 JSON 里',
 
 test('协议目标文件校验：解析 command 里的路径并 Test-Path，失败时保持 null（向后兼容）', () => {
   assert.ok(src.includes('protocolTargetExists'), '探针要输出 protocolTargetExists 字段')
-  assert.ok(src.includes('Test-Path -LiteralPath $targetMatch.Groups[1].Value'),
+  assert.ok(src.includes('Test-Path -LiteralPath $targetPath'),
     '必须对解析出来的脚本路径做 Test-Path（升级/搬迁后 command 字符串还在、文件没了）')
-  // 解析不出路径时必须保持 $null（旧行为：只看 protocolOk），不能自作主张判 false
+  // 解析不出路径时存在性保持 $null（旧行为：只看 protocolOk），不能自作主张判 false；
+  // 但"当前目录"比对在 command 存在却解析不出绝对路径时必须判 false 触发重注册（死角 P2-2）
   assert.ok(/protocolTargetExists\s*=\s*\$null/.test(src))
+  assert.ok(src.includes('$r.protocolTargetCurrent = $false'), '解析不出绝对路径必须判"不是当前版本"')
+  assert.ok(src.includes('$targetDir -ieq $currentDir'), '必须与当前探针所在目录比对，不能只看文件存在')
   assert.ok(src.includes('notify-action-(?:hidden\\.vbs|handler\\.ps1)'), '只校验本插件自己的处理程序路径')
 })
 

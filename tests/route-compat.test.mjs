@@ -108,7 +108,8 @@ test('open-settings：后端路由存在，且只打开固定系统页（不接�
   assert.ok(src.includes("const OPEN_SETTINGS_PATH = '/api/dsh-notify/open-settings'"))
   assert.ok(src.includes("'ms-settings:notifications'"), '必须打开固定的系统通知页')
   // 目标写死：spawn 的第二个参数里不能出现变量插值
-  assert.ok(src.includes("spawn('explorer.exe', ['ms-settings:notifications']"), '参数必须写死，避免注入')
+  // 可执行文件改为绝对路径常量（C1-2 F2），但参数数组仍是写死的字面量
+  assert.ok(src.includes("spawn(EXPLORER_EXE, ['ms-settings:notifications']"), '参数必须写死，避免注入')
   assert.ok(src.includes("req.method !== 'POST'"), '只接受 POST')
 })
 

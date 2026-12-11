@@ -502,6 +502,51 @@ test('协议目标文件不存在 → warn + 自动修复（旧探针没有该�
   assert.equal(legacyBad.code, 'no_protocol')
 })
 
+test('死角 P2-2: 协议指向旧目录 → warn protocol_target_stale；指向当前目录 → ok', () => {
+  const stale = evaluateHealth({
+    probe: { ...goodProbe, protocolOk: true, protocolTargetExists: true, protocolTargetCurrent: false },
+    psOk: true, lastDelivery: { ok: true, code: 0 },
+  })
+  assert.equal(stale.code, 'protocol_target_stale')
+  assert.equal(stale.level, 'warn')
+  assert.ok(stale.actions.includes(ACTIONS.REPAIR))
+  const current = evaluateHealth({
+    probe: { ...goodProbe, protocolOk: true, protocolTargetExists: true, protocolTargetCurrent: true },
+    psOk: true, lastDelivery: { ok: true, code: 0 },
+  })
+  assert.equal(current.code, 'ok', '存在且是当前目录才判绿')
+})
+
+test('死角 P3-1: 最近投递超时时健康提示走超时分支（不误报脚本错误）', () => {
+  const h = evaluateHealth({
+    probe: { ...goodProbe },
+    psOk: true,
+    lastDelivery: { ok: false, code: null, timeout: true, stderr: '' },
+  })
+  assert.equal(h.code, 'delivery_failed')
+  assert.ok(h.hint.includes('超时'), '提示必须点明超时：' + h.hint)
+})
+
+test('dsh:// 目标程序缺失或 wscript 缺失 → warn（US-3 P2）', () => {
+  const dshMissing = evaluateHealth({
+    probe: { ...goodProbe, protocolOk: true, dshOpenTargetExists: false },
+    psOk: true, lastDelivery: { ok: true, code: 0 },
+  })
+  assert.equal(dshMissing.code, 'dsh_open_target_missing')
+  assert.equal(dshMissing.level, 'warn')
+
+  const noWscript = evaluateHealth({
+    probe: { ...goodProbe, protocolOk: true, wscriptExists: false },
+    psOk: true, lastDelivery: { ok: true, code: 0 },
+  })
+  assert.equal(noWscript.code, 'wscript_missing')
+  assert.equal(noWscript.level, 'warn')
+
+  // 旧探针没有这些字段时不误报
+  const legacy = evaluateHealth({ probe: { ...goodProbe, protocolOk: true }, psOk: true, lastDelivery: { ok: true, code: 0 } })
+  assert.equal(legacy.code, 'ok')
+})
+
 // ── 2026-11-30 复核 V3/V4：导出"已知/已知且非禁用"判定，供 index.js 复用 ─────
 test('V3/V4: isKnownSetting / isKnownGoodSetting 的边界与真实枚举一致', () => {
   for (const s of ['Enabled', 'NoIdentity', 'Unknown', ...DISABLED_SETTINGS]) {

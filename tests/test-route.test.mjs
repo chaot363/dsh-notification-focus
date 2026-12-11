@@ -46,7 +46,7 @@ test('test-notification route returns ok on POST', async () => {
 test('test-notification route is behind the auth fence', async () => {
   const src = (await import('node:fs')).readFileSync(resolve(here, '..', 'index.js'), 'utf8')
   const seg = src.slice(src.indexOf('path: TEST_PATH'), src.indexOf('path: TEST_PATH') + 600)
-  assert.ok(seg.includes('ctx.connection.requestRejection(req)'), 'missing auth fence on TEST_PATH')
+  assert.ok(seg.includes('connection.requestRejection(req)'), 'missing auth fence on TEST_PATH')
 })
 
 // 0.5.8：点「发送」不许顺手改系统。旧版这里会走 ensureNotificationReady（建快捷方式/写注册表），
@@ -55,8 +55,8 @@ function testRouteSource() {
   const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
   const start = src.indexOf('path: TEST_PATH')
   assert.ok(start >= 0, '找不到 TEST_PATH 注册段')
-  const end = src.indexOf('ctx.webServer.register', start)
-  assert.ok(end > start, '找不到下一个 ctx.webServer.register，截取边界不可靠')
+  const end = src.indexOf('webServer.register', start)
+  assert.ok(end > start, '找不到下一个 webServer.register，截取边界不可靠')
   return src.slice(start, end)
 }
 
@@ -67,7 +67,7 @@ test('test route is read-only: no ensureNotificationReady, only the read-only pr
   assert.ok(seg.includes('selfState ='), '/test 必须把探针结果写回缓存，供状态行复用')
   assert.ok(seg.includes('decideRepairs('), '/test 必须按真实状态决定发不发')
   assert.ok(seg.includes('selfCheckPayload()'), '/test 返回前要带上只读的 check')
-  assert.ok(seg.includes('ctx.connection.requestRejection(req)'), '鉴权围栏不许丢')
+  assert.ok(seg.includes('connection.requestRejection(req)'), '鉴权围栏不许丢')
   // 探针不会抛错：脚本失败时返回合成 state，必须按内容判定可信度，别用坏数据覆盖缓存
   assert.ok(seg.includes('probeOk'), '/test 要按内容判断探针是否可信')
   assert.ok(seg.includes('fresh.error'), '合成失败 state 靠 error 识别')

@@ -194,21 +194,60 @@ if ($r.protocolCommand) { $r.protocolOk = [bool]($r.protocolCommand -match 'noti
 #     null = path could not be parsed (or field absent in old output) -> consumers keep old behaviour.
 try {
   $r.protocolTargetExists = $null
+  $r.protocolTargetCurrent = $null
   if ($r.protocolCommand) {
     $targetMatch = [regex]::Match($r.protocolCommand, '"([^"]*notify-action-(?:hidden\.vbs|handler\.ps1))"')
     if (-not $targetMatch.Success) {
       $targetMatch = [regex]::Match($r.protocolCommand, '([A-Za-z]:\\[^"]*notify-action-(?:hidden\.vbs|handler\.ps1))')
     }
     if ($targetMatch.Success) {
-      $r.protocolTargetExists = [bool](Test-Path -LiteralPath $targetMatch.Groups[1].Value)
+      $targetPath = $targetMatch.Groups[1].Value
+      $r.protocolTargetExists = [bool](Test-Path -LiteralPath $targetPath)
+      # Deadcorner P2-2: existence is not enough - an old version's handler often
+      # still exists after an upgrade (pnpm keeps old dirs) but silently swallows
+      # new buttons. The target must live in THIS script's own directory.
+      try {
+        $targetDir = [System.IO.Path]::GetFullPath((Split-Path -Parent $targetPath)).TrimEnd('\')
+        $currentDir = [System.IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\')
+        $r.protocolTargetCurrent = [bool]($targetDir -ieq $currentDir)
+        # Bare executable name (wscript.exe/powershell.exe without a quoted absolute
+        # path) resolves via the activator cwd/PATH at click time - hijackable, and
+        # also a marker of an old registration: treat as stale so repair rewrites it.
+        if ($r.protocolCommand -notmatch '^\s*"[A-Za-z]:\\') { $r.protocolTargetCurrent = $false }
+      } catch { $r.protocolTargetCurrent = $null }
+    } else {
+      # Command present but no absolute target parsed (bare name / relative path):
+      # cannot be proven to be the current install -> treat as stale, force re-register.
+      $r.protocolTargetCurrent = $false
     }
   }
-} catch { $r.protocolTargetExists = $null }
+} catch { $r.protocolTargetExists = $null; $r.protocolTargetCurrent = $null }
+
+# 5c) dsh:// (focus/open DSH) and wscript.exe (toast buttons launch through VBScript)
+#     Both are outside this plugin's control, but when they are broken the toast buttons
+#     silently do nothing while everything still looks green:
+#     - dsh:// is registered by DSH itself and can point at a stale path after an upgrade/move.
+#     - action buttons run wscript.exe + notify-action-hidden.vbs; VBScript can be disabled by policy.
+try {
+  $r.dshOpenCommand = $null
+  $r.dshOpenTargetExists = $null
+  foreach ($root in @('HKCU:\Software\Classes\dsh\shell\open\command', 'HKLM:\Software\Classes\dsh\shell\open\command')) {
+    if (Test-Path $root) { $r.dshOpenCommand = [string](Get-Item $root).GetValue(''); break }
+  }
+  if ($r.dshOpenCommand) {
+    $dshMatch = [regex]::Match($r.dshOpenCommand, '"([^"]+\.exe)"')
+    if (-not $dshMatch.Success) { $dshMatch = [regex]::Match($r.dshOpenCommand, '([A-Za-z]:\\[^\s"]+\.exe)') }
+    if ($dshMatch.Success) { $r.dshOpenTargetExists = [bool](Test-Path -LiteralPath $dshMatch.Groups[1].Value) }
+  }
+} catch { $r.dshOpenTargetExists = $null }
+try {
+  $r.wscriptExists = [bool](Test-Path -LiteralPath (Join-Path $env:WINDIR 'System32\wscript.exe'))
+} catch { $r.wscriptExists = $null }
 
 # Always one line of valid JSON. If serialization ever hiccups, emit the full shape anyway
 # so the caller gets a parseable object with an error instead of nothing at all.
 try {
   $r | ConvertTo-Json -Compress -ErrorAction Stop
 } catch {
-  '{"aumid":"' + $Aumid + '","shortcut":null,"shortcutConflict":false,"setting":"Unknown","toastEnabled":null,"appEnabled":null,"appShowBanner":null,"globalToastsEnabled":null,"quns":null,"qunsName":null,"protocolCommand":null,"protocolOk":false,"protocolTargetExists":null,"psVersion":"","osBuild":null,"sessionName":null,"sessionId":null,"explorerInSession":false,"languageMode":null,"error":"json-serialize-failed"}'
+  '{"aumid":"' + $Aumid + '","shortcut":null,"shortcutConflict":false,"setting":"Unknown","toastEnabled":null,"appEnabled":null,"appShowBanner":null,"globalToastsEnabled":null,"quns":null,"qunsName":null,"protocolCommand":null,"protocolOk":false,"protocolTargetExists":null,"dshOpenCommand":null,"dshOpenTargetExists":null,"wscriptExists":null,"psVersion":"","osBuild":null,"sessionName":null,"sessionId":null,"explorerInSession":false,"languageMode":null,"error":"json-serialize-failed"}'
 }

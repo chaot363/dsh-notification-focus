@@ -30,6 +30,15 @@ test('decodeBytes: 空/怪输入不抛错（fail-open，绝不把解码变成新
   assert.equal(typeof decodeBytes(Buffer.from([0xFF, 0xFE, 0x00])), 'string')
 })
 
+test('decodeBytes: 非 GBK 代码页按传入代码页解码（US-3 P2）', () => {
+  // CP932 日语「日本語」= 93 FA 96 7B 8C EA
+  assert.equal(decodeBytes(Buffer.from([0x93, 0xFA, 0x96, 0x7B, 0x8C, 0xEA]), 932), '日本語')
+  // CP1251 俄语「Привет」= CF F0 E8 E2 E5 F2
+  assert.equal(decodeBytes(Buffer.from([0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2]), 1251), 'Привет')
+  // CP1252 「café」= 63 61 66 E9
+  assert.equal(decodeBytes(Buffer.from([0x63, 0x61, 0x66, 0xE9]), 1252), 'café')
+})
+
 test('bytes-decode.js 只导出 decodeBytes（跨批契约：不扩散其它 API）', async () => {
   const mod = await import('../bytes-decode.js')
   assert.deepEqual(Object.keys(mod), ['decodeBytes'])

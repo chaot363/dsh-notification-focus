@@ -53,10 +53,13 @@ test('load(fallback) preserves env baseline when file missing or corrupt', async
 
 // P2-2: 上界存在，篡改文件里的超大时间戳不能造成永久静音
 test('snoozeUntil huge value rejected', () => {
-  for (const v of [1e300, Number.MAX_SAFE_INTEGER, -1, NaN, Infinity, 30 * 864e5 + 1]) {
+  // 上界相对 now（snoozeUntil 是绝对时间戳）：C1 第 2 轮 R1
+  const now = Date.now()
+  for (const v of [1e300, Number.MAX_SAFE_INTEGER, -1, NaN, Infinity, now + 30 * 864e5 + 60_000]) {
     assert.equal(mergeDefaults({ snoozeUntil: v }).snoozeUntil, 0, 'v=' + v)
   }
-  assert.equal(mergeDefaults({ snoozeUntil: 30 * 864e5 }).snoozeUntil, 30 * 864e5)
+  const ok = now + 60 * 60 * 1000
+  assert.equal(mergeDefaults({ snoozeUntil: ok }).snoozeUntil, ok)
 })
 
 // P3: 原型污染 / 未知 key 不能进入 sounds

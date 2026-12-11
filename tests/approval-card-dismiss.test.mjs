@@ -109,3 +109,18 @@ test('reject from the toast also dismisses the in-app card', async () => {
   assert.equal(cancelled.length, 1, 'the in-app card must be cancelled at the same time')
   assert.equal(cancelled[0].pending.frame.request.callId, 'C-CARD')
 })
+
+test('deadcorner P2-1: two frames sharing one callId -> ambiguous, cancels NEITHER', () => {
+  const { gw, cancelled } = fakeGateway([
+    ['e-DUP-A', frame('DUP')],
+    ['e-DUP-B', frame('DUP')],
+    ['e-OTHER', frame('OTHER')],
+  ])
+  const ok = mod.__test.dismissInAppApproval({ callId: 'DUP' }, gw)
+  assert.equal(ok, false, '歧义时 fail-closed：不许按首匹配收掉错卡')
+  assert.equal(cancelled.length, 0, '两帧都不能被误取消')
+  // 不歧义的 callId 仍正常取消
+  assert.equal(mod.__test.dismissInAppApproval({ callId: 'OTHER' }, gw), true)
+  assert.equal(cancelled.length, 1)
+  assert.equal(cancelled[0].pending.frame.request.callId, 'OTHER')
+})
