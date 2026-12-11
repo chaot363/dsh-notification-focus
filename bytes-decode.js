@@ -10,9 +10,14 @@
 // 解码策略：
 //   1. 先按 UTF-8 解；输出里没有替换符 U+FFFD → 说明本来就是合法 UTF-8，直接用
 //      （脚本显式声明 UTF-8 输出时优先相信它）。
-//   2. 出现替换符 → 按系统 ANSI 代码页再解一次（CP932/CP1251/CP1252/GBK… 由调用方
-//      或本机注册表决定；US-3 P2：旧版只试 GBK，非中文系统会整段乱码）。
-//   3. 代码页解不出（未知代码页/小 icu 构建）→ 退回 GBK 旧行为 → 仍失败则返回 UTF-8 结果。
+//   2. 出现替换符 → 调用方显式传了代码页时优先按它解（US-3 P2 的确定性入口）；
+//      没传时先按 GBK 解（恢复原契约：中文 Windows 上 PowerShell 报错就是 GBK，
+//      且与宿主代码页无关）。
+//   3. GBK 解出替换符（字节根本不是 GBK）→ 再按系统 ANSI 代码页试一次；
+//      全部失败则返回 GBK 结果或 UTF-8 结果，绝不抛。
+// 注意（CI 事故，2026-12-11）：单字节代码页（CP1252 等）几乎永远解不坏出替换符，
+// 若让它在无参数时抢在 GBK 前面返回，GBK 字节会被解成一串拉丁乱码——所以无参数
+// 时系统代码页只能兜底、不能优先。
 // 纯函数、无副作用：sbuffer 为空/非 Buffer 也安全（转成字符串而不是崩）。
 import { execFileSync } from 'node:child_process'
 
@@ -46,11 +51,23 @@ export function decodeBytes(buf, codePage) {
   let utf8
   try { utf8 = Buffer.from(buf).toString('utf8') } catch { return String(buf) }
   if (!utf8.includes('\uFFFD')) return utf8
-  const cp = Number(codePage) || systemAnsiCodePage()
-  const label = ANSI_DECODER_LABELS[cp]
-  if (label && label !== 'utf-8') {
-    const s = tryDecode(label, buf)
-    if (s !== null && !s.includes('\uFFFD')) return s
+  const explicit = Number(codePage) > 0 ? Number(codePage) : 0
+  if (explicit) {
+    const label = ANSI_DECODER_LABELS[explicit]
+    if (label && label !== 'utf-8') {
+      const s = tryDecode(label, buf)
+      if (s !== null && !s.includes('\uFFFD')) return s
+    }
+  } else {
+    const gbkFirst = tryDecode('gbk', buf)
+    if (gbkFirst !== null && !gbkFirst.includes('\uFFFD')) return gbkFirst
+    const cp = systemAnsiCodePage()
+    const label = ANSI_DECODER_LABELS[cp]
+    if (label && label !== 'utf-8') {
+      const s = tryDecode(label, buf)
+      if (s !== null && !s.includes('\uFFFD')) return s
+    }
+    return gbkFirst !== null ? gbkFirst : utf8
   }
   const gbk = tryDecode('gbk', buf)
   return gbk !== null ? gbk : utf8
