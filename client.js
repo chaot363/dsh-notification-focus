@@ -35,6 +35,7 @@ const FIELD_LABELS = {
   idleMs: '空闲时长', approvalGraceMs: '审批等待', alwaysNotify: '在场也提醒', clickEnabled: '点通知回 DSH',
   approvalButtons: '审批按钮', approveEnabled: '允许批准一次', ttsEnabled: '语音播报', ttsVoice: '播报音色',
   customSounds: '自定义音效', historyEnabled: '通知历史', mutedSessions: '会话免打扰', mutedAdd: '会话免打扰', mutedRemove: '会话免打扰', typesDelta: '提醒类型', snoozeUntil: '临时静音',
+  respectSystemDnd: '系统免打扰静音',
 }
 
 // 修复模式：需要动"全局通知总开关"时（health.actions 含 fix-os），要明确告诉后端改全局
@@ -131,6 +132,66 @@ function toggleType(s, kind, allKinds) {
   if (cur.size === kinds.length) return { typesMode: 'all', types: [] }
   // 注意：全不勾也是 custom + []（= 四类都不提醒），不能归一成 all
   return { typesMode: 'custom', types: kinds.filter(k => cur.has(k)) }
+}
+
+// ── B7 焦点感知安全子集（①②；纯函数，可单测）──────────────────────────────
+// ① 多命中选择 fail-open：当前会话 = retainedBy.mainView > 0 的会话里**恰好一个**才算
+//    "确定在看它"。0 个 = 不知道（旧行为）；≥2 个 = 瞬时双命中/异常，同样按未知处理。
+//    绝不在多候选里取第一个——猜错会"看着 A 却抑制 B"，或把 B 的提醒误判为在场。
+//    返回 { session, matches }；matches 供调用方写节流诊断（≥2 才值得报）。
+function pickMainViewSession(summaries) {
+  const hits = []
+  if (Array.isArray(summaries)) {
+    for (const s of summaries) {
+      if (!s || typeof s !== 'object') continue
+      const mv = s.retainedBy?.mainView
+      if (typeof mv === 'number' && mv > 0) hits.push(s)
+    }
+  }
+  return { session: hits.length === 1 ? hits[0] : undefined, matches: hits.length }
+}
+
+// 标题口径与旧实现一致：title 优先、displayTitle 兜底（DSH 0.2.2 会话行没有 header.title）。
+// 与 id 从**同一个**命中会话取，避免 id/title 来自不同会话的错配。
+function sessionTitleOf(s) {
+  if (!s || typeof s !== 'object') return undefined
+  if (typeof s.title === 'string' && s.title.trim()) return s.title
+  if (typeof s.displayTitle === 'string' && s.displayTitle) return s.displayTitle
+  return undefined
+}
+
+// ② 心跳重报：长盯同一会话时签名不变，report() 的签名去重会不再上报；Host 端上报
+//    超过 5 分钟就视为陈旧 → 焦点抑制失效（多弹）。用**单个** interval 每 50s
+//    （45–60s 区间内）强制重报一次，刷新 Host 的接收时间。
+//    · 只在窗口确实在前台时发（hasFocus 注入便于单测）
+//    · 是否"有有效焦点状态"由调用方 onTick 判断（未知会话 fail-open，不续期）
+//    · start 幂等（绝不重复创建 interval）；stop 幂等，stop 后 tick 空转
+function createFocusHeartbeat(opts) {
+  const o = opts && typeof opts === 'object' ? opts : {}
+  const intervalMs = Number(o.intervalMs) > 0 ? Number(o.intervalMs) : 50 * 1000
+  const setI = typeof o.setIntervalFn === 'function' ? o.setIntervalFn : setInterval
+  const clearI = typeof o.clearIntervalFn === 'function' ? o.clearIntervalFn : clearInterval
+  const hasFocus = typeof o.hasFocus === 'function' ? o.hasFocus : () => true
+  const onTick = typeof o.onTick === 'function' ? o.onTick : () => {}
+  let timer = null
+  let stopped = false
+  const tick = () => {
+    if (stopped) return false
+    let focused = false
+    try { focused = hasFocus() === true } catch { focused = false }
+    if (!focused) return false
+    try { onTick() } catch { /* 心跳失败绝不影响焦点上报主链 */ }
+    return true
+  }
+  const start = () => {
+    if (stopped || timer !== null) return
+    timer = setI(tick, intervalMs)
+  }
+  const stop = () => {
+    stopped = true
+    if (timer !== null) { clearI(timer); timer = null }
+  }
+  return { start, stop, tick, isRunning: () => timer !== null }
 }
 
 // ── 忙碌禁用语义（2026-11-30 P2；发版前复核 D2 改为"按动作在飞集合"）────────────
@@ -432,7 +493,7 @@ function previewSound(sound) {
 }
 
 window.__ModuleLoader__.load({
-  id: '@local/dsh-notification',
+  id: 'dsh-notification-focus',
   factory(require) {
     cdiag('factory called')
     // React 是宿主静态 seed，try/catch 防御；失败不影响焦点/静音等核心功能。
@@ -612,15 +673,29 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       }
     }
 
-    // 🔴 用户点「保存」后才写回 DSH 的 session/title；ref.rename 是 0.2.2 实测 API。
+    // 🔴 用户点「保存」后才写回 DSH 的 session/title（双内核，2026-12-13 DSH 0.3 实测）：
+    // - DSH ≤0.2.x：SessionReference.rename(title)（旧 API，返回 RemoteResult）；
+    // - DSH 0.3+：reference 上已无 rename，改走 reference.binding.session.rename(title)
+    //   （0.3 client Session 对象层公共方法，同样返回 RemoteResult<{ title, seq }>）；
+    // - 两条路都失败/不存在时返回 null（UI 显示「保存失败，未修改 DSH 会话名」，绝不假装成功）。
     async function renameSessionTitle(sessionId, title) {
       let ref = null
       try {
         if (!viewCtx?.sessions?.retain || typeof title !== 'string' || !title.trim()) return null
         ref = viewCtx.sessions.retain(sessionId, { source: 'dsh-notification-rename' })
-        await ref.ready
-        const res = await ref.rename?.(title)
-        return res && res.ok && res.value ? res.value : null
+        let res = null
+        if (typeof ref.rename === 'function') {
+          res = await ref.rename(title)
+          return res && res.ok && res.value ? res.value : null
+        }
+        const binding = await ref.ready
+        const rename = binding && binding.session && binding.session.rename
+        if (typeof rename !== 'function') return null
+        res = await rename.call(binding.session, title)
+        if (res && res.ok && res.value && typeof res.value.title === 'string') {
+          return { title: res.value.title }
+        }
+        return null
       } catch { return null } finally {
         try { if (ref && typeof ref.release === 'function') ref.release() } catch { /* ignore */ }
       }
@@ -718,7 +793,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
     // （深色 = --dsw-alias-bg-base #151517）上。保存条跟随入口表面，避免深色下出现偏亮横带。
     function SettingsView(props = {}) {
       const surface = props && props.surface === 'base' ? 'base' : 'panel'
-      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, muteFilter: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0 })
+      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], respectSystemDnd: false, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, muteFilter: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null })
       // D2（2026-11-30 发版前复核）：请求生命周期按动作管理，不再共用一个 busy 槽位。
       // inflightRef 是同步镜像（setState 异步：同一 tick 连点也要被挡）；watchdogRef 每个 kind 一个，
       // 只清自己的计时器；完成/超时都走 finishInflight(kind) → withoutInflight(只删自己)。
@@ -826,8 +901,14 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             approvalButtons: d.approvalButtons === true, approveEnabled: d.approveEnabled === true,
             ttsEnabled: d.ttsEnabled === true, ttsVoice: d.ttsVoice || '', customSounds: d.customSounds || {},
             historyEnabled: d.historyEnabled !== false,
+            // B5 系统免打扰静音：Host 只回 boolean；字段缺失/旧 Host → 默认关（fail-open）
+            respectSystemDnd: d.respectSystemDnd === true,
             // 🔔 免打扰列表随配置一起读回；合并式 setState 不能丢掉 voices/historyItems
             mutedSessions: Array.isArray(d.mutedSessions) ? d.mutedSessions : (Array.isArray(s.mutedSessions) ? s.mutedSessions : []),
+            // B10：Host 最近一次读设置文件失败时会带可选字段 settingsLoadFailure → 显示常驻提示；
+            // 字段缺失（正常读/已重建）时清掉旧提示。
+            settingsLoadFailure: (d.settingsLoadFailure && typeof d.settingsLoadFailure.reason === 'string')
+              ? { reason: d.settingsLoadFailure.reason, at: Number(d.settingsLoadFailure.at) || 0 } : null,
             voices: Array.isArray(s.voices) ? s.voices : [],
             historyItems: Array.isArray(s.historyItems) ? s.historyItems : [],
             // 用户已在 GET 返回前改过这些字段，保留本地值（typesMode 与 types 必须一起保留，否则语义错位）
@@ -874,6 +955,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         approvalButtons: s.approvalButtons, approveEnabled: s.approveEnabled,
         ttsEnabled: s.ttsEnabled, ttsVoice: s.ttsVoice, customSounds: s.customSounds,
         historyEnabled: s.historyEnabled, mutedSessions: s.mutedSessions,
+        respectSystemDnd: s.respectSystemDnd,
       })
       const configSignature = (s) => JSON.stringify(configFields(s))
       const baselineRef = React.useRef(null)
@@ -983,6 +1065,9 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
               // types 和 typesMode 总是一起变，提示里只显示一次"提醒类型"
               const labels = [...new Set(keys.map(k => FIELD_LABELS[k] || k))]
               setState(s => ({ ...s, saved: true, saveError: '', stickyNote: '', previewNote: warnText || s.previewNote,
+                // B10：保存成功 = 配置文件已重建，Host 不再返回 settingsLoadFailure → 提示随之消失
+                settingsLoadFailure: (d && d.settingsLoadFailure && typeof d.settingsLoadFailure.reason === 'string')
+                  ? { reason: d.settingsLoadFailure.reason, at: Number(d.settingsLoadFailure.at) || 0 } : null,
                 autoStatus: '已保存 ' + labels.join('、') + ' @ ' + new Date().toLocaleTimeString() }))
             }
             // 🔴 审计 #5：空闲提醒的开关/阈值只在页面加载时读过一次，改了不生效（等于默认失效）。
@@ -1041,7 +1126,10 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             for (const sub of Object.keys(delta)) { if (delta[sub] === '') delete cs[sub]; else cs[sub] = delta[sub] }
             baselineRef.current = { ...b, customSounds: cs }
           } catch { /* ignore */ }
-          setState(s => ({ ...s, saveError: '', previewNote: warnText || s.previewNote }))
+          // B10：写盘成功 = 配置文件已重建，Host 不再返回 settingsLoadFailure → 提示随其他保存路径一起清掉
+          setState(s => ({ ...s, saveError: '', previewNote: warnText || s.previewNote,
+            settingsLoadFailure: (d && d.settingsLoadFailure && typeof d.settingsLoadFailure.reason === 'string')
+              ? { reason: d.settingsLoadFailure.reason, at: Number(d.settingsLoadFailure.at) || 0 } : null }))
         }).catch(() => setState(s => ({ ...s, saveError: '自定义音效保存失败，请重试' })))
       }
       // 铃铛是即时开关：点一下就写盘，否则图标变了但通知照弹。
@@ -1077,7 +1165,13 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             for (const id of add) cur.add(id)
             baselineRef.current = { ...b, mutedSessions: [...cur].slice(0, 200) }
           } catch { /* ignore */ }
-          setState(s => (s.saveError && s.saveError.indexOf('免打扰') >= 0 ? { ...s, saveError: '' } : s))
+          // B10：写盘成功时同样清掉设置文件读取失败提示（Host 已完成重建）
+          setState(s => ({
+            ...s,
+            ...(s.saveError && s.saveError.indexOf('免打扰') >= 0 ? { saveError: '' } : {}),
+            settingsLoadFailure: (d && d.settingsLoadFailure && typeof d.settingsLoadFailure.reason === 'string')
+              ? { reason: d.settingsLoadFailure.reason, at: Number(d.settingsLoadFailure.at) || 0 } : null,
+          }))
         }).catch(() => setState(s => ({ ...s, saveError: '免打扰设置保存失败，请重试' })))
       }
       // D4（2026-11-30 发版前复核）：历史列表原来只在挂载时拉一次，点「发送测试」成功写进了历史，
@@ -1310,6 +1404,15 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           state.saveError && (state.saveError.includes('保存失败') || state.saveError.includes('没能写入磁盘'))
             ? h('button', { type: 'button', className: 'dshnotify-savebar-retry', style: { marginLeft: '8px' }, onClick: () => save() }, '重试保存')
             : null),
+        // B10：设置文件损坏/无法读取 → 常驻提示（两处设置入口共用本渲染，都能看到）。
+        // 只在 Host 真的回报最近一次 load 失败时出现；保存成功后 Host 不再返回该字段，提示自动消失。
+        state.settingsLoadFailure && h('div', {
+          className: 'dshnotify-row', role: 'status',
+          style: { background: 'rgba(255,180,0,0.12)', borderRadius: 8, padding: '8px 10px' },
+        },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle', style: { color: 'var(--dsw-alias-state-warn-label,#b8860b)' } }, '设置文件读取失败'),
+            h('div', { className: 'dshnotify-rowdesc' }, '设置文件损坏或无法读取，已按默认值加载；保存会重建配置文件'))),
         // 总开关（一句说明，克制）
         h('div', { className: 'dshnotify-row' },
           h('div', { className: 'dshnotify-rowtitle' }, '启用通知提醒'),
@@ -1446,7 +1549,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         state.enabled && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, '示例提醒'),
-            h('div', { className: 'dshnotify-rowdesc' }, '立刻弹一条示例提醒，只用于确认通知链路')),
+            h('div', { className: 'dshnotify-rowdesc' }, '立刻弹一条示例提醒，只用于确认通知链路；测试通知会绕过静音时段')),
           h('button', {
             type: 'button', className: 'dshnotify-save', disabled: ctlDisabled('test', state.inflight),
             onClick: () => {
@@ -1704,6 +1807,13 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
               label: '朗读语音',
             }),
             !state.ttsEnabled ? h('div', { className: 'dshnotify-note' }, '先开启「语音播报」，这里的选择才会生效') : null)),
+        // B5 系统免打扰：只静音插件自播的语音/自定义音，toast 与审批通知不受影响；
+        // 读取系统状态失败时 Host 返回 unknown → 这里照常发声（fail-open）。
+        h('div', { className: 'dshnotify-row' },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle' }, '系统免打扰时静音语音/自定义提示音'),
+            h('div', { className: 'dshnotify-rowdesc' }, '仅影响语音播报与自定义音，不影响通知本身；读取失败时不静音')),
+          toggleSwitch(state.respectSystemDnd, () => setState(s => ({ ...s, respectSystemDnd: !s.respectSystemDnd, saved: false })), '系统免打扰时静音语音/自定义提示音')),
         ...(state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row', key: 'custom-' + k },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, KIND_LABELS[k] + '·本地音频文件'),
@@ -1854,37 +1964,32 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           let idleNotifyEnabled = false
           let idleNotifyTimer = null
           let lastActivePost = 0
-          function currentSessionId() {
-            // 当前会话 = byId 里 retainedBy.mainView > 0 的项（0.2.2 起 `current` 字段已废弃，
-            // 见 dsh-web-mobile sessions_compat.currentSessionIdOf）。取不到返回 undefined → fail-open。
-            try {
-              const snap = ctx.sessions?.list?.getSnapshot?.()
-              const byId = snap?.byId
-              if (!byId || typeof byId !== 'object') return undefined
-              for (const key in byId) {
-                const s = byId[key]
-                if (!s || typeof s !== 'object') continue
-                const mv = s.retainedBy?.mainView
-                if (typeof mv === 'number' && mv > 0 && typeof s.id === 'string') return s.id
-              }
-              return undefined
-            } catch { return undefined }
+          // ① 当前会话：恰好一个 mainView 命中才算"确定在看它"；0 个/多个命中都返回未知
+          // → fail-open（不抑制）。多命中只写节流诊断，不猜、不刷屏（60s 一条）。
+          let lastMultiMatchDiagAt = 0
+          let lastMultiMatchCount = -1
+          function noteMultiMatch(n) {
+            const now = Date.now()
+            if (n === lastMultiMatchCount && now - lastMultiMatchDiagAt < 60000) return
+            lastMultiMatchDiagAt = now
+            lastMultiMatchCount = n
+            cdiag('focus multi-match: ' + n)
           }
-          function currentSessionTitle() {
+          function currentSessionInfo() {
             try {
+              // 0.2.2 起 `current` 字段已废弃，用 retainedBy.mainView（见 dsh-web-mobile
+              // sessions_compat.currentSessionIdOf）。取不到 = 未知 → fail-open。
               const byId = ctx.sessions?.list?.getSnapshot?.()?.byId
-              if (!byId || typeof byId !== 'object') return undefined
-              for (const key in byId) {
-                const s = byId[key]
-                // DSH 0.2.2 的 session 行没有 header.title；标题走 s.title / s.displayTitle
-                if (s?.retainedBy?.mainView > 0) {
-                  if (typeof s.title === 'string' && s.title.trim()) return s.title
-                  if (typeof s.displayTitle === 'string' && s.displayTitle) return s.displayTitle
-                }
-              }
-            } catch { /* ignore */ }
-            return undefined
+              if (!byId || typeof byId !== 'object') return { id: undefined, title: undefined }
+              const picked = pickMainViewSession(Object.values(byId))
+              if (picked.matches >= 2) noteMultiMatch(picked.matches)
+              const s = picked.session
+              if (!s || typeof s.id !== 'string') return { id: undefined, title: undefined }
+              return { id: s.id, title: sessionTitleOf(s) }
+            } catch { return { id: undefined, title: undefined } }
           }
+          function currentSessionId() { return currentSessionInfo().id }
+          function currentSessionTitle() { return currentSessionInfo().title }
           function postIdle(payload) {
             if (disposed) return
             try {
@@ -1906,7 +2011,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
               postIdle({ active: false, at: Date.now(), sessionId: currentSessionId(), sessionTitle: currentSessionTitle() })
             }, remain > 0 ? remain : 0)
           }
-          function report() {
+          function report(force) {
             if (disposed) return
             const hidden = document.hidden || document.visibilityState === 'hidden'
             const focused = document.hasFocus ? document.hasFocus() : true
@@ -1914,7 +2019,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             const away = hidden || !focused || idleExpired
             const payload = { away, sessionId: currentSessionId(), idleExpired, hidden, focused, at: Date.now() }
             const sig = JSON.stringify([away, payload.sessionId, idleExpired])
-            if (sig === lastReport) return
+            // force=true 是心跳续期：同一 payload 也照发，让 Host 刷新接收时间（绕过去重）。
+            if (force !== true && sig === lastReport) return
             lastReport = sig
             cdiag('report away=' + away + ' sid=' + payload.sessionId)
             try {
@@ -1926,12 +2032,30 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             if (idleTimer) clearTimeout(idleTimer)
             if (idleMs <= 0) return
             const remain = idleMs - (Date.now() - lastActivityAt)
-            idleTimer = setTimeout(report, remain > 0 ? remain : 0)
+            idleTimer = setTimeout(() => report(), remain > 0 ? remain : 0)
           }
+          // ② 心跳续期（单个 interval，默认 50s；见 createFocusHeartbeat 注释）。
+          // 窗口在前台且能确定"在看哪个会话"时强制重报；未知会话（0 个或多个命中）不续期。
+          const focusHeartbeat = createFocusHeartbeat({
+            hasFocus: () => {
+              try {
+                if (document.hidden || document.visibilityState === 'hidden') return false
+                return document.hasFocus ? document.hasFocus() === true : false
+              } catch { return false }
+            },
+            onTick: () => {
+              if (disposed) return
+              if (!currentSessionInfo().id) return
+              report(true)
+            },
+          })
+          focusHeartbeat.start()
+          const onBlur = () => report()
+          const onVisibilityChange = () => report()
           for (const ev of ACTIVITY_EVENTS) document.addEventListener(ev, onActivity, { passive: true })
           window.addEventListener('focus', onActivity)
-          window.addEventListener('blur', report)
-          document.addEventListener('visibilitychange', report)
+          window.addEventListener('blur', onBlur)
+          document.addEventListener('visibilitychange', onVisibilityChange)
           // 🔴 关键：启动时 sessions 可能晚就绪，currentSessionId() 先返回 undefined；
           // 若此时 sig 去重锁住，sessionId 之后变真实值也不会重报 → 焦点门控永远 fail-open（打开应用也弹）。
           // 订阅 sessions.list + 延迟重试，确保 sessionId 一就绪就强制重报。
@@ -1968,6 +2092,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           postIdle({ active: true, at: Date.now() })
           return () => {
             disposed = true
+            try { focusHeartbeat.stop() } catch { /* ignore */ }
             if (idleTimer) clearTimeout(idleTimer)
             if (idleNotifyTimer) clearTimeout(idleNotifyTimer)
             clearInterval(idleCfgTimer)
@@ -1976,8 +2101,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             try { if (typeof unsubSessions === 'function') unsubSessions() } catch { /* ignore */ }
             for (const ev of ACTIVITY_EVENTS) document.removeEventListener(ev, onActivity)
             window.removeEventListener('focus', onActivity)
-            window.removeEventListener('blur', report)
-            document.removeEventListener('visibilitychange', report)
+            window.removeEventListener('blur', onBlur)
+            document.removeEventListener('visibilitychange', onVisibilityChange)
           }
         }, 'dsh-notification: focus reporter')
 
@@ -2017,7 +2142,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             cdiag('plugins.bundle.config callback fired')
             const dispose = ctx.slots.register({
               name: 'plugins.bundle.config',
-              key: '@local/dsh-notification',
+              key: 'dsh-notification-focus',
             }, SettingsViewForBundle)
             // 诊断打在 register 之后 + 打印真实账本，验证真的进了账本
             try {
@@ -2035,5 +2160,3 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
     }
   },
 })
-
-

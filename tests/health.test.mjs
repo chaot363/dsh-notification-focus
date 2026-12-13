@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, buildIssueUrl, ACTIONS, QUNS_NAMES, describeQuns, NOTIFICATION_SETTINGS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting } from '../health.js'
 import { shouldReprobePowerShell } from '../selfcheck.js'
+import './_test-env.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const goodProbe = {

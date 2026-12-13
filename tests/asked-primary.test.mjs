@@ -5,6 +5,7 @@
 process.env.DSH_NOTIFICATION_NO_TOAST = '1';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+import './_test-env.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginPath = resolve(here, '..', 'index.js');
 

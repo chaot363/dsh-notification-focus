@@ -6,6 +6,7 @@
 //  P2-2 approval/asked 无 callId 时拒绝按钮必死：票照签、waiter 永不建。
 //       修为签票前要求 waiter 真可兑现，否则只出聚焦按钮。
 // 沙箱：TEMP 与 STATE_DIR 都指到临时目录，动作文件/诊断/设置绝不碰真实环境。
+import './_test-env.mjs'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs'

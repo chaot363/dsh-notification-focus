@@ -21,6 +21,7 @@ import {
   buildDecisionActionXml, APPROVE_OP, APPROVE_TOKEN_TTL_MS, escapeXmlAttribute,
 } from './approval-actions.js'
 import { createIdleTracker, DEFAULT_IDLE_THRESHOLD_MS } from './idle-prompt.js'
+import { createDndWatcher, isDndGated, DND_UNKNOWN_STATE } from './system-dnd.js'
 import { parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson, shouldAttemptAumidInstall, shouldReprobePowerShell, shouldFallbackToOwnIdentity, shouldRetryProtocolInstall, PROTOCOL_REFUSED_BACKOFF_MS } from './selfcheck.js'
 
 // 子进程一律走绝对路径：Windows 会先在子进程 cwd 里找可执行文件，裸名可能被
@@ -49,6 +50,8 @@ let lastPreviewAt = 0
 // 缺口 6：语音播报 + 本地音频旁路播放（都不是 toast 的 audio src，见调研结论）。
 const SPEAK_SCRIPT = fileURLToPath(new URL('./speak.ps1', import.meta.url))
 const PLAY_FILE_SCRIPT = fileURLToPath(new URL('./play-file.ps1', import.meta.url))
+// B5 系统免打扰：常驻探针脚本（WNF 优先、QuietHours COM 兜底，只读）。
+const DND_SCRIPT = fileURLToPath(new URL('./dnd-state.ps1', import.meta.url))
 // 缺口 3/4：跳转具体会话 + 通知历史。
 const HISTORY_PATH = '/api/dsh-notify/history'
 const TEST_PATH = '/api/dsh-notify/test'
@@ -88,7 +91,7 @@ const SELF_TIMEOUT_MS = 45000
 // 只记成败与 PowerShell 的 stderr 尾巴，不记通知正文。
 const DELIVERY_LOG = join(process.env.TEMP || process.cwd(), 'dsh-notification-delivery.log')
 
-// 设置页渲染异常上报：始终注册（带 requestRejection 围栏），便于只读日志定位白屏。
+// 设置页渲染异常上报：始终注册（带 gateRequest 围栏），便于只读日志定位白屏。
 const RENDER_ERROR_PATH = '/api/dsh-notify/render-error'
 const RENDER_ERROR_LOG = join(process.env.TEMP || process.cwd(), 'dsh-notification-render-error.log')
 
@@ -438,7 +441,9 @@ export const __test = {
   get monotonicNow() { return monotonicNow },
   xmlSafe, createGenerationGate,
   dedupeKey, isQuietNow, isSnoozed, priorityOf, shouldNotifyNow, shouldSkipAsCompletion,
-  isTypeAllowed, audioFor, isFocusSuppressed, SOUND_CHOICES, DEFAULT_AUDIO_MAP,
+  isTypeAllowed, audioFor, isFocusSuppressed, isFocusFresh, focusFreshByMono,
+  get FOCUS_FRESH_MS() { return FOCUS_FRESH_MS },
+  SOUND_CHOICES, DEFAULT_AUDIO_MAP,
   dismissInAppApproval, // 仅测试：验证卡片卸载只依赖网关那一个形状
   psEnv, // 仅测试：验证子进程环境里不会带外部编译器的库路径
   get TOAST_SCRIPT() { return TOAST_SCRIPT }, // getter：TOAST_SCRIPT 在本对象之后才初始化
@@ -513,6 +518,7 @@ const persistSettings = () => {
         customSounds: { ...CUSTOM_SOUNDS },
         historyEnabled: HISTORY_ENABLED,
         mutedSessions: MUTED_SESSIONS.slice(),
+        respectSystemDnd: RESPECT_SYSTEM_DND,
       })
     } catch { return false /* fail-open：落盘失败不影响通知 */ }
   })
@@ -559,6 +565,59 @@ let TTS_ENABLED = process.env.DSH_NOTIFICATION_TTS === '1'
 let TTS_VOICE = process.env.DSH_NOTIFICATION_TTS_VOICE || ''
 let CUSTOM_SOUNDS = {}
 let HISTORY_ENABLED = true
+// B5 系统免打扰门控（默认关）：只静音插件自播的 TTS/自定义音，不门控 toast 本身与审批通知。
+// 探针是常驻 PowerShell 进程，所以只有设置显式开启才起监视器；解析失败/未知状态一律
+// fail-open（照常发声）——「探测不出来」绝不能变成静音，否则用户会以为通知坏了。
+let RESPECT_SYSTEM_DND = false
+let dndState = { ...DND_UNKNOWN_STATE }
+let dndWatcher = null
+let dndLastActive = null
+// apply(ctx, hooks) 的测试注入点：生产恒为 null（用 createDndWatcher）。
+let dndWatcherFactory = null
+// 卸载后禁止再起 watcher：config POST 可能在卸载瞬间还在飞的 Promise 里到达。
+let applyDisposed = false
+
+// 状态变化才写常开诊断（5s 一次采样，不能每拍都刷日志）。
+function applyDndState(next) {
+  if (!next || typeof next !== 'object') return
+  dndState = next
+  const active = next.ok === true ? next.active === true : null
+  if (active !== dndLastActive) {
+    dndLastActive = active
+    actionDiag('system dnd: ' + (active === null ? 'unknown' : (active ? 'active' : 'inactive')) + ' source=' + String(next.source || 'none'))
+  }
+}
+
+// 按当前设置启动/停止监视器（幂等；config POST 与启动加载后都调用）。
+function syncDndWatcher() {
+  try {
+    if (applyDisposed) return
+    if (RESPECT_SYSTEM_DND && !dndWatcher) {
+      const makeWatcher = typeof dndWatcherFactory === 'function' ? dndWatcherFactory : createDndWatcher
+      dndWatcher = makeWatcher({
+        spawn,
+        powershellExe: POWERSHELL_EXE,
+        scriptPath: DND_SCRIPT,
+        intervalMs: 5000,
+        // Add-Type 现场编译 C#：必须清掉 LIB/INCLUDE 等编译器库路径（历史根因）
+        env: psEnv(),
+        onState: applyDndState,
+        onDiag: (m) => diag('dnd watcher: ' + m),
+      })
+      dndWatcher.start()
+      actionDiag('system dnd watcher started')
+    } else if (!RESPECT_SYSTEM_DND && dndWatcher) {
+      dndWatcher.stop()
+      dndWatcher = null
+      dndState = { ...DND_UNKNOWN_STATE }
+      dndLastActive = null
+      actionDiag('system dnd watcher stopped (setting off)')
+    }
+  } catch (e) {
+    // fail-open：监视器起不来只影响"免打扰时是否静音"，绝不影响通知本身
+    diag('dnd watcher sync failed: ' + (e && e.message ? e.message : e))
+  }
+}
 
 function argsHash(raw) {
   try { return createHash('sha256').update(String(raw ?? '')).digest('hex').slice(0, 16) } catch { return '' }
@@ -706,9 +765,10 @@ let idleTracker = createIdleTracker({ thresholdMs: idleMs, enabled: idleEnabled 
 const rebuildIdleTracker = () => { idleTracker = createIdleTracker({ thresholdMs: idleMs, enabled: idleEnabled }) }
 
 // 焦点状态：client 半身通过 POST /api/dsh-notify/focus 上报，Host 存内存。
-// 结构 { away, sessionId, at }；缺省 away=false（fail-open：拿不到上报就照弹，
+// 结构 { away, sessionId, at, atMono }；缺省 away=false（fail-open：拿不到上报就照弹，
 // 绝不因为焦点探测失败而把该提醒的吞掉）。
-let focusState = { away: false, sessionId: undefined, at: 0 }
+// B7 ④：at = 接收时刻墙钟（只作日志/展示），atMono = 接收时刻单调毫秒（新鲜度门控唯一依据）。
+let focusState = { away: false, sessionId: undefined, at: 0, atMono: 0 }
 const FOCUS_PATH = '/api/dsh-notify/focus'
 const STATE_PATH = '/api/dsh-notify/state'
 const DIAG_PATH = '/api/dsh-notify/diag'
@@ -787,10 +847,11 @@ function priorityOf(kind) {
 }
 
 // 判断抑制是否由焦点造成（供"离开后补发"用）：静音造成的抑制不补发。
-function isFocusSuppressed(now, focus, quietActive, snoozeUntil, always, sid) {
+// monoNow 是单调毫秒（缺省取 process.hrtime 时基），传入它是为了与上报的 atMono 同基比较。
+function isFocusSuppressed(now, focus, quietActive, snoozeUntil, always, sid, monoNow) {
   if (quietActive || isSnoozed(now, snoozeUntil)) return false
   if (always) return false
-  return shouldNotifyNow(now, focus, quietActive, snoozeUntil, always, sid) === false
+  return shouldNotifyNow(now, focus, quietActive, snoozeUntil, always, sid, monoNow) === false
 }
 
 // 类型白名单判定（2026-11-30 语义变更：全关 = 四类都不提醒，向后兼容旧配置）：
@@ -816,13 +877,39 @@ function shouldSkipAsCompletion(kind, sid, now, lastHighAt, cooldownMs) {
   return Number.isFinite(t) && t > 0 && (Number(now) - t) < cooldownMs
 }
 
+// B7 ④ 焦点新鲜度：用单调时基判「上报是否还新鲜」。
+// Host 收到上报时同时记墙钟 at（日志/展示）与单调 atMono（门控）——墙钟被回拨/校准
+// 不会让旧上报"永远新鲜"（抑制一直不失效），也不会让新上报提前过期。
+// 纯函数便于单测；monoNow/atMono 非法 = 无有效上报 → 不新鲜（fail-open 照弹）。
+// n < a（时间倒流/跨进程残留的极端组合）同样判不新鲜——宁可 fail-open 多弹，也不要错误抑制。
+function focusFreshByMono(monoNow, monoAt, ttlMs = FOCUS_FRESH_MS) {
+  const n = Number(monoNow)
+  const a = Number(monoAt)
+  if (!Number.isFinite(n) || !Number.isFinite(a) || a <= 0) return false
+  return n >= a && (n - a) < ttlMs
+}
+
+// 兼容仅有墙钟 at 的旧形状（升级前残留内存态 / 旧测试构造）：退回墙钟差值。
+// Host 正常路径（/focus 路由）永远写 atMono，生产不会走到这条兜底。
+function isFocusFresh(now, focus, monoNow) {
+  const atMono = Number(focus?.atMono)
+  if (Number.isFinite(atMono) && atMono > 0) {
+    return focusFreshByMono(monoNow === undefined ? monotonicNow() : monoNow, atMono)
+  }
+  const at = Number(focus?.at)
+  const n = Number(now)
+  // 旧墙钟形状同样要求 now>=at（时间倒流/跨进程残留下宁可 fail-open 多弹，不要错误抑制）
+  return Number.isFinite(at) && Number.isFinite(n) && n >= at && (n - at) < FOCUS_FRESH_MS
+}
+
 // 组合门控：静音(quiet/snooze) > 焦点门控 > ALWAYS_NOTIFY。
-// snoozeUntil/quiet 由调用方传入当前值；返回 true=该弹，false=抑制。
-function shouldNotifyNow(now, focus, quietActive, snoozeUntil, always, sid) {
+// snoozeUntil/quiet 由调用方传入当前值；now 是墙钟（静音时段用），monoNow 是单调毫秒
+// （焦点新鲜度用，缺省由 isFocusFresh 现取）。返回 true=该弹，false=抑制。
+function shouldNotifyNow(now, focus, quietActive, snoozeUntil, always, sid, monoNow) {
   if (quietActive) return false
   if (isSnoozed(now, snoozeUntil)) return false
   if (always) return true // ALWAYS_NOTIFY 只反选焦点门控，不能反选静音
-  const fresh = Number(now) - Number(focus?.at || 0) < FOCUS_FRESH_MS
+  const fresh = isFocusFresh(now, focus, monoNow)
   return shouldNotify(fresh, focus?.away === true, focus?.sessionId, sid)
 }
 
@@ -1204,14 +1291,24 @@ async function deliverTyped(formatted, opts = {}) {
   const effectivePath = customPath || loopPath
   // 异步校验（死角审查 P3-6）：自定义音在死网盘上时同步 stat 会冻住事件循环；
   // 系统 wav（Looping 近似）也在本地盘，统一走异步+超时，失败回退默认音。
-  const canPlayFile = !!effectivePath && existsSync(PLAY_FILE_SCRIPT) && await validatePlayableFileAsync(effectivePath)
-  const ttsWanted = TTS_ENABLED
+  // B5 系统免打扰门控：只跳过插件自播的旁路音频（TTS / 自定义音 / Looping 音近似），
+  // toast 本身的提示音照常（audio 回落到 selectedSound）；审批通知不过门控、永远发声；
+  // 状态未知（读不到 DND）时 isDndGated 返回 false = fail-open，照常发声。
+  const dndGated = isDndGated({ settingEnabled: RESPECT_SYSTEM_DND, dndState, kind: formatted.kind })
+  const canPlayFile = !dndGated && !!effectivePath && existsSync(PLAY_FILE_SCRIPT) && await validatePlayableFileAsync(effectivePath)
+  const ttsWanted = TTS_ENABLED && !dndGated
   const canSpeak = ttsWanted && existsSync(SPEAK_SCRIPT)
   // P2-7：语音文本由纯函数生成（审批不念命令预览）。
   const ttsText = canSpeak ? buildTtsText(formatted) : ''
   const tts = ttsText ? { text: ttsText, voice: TTS_VOICE } : null
+  if (dndGated) {
+    const skipped = []
+    if (TTS_ENABLED) skipped.push('tts')
+    if (effectivePath) skipped.push('audio')
+    if (skipped.length) actionDiag('dnd gate: skip ' + skipped.join('|') + ' kind=' + formatted.kind)
+  }
   if (ttsWanted && !canSpeak) actionDiag('TTS skipped: speak.ps1 missing, keeping toast sound')
-  if (customPath && !canPlayFile) actionDiag('custom audio skipped: script or audio file missing/invalid, keeping toast sound')
+  if (!dndGated && customPath && !canPlayFile) actionDiag('custom audio skipped: script or audio file missing/invalid, keeping toast sound')
   // NO_TOAST=1 是测试模式，不能把假日志写进生产诊断文件
   if (loopPath && canPlayFile && !customPath && process.env.DSH_NOTIFICATION_NO_TOAST !== '1') {
     actionDiag('loop sound fallback: ' + selectedSound + ' -> ' + loopPath)
@@ -2274,6 +2371,18 @@ function selfCheckPayload() {
     install: readFirstRun(),
     // 最近一次投递的现场（不含正文）：用户说"没弹"时先看这个
     lastDelivery,
+    // B5：系统免打扰缓存状态（仅当设置开启时出现；字段名/语义不影响既有 health）。
+    // 状态未知时 active=null，界面按 fail-open 处理（不静音），不报警。
+    ...(RESPECT_SYSTEM_DND
+      ? {
+          dnd: {
+            active: dndState.ok === true ? dndState.active : null,
+            profile: dndState.profile,
+            source: dndState.source,
+            at: dndState.at,
+          },
+        }
+      : {}),
     ...(protocolRefused ? { repair: { protocolRefused } } : {}),
   }
 }
@@ -2297,19 +2406,46 @@ export function identityFailureReason(state) {
   return '系统开关关闭'
 }
 
-export function apply(ctx) {
+export function apply(ctx, hooks = {}) {
+  // 测试可注入假 DND watcher 工厂（不注入时用生产 createDndWatcher）
+  dndWatcherFactory = hooks && typeof hooks.createDndWatcher === 'function' ? hooks.createDndWatcher : null
+  applyDisposed = false
   rotatePluginLogs()
   cleanupStaleToastScripts()
   wireOptionalGateway(ctx)
-  // 缺服务时的安全兜底：路由注册变成空操作、拒绝通道视为无拦截。
+  // 缺服务时的安全兜底：路由注册变成空操作。
   // 这样 apply 永远不会因为接口缺失而中断，通知/审批核心仍能注册。
   const webServer = (ctx && ctx.webServer && typeof ctx.webServer.register === 'function')
     ? ctx.webServer : { register: () => () => {} }
-  // 缺 connection 时 fail-closed：所有本地 HTTP 路由一律 403，绝不无鉴权开放（C1-2 F3）
-  const connection = (ctx && ctx.connection && typeof ctx.connection.requestRejection === 'function')
-    ? ctx.connection : { requestRejection: () => 403 }
-  if (webServer !== ctx.webServer || connection !== ctx.connection) {
+  // 本地 HTTP 路由的鉴权围栏（双内核兼容，2026-12-13 DSH 0.3 升级实测）：
+  // - DSH ≤0.2.x：connection.requestRejection(req) → 拒绝码 | undefined；
+  // - DSH 0.3+：requestRejection 已删除，WebServer 路由默认 auth=required 统一准入，
+  //   处理器拿到的 peer 即已认证，这里必须放行——否则所有路由被误杀成 403，
+  //   表现就是设置页一直「正在检查…」、发测试通知失败（2026-12-13 真机症状）；
+  // - 两者都没有（测试替身/未知内核）：fail-closed 403，绝不无鉴权开放（C1-2 F3）。
+  const authMode = () => {
+    if (ctx && ctx.connection && typeof ctx.connection.requestRejection === 'function') return 'legacy'
+    if (ctx && ctx.connection && typeof ctx.connection.admit === 'function') return 'webserver'
+    return 'failclosed'
+  }
+  const gateRequest = (req) => {
+    const mode = authMode()
+    if (mode === 'legacy') return ctx.connection.requestRejection(req)
+    return mode === 'webserver' ? undefined : 403
+  }
+  // DSH 0.3+ 显式声明路由 auth（内核默认就是 required；显式写出来把契约钉死，
+  // 避免未来内核默认值变化时插件路由悄悄变成匿名可达）。旧内核不传该字段（0.2 register 不识别）。
+  const routeRegister = (spec) => (
+    authMode() === 'webserver' && spec && typeof spec === 'object'
+      ? webServer.register({ ...spec, auth: 'required' })
+      : webServer.register(spec)
+  )
+  const legacyReject = authMode() === 'legacy'
+  const admitByWebServerAuth = authMode() === 'webserver'
+  if (webServer !== ctx.webServer || (!legacyReject && !admitByWebServerAuth)) {
     diag('interface missing: webServer=' + Boolean(ctx && ctx.webServer) + ' connection=' + Boolean(ctx && ctx.connection) + '（插件继续加载，设置页可能不可用）')
+  } else if (!legacyReject) {
+    diag('connection auth: webServer route auth (DSH 0.3+)')
   }
   // 卸载标志：异步启动链在插件销毁后不得继续写注册表/弹 toast（C1-1 P2）
   let disposed = false
@@ -2342,9 +2478,13 @@ export function apply(ctx) {
     customSounds: { ...CUSTOM_SOUNDS },
     historyEnabled: HISTORY_ENABLED,
     mutedSessions: MUTED_SESSIONS.slice(),
+    respectSystemDnd: RESPECT_SYSTEM_DND,
   }
   settingsReady = settingsStore.load(envBaseline)
     .then((s) => {
+      // B10：设置文件损坏/读失败时记一条常开诊断（fail-open 本身不变，界面另有常驻提示）。
+      const lf = settingsStore.loadFailure
+      if (lf) actionDiag('settings load failed: ' + lf.reason)
       if (settingsGeneration !== 0) return // 用户已在启动期改过配置：不让旧磁盘值反向覆盖
       try {
         enabled = s.enabled
@@ -2370,6 +2510,8 @@ export function apply(ctx) {
         if (typeof s.historyEnabled === 'boolean') HISTORY_ENABLED = s.historyEnabled
         // 🔔 免打扰会话从磁盘恢复（load 以 envBaseline 为基线，文件缺失时保留 env 初值）
         if (Array.isArray(s.mutedSessions)) MUTED_SESSIONS = normalizeMutedSessions(s.mutedSessions, false)
+        // B5 系统免打扰开关：默认关，只有磁盘里显式开过才起常驻探针
+        if (typeof s.respectSystemDnd === 'boolean') RESPECT_SYSTEM_DND = s.respectSystemDnd
         // 🔴 持久化恢复后必须同步 watcher：否则重启后按钮在、但没人消费动作文件（对抗审查 P0）
         syncActionWatcher()
         rebuildIdleTracker()
@@ -2378,6 +2520,8 @@ export function apply(ctx) {
     // 🔴 复查 P1：historyStore.load() 之前生产从未调用 → 重启后内存为空，下一条通知
     // 把整份 history.json 覆盖成 1 条，"7 天/200 条"保留策略也等于没跑。这里启动时加载一次。
     .then(() => historyStore.load())
+    // B5：磁盘设置恢复后再决定要不要起 DND 探针（设置默认关 → 默认零常驻进程）。
+    .then(() => { if (!disposed) syncDndWatcher() })
     .catch(() => {}) // 防止未来实现改动导致未处理 rejection
 
   // /quiet 命令（用户一键静音入口）——用子 fiber 注册，主 fiber 的 inject 完全不动。
@@ -2403,13 +2547,13 @@ export function apply(ctx) {
   } catch { /* commands 不可用：子 fiber 注册失败不影响主通知 */ }
 
   // Host ↔ Client 通信路由：client 上报焦点/在场状态。
-  // 必须自带 requestRejection 围栏：注册更长的 /api 路径会绕开内核鉴权（实测）。
-  ctx.effect(() => webServer.register({
+  // 必须自带 gateRequest 围栏：注册更长的 /api 路径会绕开内核鉴权（实测）。
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: FOCUS_PATH,
     handler: (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) {
           res.statusCode = rejection
           res.end()
@@ -2436,8 +2580,10 @@ export function apply(ctx) {
             const body = JSON.parse(raw)
             focusState = {
               away: body.away === true,
-              sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+              sessionId: typeof body.sessionId === 'string' && SESSION_ID_RE.test(body.sessionId) ? body.sessionId : undefined,
+              // at 只作日志/展示；新鲜度只用单调 atMono（B7 ④，墙钟回拨免疫）
               at: Date.now(),
+              atMono: monotonicNow(),
             }
             // 修审计"漏报"：用户离开后补发此前因在场而挂起的审批 toast。
             if (focusState.away && suppressedApprovals.size > 0) {
@@ -2477,12 +2623,12 @@ export function apply(ctx) {
   }), 'dsh-notification: focus route')
 
   // 阶段三：浮窗数据源——client 轮询此路由拿当前待处理审批（只读，不裁决）。
-  ctx.effect(() => webServer.register({
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: STATE_PATH,
     handler: (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
         const cutoff = Date.now() - 5 * 60 * 1000
@@ -2501,14 +2647,14 @@ export function apply(ctx) {
     },
   }), 'dsh-notification: state route')
 
-  // snooze：临时静音 N 分钟（POST {minutes}），GET 读状态。带 requestRejection 围栏。
+  // snooze：临时静音 N 分钟（POST {minutes}），GET 读状态。带 gateRequest 围栏。
   // 优先级最高：静音期间所有通知丢弃、不排队、解除后不补发；ALWAYS_NOTIFY 不能反选。
-  ctx.effect(() => webServer.register({
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: SNOOZE_PATH,
     handler: (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method === 'GET') {
           res.statusCode = 200
@@ -2539,7 +2685,7 @@ export function apply(ctx) {
 
   // 文件动作通道：handler 原子写动作文件，这里校验后应用。
   // 按需注册 watcher（设置页开关可即时生效，不用重启）；测试模式 NO_TOAST 下不注册，
-  // 否则 watchFile 的定时器会把测试进程挂住。绝不为外部 handler 新增无 requestRejection 的 HTTP 路由。
+  // 否则 watchFile 的定时器会把测试进程挂住。绝不为外部 handler 新增无 gateRequest 的 HTTP 路由。
   const actionFile = actionFilePath({ temp: process.env.TEMP || process.cwd() })
   let lastActionHash = ''
   let actionWatcherDispose = null
@@ -2784,15 +2930,15 @@ export function apply(ctx) {
   }
   syncActionWatcher()
 
-  // 空闲提醒：client 上报活动/空闲，Host 用同一状态机判定。带 requestRejection 围栏。
+  // 空闲提醒：client 上报活动/空闲，Host 用同一状态机判定。带 gateRequest 围栏。
   // active=true → 重置空闲起点；active=false → 在门控通过后判定是否弹一次。
-  ctx.effect(() => webServer.register({
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: IDLE_PATH,
     handler: (req, res) => {
       idleDiag('request ' + req.method + ' ' + req.url)
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { idleDiag('rejected ' + rejection); res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
         let raw = ''
@@ -2800,7 +2946,7 @@ export function apply(ctx) {
         req.on('end', () => {
           try {
             const body = JSON.parse(raw)
-            const sid = typeof body.sessionId === 'string' ? body.sessionId : undefined
+            const sid = typeof body.sessionId === 'string' && SESSION_ID_RE.test(body.sessionId) ? body.sessionId : undefined
             idleDiag('recv active=' + body.active + ' sid=' + sid + ' idleEnabled=' + idleEnabled)
             if (body.active === true) {
               // 🔴 用户活动只用来让 client 推迟计时，**不重新武装一次性令牌**。
@@ -2842,27 +2988,35 @@ export function apply(ctx) {
     },
   }), 'dsh-notification: idle route')
 
-  // 配置：设置页读写类型白名单 + 音效（内存态，重启失效）。带 requestRejection 围栏。
-  ctx.effect(() => webServer.register({
+  // 配置：设置页读写类型白名单 + 音效（内存态，重启失效）。带 gateRequest 围栏。
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: CONFIG_PATH,
     handler: (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (req.method === 'POST') {
           actionDiag('config req method=POST rejection=' + (rejection === undefined ? 'none' : rejection))
         }
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
-        const snapshot = () => ({
-          enabled, types: ALLOWED_TYPES ? [...ALLOWED_TYPES] : [], typesMode: TYPES_MODE, sounds: { ...AUDIO_MAP },
-          choices: SOUND_CHOICES, snoozeUntil, idleMs, idleEnabled,
-          quietStart: QUIET_START, quietEnd: QUIET_END,
-          approvalGraceMs: APPROVAL_GRACE_MS, alwaysNotify: ALWAYS_NOTIFY,
-          clickEnabled: CLICK_ENABLED, pauseButtons: PAUSE_BUTTONS, approvalButtons: APPROVAL_BUTTONS,
-          approveEnabled: APPROVE_ENABLED,
-          ttsEnabled: TTS_ENABLED, ttsVoice: TTS_VOICE, customSounds: { ...CUSTOM_SOUNDS },
-          historyEnabled: HISTORY_ENABLED, mutedSessions: [...MUTED_SESSIONS],
-        })
+        // B10：只新增一个可选字段，仅在最近一次 load 失败时出现；既有字段名/语义一个不变。
+        // client 读到后显示常驻提示（设置文件已按默认值加载，保存会重建文件）。
+        const snapshot = () => {
+          // 每次取快照时现读：POST 内部落盘成功后失败态已清除，响应里不能再带旧失败。
+          const loadFailure = settingsStore.loadFailure
+          return {
+            enabled, types: ALLOWED_TYPES ? [...ALLOWED_TYPES] : [], typesMode: TYPES_MODE, sounds: { ...AUDIO_MAP },
+            choices: SOUND_CHOICES, snoozeUntil, idleMs, idleEnabled,
+            quietStart: QUIET_START, quietEnd: QUIET_END,
+            approvalGraceMs: APPROVAL_GRACE_MS, alwaysNotify: ALWAYS_NOTIFY,
+            clickEnabled: CLICK_ENABLED, pauseButtons: PAUSE_BUTTONS, approvalButtons: APPROVAL_BUTTONS,
+            approveEnabled: APPROVE_ENABLED,
+            ttsEnabled: TTS_ENABLED, ttsVoice: TTS_VOICE, customSounds: { ...CUSTOM_SOUNDS },
+            historyEnabled: HISTORY_ENABLED, mutedSessions: [...MUTED_SESSIONS],
+            respectSystemDnd: RESPECT_SYSTEM_DND,
+            ...(loadFailure ? { settingsLoadFailure: { reason: loadFailure.reason, at: loadFailure.at } } : {}),
+          }
+        }
         if (req.method === 'GET') {
           res.statusCode = 200
           res.setHeader('content-type', 'application/json')
@@ -2950,6 +3104,8 @@ export function apply(ctx) {
               CUSTOM_SOUNDS = next
             }
             if (typeof body.historyEnabled === 'boolean') HISTORY_ENABLED = body.historyEnabled
+            // B5 系统免打扰：默认关；只接受 boolean（坏值丢弃 = 保持当前值，绝不因坏值变成开）
+            if (typeof body.respectSystemDnd === 'boolean') RESPECT_SYSTEM_DND = body.respectSystemDnd
             // 🔔 按会话免打扰：必须是数组；元素按 sessionId 形状严格过滤、去重、最多 200 个
             if (Array.isArray(body.mutedSessions)) MUTED_SESSIONS = normalizeMutedSessions(body.mutedSessions, false)
             // 免打扰差量（死角审查 P2）：只增删本次点过的会话，另一实例的免打扰名单不被整表冲掉
@@ -2960,6 +3116,8 @@ export function apply(ctx) {
               MUTED_SESSIONS = [...curMuted].slice(0, 200)
             }
             syncActionWatcher() // 开关变化时立即注册/注销动作文件监听
+            // B5：DND 开关变化时立即起/停常驻探针（其余字段的保存不产生额外进程）
+            syncDndWatcher()
             // 自定义音路径保存时即校验（体验官 P3-7）：填错不再静默，响应带 warnings，
             // 界面在保存反馈里告诉用户「这条通知将改用默认声」。
             const KIND_CN_INFO = { success: '任务完成', approval: '需要批准', 'needs-input': '等你回答', error: '出错' }
@@ -2989,12 +3147,12 @@ export function apply(ctx) {
 
   // 「发送测试通知」：不只是"发一条"，而是**当场把链路查清楚**再发。
   // 2026-11-29 之前这里先回 ok:true 再异步发，失败也不告诉用户 —— 用户只能来问"为什么没弹"。
-  ctx.effect(() => webServer.register({
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: TEST_PATH,
     handler: async (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
         // 🔴 /test 对**系统配置**只读（2026-11-30 修）：旧版这里先跑一次"缺什么补什么"的自检，
@@ -3020,7 +3178,20 @@ export function apply(ctx) {
         } else {
           diag('test probe unusable, fall back to cached state: ' + ((fresh && fresh.error) || 'no state'))
         }
-        if (!state) throw new Error('probe unavailable')
+        if (!state) {
+          // 探针超时/不可用且没有缓存状态：返回 200 + 可读原因，不要 500。
+          // 设置页把 note 显示给用户；高负载下也不会再把"探针超时"误判成"发送失败"（测试稳定性同理）。
+          actionDiag('test probe unavailable (no cached state)')
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify({
+            ok: false,
+            delivered: false,
+            note: '通知状态检查超时/不可用，没有发送；请稍后再试',
+            check: null,
+          }))
+          return
+        }
         const plan = decideRepairs(state)
         let delivered = false
         let note = ''
@@ -3082,12 +3253,12 @@ export function apply(ctx) {
   }), 'dsh-notification: test route')
 
   // 设置页自检状态：直接回答"通知能不能用、为什么不能用"。
-  ctx.effect(() => webServer.register({
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: STATUS_PATH,
     handler: async (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
         // 2026-11-29 真机事故：只用 `!selfState` 判断，会让界面永远显示旧结论
@@ -3110,12 +3281,12 @@ export function apply(ctx) {
   }), 'dsh-notification: status route')
 
   // 「自动修复」：重跑自检（缺什么补什么）。系统级禁用不会被"修好"，只会如实报告。
-  ctx.effect(() => webServer.register({
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: REPAIR_PATH,
     handler: async (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
         // 可选 body：{ mode: 'global' } = 用户点「打开系统通知」，需要改全局开关（影响整机，只在明确点击时做）
@@ -3157,12 +3328,12 @@ export function apply(ctx) {
 
   // 「打开 Windows 通知设置」：有些状态只能由用户自己决定（宿主身份的通知开关、组策略、免打扰）。
   // 只做一件事：用系统设置协议打开通知页。目标写死、不接受任何用户输入 → 没有注入面。
-  ctx.effect(() => webServer.register({
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: OPEN_SETTINGS_PATH,
     handler: async (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
         let ok = false
@@ -3182,12 +3353,12 @@ export function apply(ctx) {
 
   // 「报告问题」：生成一条预填好的 GitHub issue 链接（诊断摘要塞进 body）。
   // 不做任何静默上传——发不发、发什么，由用户在浏览器里看到并确认。
-  ctx.effect(() => webServer.register({
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: REPORT_PATH,
     handler: async (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
         const payload = selfCheckPayload()
@@ -3212,12 +3383,12 @@ export function apply(ctx) {
 
   // 「导出诊断」：把结论 + 探针 + 最近一次真实投递拼成纯文本，界面复制给用户贴到 issue。
   // 不含通知正文、不含会话 id、不发网络请求、不读凭据。
-  ctx.effect(() => webServer.register({
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: EXPORT_PATH,
     handler: async (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
         if (!selfState) { try { await ensureNotificationReady('export') } catch { /* ignore */ } }
@@ -3242,12 +3413,12 @@ export function apply(ctx) {
   }), 'dsh-notification: export route')
   // 试听：设置页改提示音时让用户立刻听到"这是什么声音"。只播声音，不产生通知。
   // 与其它路由同一套鉴权围栏；只接受已知音效，非法值 400，绝不把用户输入拼进命令行。
-  ctx.effect(() => webServer.register({
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: PREVIEW_PATH,
     handler: (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
         let raw = ''
@@ -3267,13 +3438,13 @@ export function apply(ctx) {
     },
   }), 'dsh-notification: preview route')
 
-  // 缺口 4：通知历史。GET 读列表；POST {op:'clear'} 清空。同一 requestRejection 围栏。
-  ctx.effect(() => webServer.register({
+  // 缺口 4：通知历史。GET 读列表；POST {op:'clear'} 清空。同一 gateRequest 围栏。
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: HISTORY_PATH,
     handler: (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         res.setHeader('content-type', 'application/json')
         if (req.method === 'GET') {
@@ -3298,12 +3469,12 @@ export function apply(ctx) {
   }), 'dsh-notification: history route')
 
   // 缺口 3：client 轮询待跳转会话（一次性消费）。只放 sessionId，不放任何权限信息。
-  ctx.effect(() => webServer.register({
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: NAVIGATE_PATH,
     handler: (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
         res.statusCode = 200
@@ -3317,12 +3488,12 @@ export function apply(ctx) {
   }), 'dsh-notification: navigate route')
 
   // TTS 语音列表：只从本机已安装语音读取，不联网。
-  ctx.effect(() => webServer.register({
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: VOICES_PATH,
     handler: (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
         void listVoices().then((voices) => {
@@ -3337,12 +3508,12 @@ export function apply(ctx) {
   }), 'dsh-notification: voices route')
 
   // 设置页渲染异常上报：白屏时从只读日志就能看到堆栈，不用用户开 DevTools。
-  ctx.effect(() => webServer.register({
+  ctx.effect(() => routeRegister({
     kind: 'exact',
     path: RENDER_ERROR_PATH,
     handler: (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
         let raw = ''
@@ -3372,12 +3543,12 @@ export function apply(ctx) {
   }), 'dsh-notification: render-error route')
 
   // 诊断：client 半身上报关键节点；GET 读取（仅 DIAGNOSTICS 开启时注册）
-  if (DIAGNOSTICS) ctx.effect(() => webServer.register({
+  if (DIAGNOSTICS) ctx.effect(() => routeRegister({
     kind: 'exact',
     path: DIAG_PATH,
     handler: (req, res) => {
       try {
-        const rejection = connection.requestRejection(req)
+        const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method === 'GET') {
           res.statusCode = 200
@@ -3418,7 +3589,8 @@ export function apply(ctx) {
     if (!enabled) return false // 插件总开关关闭（设置页/永久暂停）——最高优先级，ALWAYS_NOTIFY 不能反选
     const now = Date.now()
     const quietActive = isQuietNow(now, QUIET_START, QUIET_END)
-    return shouldNotifyNow(now, focusState, quietActive, snoozeUntil, ALWAYS_NOTIFY, sid)
+    // now 是墙钟（静音用），monotonicNow() 给焦点新鲜度（与 focusState.atMono 同基）
+    return shouldNotifyNow(now, focusState, quietActive, snoozeUntil, ALWAYS_NOTIFY, sid, monotonicNow())
   }
   // 空闲提醒专用门控：不经过焦点门控——"看着会话但没输入"正是要提醒的场景。
   // 但仍受总开关 / quiet / snooze 约束，静音优先级不变。
@@ -3611,7 +3783,7 @@ export function apply(ctx) {
         // 修审计"漏报"：若仅因焦点抑制（用户在场），挂起，等离开后补发；静音抑制不挂起。
         const now = Date.now()
         const quietActive = isQuietNow(now, QUIET_START, QUIET_END)
-        if (isFocusSuppressed(now, focusState, quietActive, snoozeUntil, ALWAYS_NOTIFY, sid)) {
+        if (isFocusSuppressed(now, focusState, quietActive, snoozeUntil, ALWAYS_NOTIFY, sid, monotonicNow())) {
           suppressedApprovals.set(liveKey, { formatted, sid, at: now })
           diag('approval toast parked (in-session), will deliver on away')
         }
@@ -4010,6 +4182,10 @@ export function apply(ctx) {
 
   ctx.effect(() => () => {
     disposed = true
+    applyDisposed = true
+    dndWatcherFactory = null
+    // B5：卸载时必须停掉常驻 DND 探针（幂等；失败也不影响卸载）
+    try { if (dndWatcher) { dndWatcher.stop(); dndWatcher = null } } catch { /* ignore */ }
     bg.clear() // 让所有待触发的后台重试回调失效
     drafts.clear()
     seen.clear()
@@ -4023,4 +4199,3 @@ export function apply(ctx) {
     pendingToolArgsCapture.clear()
   })
 }
-

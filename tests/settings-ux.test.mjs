@@ -310,3 +310,23 @@ test('安装横幅：知道了 → 写 localStorage token；新 token 才再显�
   assert.ok(client.includes('state.installDismissed !== installToken'), '只有新报告 token 才重新显示')
   assert.ok(client.includes('installDismissed: readInstallDismissed()'), '初始 state 要从 localStorage 读')
 })
+
+// ── B9 / B10（2026-12-12）：/test 绕过静音时段的界面标注 + 设置文件损坏常驻提示 ──
+test('B9：示例提醒行如实标注"测试通知会绕过静音时段"（只改文案，不改 /test 行为）', () => {
+  assert.ok(client.includes('立刻弹一条示例提醒，只用于确认通知链路；测试通知会绕过静音时段'),
+    '示例提醒行必须补上"绕过静音时段"的如实提示')
+  assert.ok(!client.includes('测试通知会绕过静音时段！'), '文案不带感叹号')
+  // 行为不动：仍是 TEST_ROUTE 的 POST，只读断言在 test-route.test.mjs 里另测
+  assert.ok(client.includes("fetch(TEST_ROUTE, { method: 'POST' })"), '/test 调用方式不变')
+})
+
+test('B10：设置文件损坏 → 两处入口共用的设置页显示常驻提示；保存成功后清除', () => {
+  assert.ok(client.includes('settingsLoadFailure: null'), '初始 state 要有该字段')
+  assert.ok(client.includes("d.settingsLoadFailure && typeof d.settingsLoadFailure.reason === 'string'"),
+    'GET 快照只接受合法形状的 settingsLoadFailure')
+  assert.ok(client.includes('state.settingsLoadFailure && h('), '读到失败态要条件渲染常驻提示')
+  assert.ok(client.includes('设置文件损坏或无法读取，已按默认值加载；保存会重建配置文件'), '提示文案要如实')
+  assert.ok(client.includes('role: \'status\''), '提示要能被读屏识别')
+  const hits = (client.match(/settingsLoadFailure/g) || []).length
+  assert.ok(hits >= 4, '初始 state / GET 合并 / 保存成功清除 / 渲染 四处都要处理，实际 ' + hits)
+})

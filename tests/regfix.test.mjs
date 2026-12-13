@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { buildRegCommands, shouldAutoFix, shouldAutoFixGlobal, describeRegFix, APP_KEY, APP_AUMID, appKeyFor } from '../regfix.js'
+import './_test-env.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 

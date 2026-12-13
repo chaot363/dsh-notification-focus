@@ -148,7 +148,9 @@ test('client: archived hidden, no session id, DSH order, collapsed workspaces', 
 
   // 真正的解法：生成短名 -> 预览 -> 用户点保存才写回 session/title（0.2.2 实测 API）
   assert.ok(client.includes('async function renameSessionTitle('), 'rename helper missing')
-  assert.ok(client.includes('await ref.rename?.(title)'), 'client rename API missing')
+  // 双内核：0.2.x 用 ref.rename，0.3+ 用 binding.session.rename（2026-12-13 修复）
+  assert.ok(client.includes("typeof ref.rename === 'function'"), 'legacy rename API missing')
+  assert.ok(client.includes('binding.session'), '0.3 rename API missing')
   assert.ok(client.includes('renameDraft: null'), 'rename draft state missing')
   assert.ok(client.includes("className: 'dshnotify-mini dshnotify-mini-save', onClick: saveDraft }, '保存'"), 'compact save button missing')
   assert.ok(client.includes("className: 'dshnotify-mini', onClick: () => setState(prev => ({ ...prev, renameDraft: null })) }, '取消'"), 'compact cancel button missing')

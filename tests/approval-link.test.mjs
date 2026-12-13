@@ -5,6 +5,7 @@
 //       用错 key 会导致浮窗补不上 sessionId、审批已决也不消失——本测试锁死此 bug。
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+import './_test-env.mjs';
 
 // 测试时跳过真实 toast（避免弹窗污染）；必须在 import 插件前设置
 process.env.DSH_NOTIFICATION_NO_TOAST = '1';

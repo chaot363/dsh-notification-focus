@@ -11,7 +11,11 @@ const ck = (n, ok, x) => { console.log((ok ? 'PASS' : 'FAIL') + '  ' + n + (x ? 
 
 // 需要导出 formatApproval / formatCompletion
 const fmt = mod.__test && mod.__test.format;
-if (!fmt) { console.log('SKIP: __test.format not exported yet'); process.exit(0); }
+if (!fmt) {
+  // 缺导出 = 契约被破坏：必须让测试失败，不能静默 exit(0) 假装通过（2026-12-13 复查）
+  console.log('FAIL: __test.format not exported（测试应失败而不是跳过）')
+  process.exit(1)
+}
 
 const a = fmt.formatApproval('pwsh', 'escalate sandbox to danger-full-access: 用户明确要求在桌面创建 Word 文件，桌面路径在会话工作区之外');
 ck('approval title', a.title === '需要批准 · pwsh', JSON.stringify(a));

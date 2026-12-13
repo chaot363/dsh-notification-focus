@@ -10,6 +10,7 @@ import {
   parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson, shouldAttemptAumidInstall,
   shouldFallbackToOwnIdentity, shouldReprobePowerShell, shouldRetryProtocolInstall, PROTOCOL_REFUSED_BACKOFF_MS,
 } from '../selfcheck.js'
+import './_test-env.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 

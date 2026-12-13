@@ -60,7 +60,7 @@ test('preview route is auth-fenced, POST-only and validates against SOUND_CHOICE
   const iRoute = hostSrc.indexOf('path: PREVIEW_PATH')
   assert.ok(iRoute > 0, 'preview route not registered')
   const route = hostSrc.slice(iRoute, iRoute + 1600)
-  assert.ok(route.includes('connection.requestRejection(req)'), 'missing auth fence')
+  assert.ok(route.includes('gateRequest(req)'), 'missing auth fence')
   assert.ok(route.includes("if (req.method !== 'POST')"), 'preview must be POST-only')
   assert.ok(route.includes('!SOUND_CHOICES.includes(sound)'), 'sound must be whitelisted')
   assert.ok(route.includes('res.statusCode = 400'), 'invalid sound must be rejected')

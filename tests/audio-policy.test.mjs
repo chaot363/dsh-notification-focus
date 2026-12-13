@@ -1,14 +1,19 @@
 // origin: p2-host-fix/deepseek-v4.1-flash | 2026-11-30T17:34:00+08:00 | P2-7 音频互斥 + 审批 TTS 不念命令预览
 process.env.DSH_NOTIFICATION_NO_TOAST = '1'
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, symlinkSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, symlinkSync, rmSync } from 'node:fs'
 import { dirname, resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { buildTtsText, planExternalAudio, validatePlayableFile, validatePlayableFileAsync } from '../index.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
+// 测试创建的临时音频目录统一清理（此前每轮残留 2 个 dshnotify-audioval* 目录）
+const tmpDirs = []
+after(() => {
+  for (const dir of tmpDirs) { try { rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ } }
+})
 
 test('buildTtsText: 审批通知只念 title+subtitle，不念「将执行：<命令>」预览', () => {
   // fireApprovalNotice 会把预览拼到 body 上（index.js fireApprovalNotice 的 shown.body）。
@@ -65,6 +70,7 @@ test('接线守卫: spawnExternalAudio 由 planExternalAudio 单点决策，且 
 
 test('validatePlayableFile: 真实文件 + 魔数校验（C1 第 2 轮 F2）', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dshnotify-audioval-'))
+  tmpDirs.push(dir)
   const wav = join(dir, 'ok.wav')
   writeFileSync(wav, Buffer.concat([Buffer.from('RIFF', 'latin1'), Buffer.alloc(4), Buffer.from('WAVE', 'latin1'), Buffer.alloc(16)]))
   assert.equal(validatePlayableFile(wav), true, '真 wav 应通过')
@@ -107,6 +113,7 @@ test('接线守卫: 音频校验门 + 旁路失败用默认音重投（F2 回退
 
 test('validatePlayableFile: wma/aac 魔数 + 大小上限 + 符号链接拒绝 + 异步版一致（死角审查）', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dshnotify-audioval2-'))
+  tmpDirs.push(dir)
   const ASF = Buffer.from([0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11, 0xa6, 0xd9, 0x00, 0xaa, 0x00, 0x62, 0xce, 0x6c])
   const wma = join(dir, 'ok.wma')
   writeFileSync(wma, Buffer.concat([ASF, Buffer.alloc(32)]))

@@ -3,6 +3,7 @@
 // 用户 2026-11-30 拍板：四类开关从「全关=全开」改为「全关=四类都不提醒」。
 // 向后兼容是硬要求：旧配置没有 typesMode 且 types=[] 必须继续是"四类全开"。
 process.env.DSH_NOTIFICATION_NO_TOAST = '1'
+import './_test-env.mjs'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs'

@@ -14,6 +14,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
+import './_test-env.mjs'
 
 process.env.DSH_NOTIFICATION_NO_TOAST = '1'
 process.env.DSH_NOTIFICATION_APPROVAL_BUTTONS = '1'

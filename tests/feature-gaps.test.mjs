@@ -106,7 +106,8 @@ test('子进程绝对路径 + 鉴权缺失 fail-closed + 令牌同一时钟（C1
   assert.ok(!/spawn\('powershell\.exe'/.test(host), '不得裸名 spawn powershell.exe（cwd 劫持）')
   assert.ok(!/spawn\('reg\.exe'/.test(host), '不得裸名 spawn reg.exe')
   assert.ok(!/spawn\('explorer\.exe'/.test(host), '不得裸名 spawn explorer.exe')
-  assert.ok(host.includes('requestRejection: () => 403'), '缺 connection 时所有本地路由必须 403')
+  assert.ok(host.includes('const gateRequest'), '鉴权必须收敛到 gateRequest 双版本围栏')
+  assert.ok(host.includes("return mode === 'webserver' ? undefined : 403"), '未知内核时所有本地路由必须 403（fail-closed）')
   assert.ok(host.includes('navVerifier.consume(parsed.token, monotonicNow())'), '导航票签发/消费同一时钟')
   assert.ok(host.includes('verifier: actionVerifier, now: monotonicNow()'), '暂停动作票签发/消费同一时钟')
 })
@@ -140,9 +141,11 @@ test('P1 dual-instance: sounds/customSounds leaf-level delta on client + merge o
 })
 
 test('both manifests ship every runtime file added for the gaps', () => {
-  const required = ['history-store.js', 'speak.ps1', 'play-file.ps1']
+  // B4/B5 新增的运行时文件也必须进两份 manifest（漏了 = 发布包缺文件，安装后功能静默失效）
+  const required = ['history-store.js', 'speak.ps1', 'play-file.ps1', 'system-dnd.js', 'dnd-state.ps1']
   for (const file of required) {
     assert.ok(pkg.files.includes(file), 'package.json missing ' + file)
-    if (pub) assert.ok(pub.files.includes(file), 'package.publish.json missing ' + file)
+  // 公开仓没有 package.publish.json（只存在于源码仓）：缺失时跳过该清单断言
+  if (pub) assert.ok(pub.files.includes(file), 'package.publish.json missing ' + file)
   }
 })

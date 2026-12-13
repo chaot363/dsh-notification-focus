@@ -6,6 +6,7 @@
 //
 // 隔离：用 DSH_NOTIFICATION_STATE_DIR 把 settings.json 指到 %TEMP%，绝不碰用户真实配置。
 process.env.DSH_NOTIFICATION_NO_TOAST = '1'
+import './_test-env.mjs'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs'

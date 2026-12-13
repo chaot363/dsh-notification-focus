@@ -51,6 +51,9 @@ export const DEFAULT_STATE = Object.freeze({
   historyEnabled: true,
   // 按会话免打扰（🔔）：sessionId 字符串数组，命中者不弹 toast/不写历史/不播音效。
   mutedSessions: [],
+  // B5 系统免打扰（Windows「请勿打扰」）时静音语音/自定义音：默认关；
+  // 只门控插件自播的旁路音频，toast 与审批通知不受影响；读取失败一律 fail-open。
+  respectSystemDnd: false,
 })
 
 const VOICE_RE = /^[A-Za-z0-9 .()\-]{0,100}$/
@@ -169,6 +172,8 @@ export function validateState(state, now = Date.now()) {
     if (typeof state[key] === 'boolean') out[key] = state[key]
   }
   if (typeof state.ttsVoice === 'string' && VOICE_RE.test(state.ttsVoice)) out.ttsVoice = state.ttsVoice
+  // B5：系统免打扰静音开关，默认关；坏值直接丢弃（保持默认关），绝不因坏值变成开
+  if (typeof state.respectSystemDnd === 'boolean') out.respectSystemDnd = state.respectSystemDnd
   if (isPlainObject(state.customSounds)) {
     const sounds = {}
     for (const k of VALID_TYPES) {
@@ -205,6 +210,7 @@ export function mergeDefaults(partial) {
     customSounds: clean.customSounds !== undefined ? { ...clean.customSounds } : { ...DEFAULT_STATE.customSounds },
     historyEnabled: clean.historyEnabled !== undefined ? clean.historyEnabled : DEFAULT_STATE.historyEnabled,
     mutedSessions: clean.mutedSessions !== undefined ? clean.mutedSessions.slice() : DEFAULT_STATE.mutedSessions.slice(),
+    respectSystemDnd: clean.respectSystemDnd !== undefined ? clean.respectSystemDnd : DEFAULT_STATE.respectSystemDnd,
   }
 }
 
@@ -263,6 +269,9 @@ export function createStateStore(options = {}) {
 
   let seq = 0
   let queue = Promise.resolve() // 写入串行化：并发 save 不会互相踩踏
+  // 最近一次 load 的失败原因（B10）：{reason:'corrupt'|'non-object'|'read-error'|'empty', at}。
+  // 只用于诊断/界面提示，load 本身仍是 fail-open（返回内存基线）；读成功或写成功即清除。
+  let loadFailure = null
 
   function stamp() {
     try {
@@ -271,6 +280,10 @@ export function createStateStore(options = {}) {
     } catch {
       return 0
     }
+  }
+
+  function markLoadFailure(reason) {
+    loadFailure = { reason, at: stamp() }
   }
 
   function tempPath() {
@@ -286,22 +299,34 @@ export function createStateStore(options = {}) {
   // 读取：任何错误都返回「调用方给的当前内存基线」，绝不 reject。
   // 🔴 基线必须是 env 初始化后的当前值：否则文件不存在/损坏时返回 mergeDefaults({})
   //    会把用户用 DSH_NOTIFICATION_QUIET/TYPES 等设置的配置冲掉（对抗审查 P0）。
+  // B10：失败时额外记录 loadFailure（供 Host 暴露给设置页提示），但不改变返回值/不抛错。
   async function load(fallback = null) {
     const base = fallback && typeof fallback === 'object' ? fallback : mergeDefaults({})
     try {
       if (!readFn) return mergeDefaults(base)
       const raw = await readFn(target, 'utf8')
-      if (typeof raw !== 'string' || raw.length === 0) return mergeDefaults(base)
+      if (typeof raw !== 'string' || raw.length === 0) {
+        markLoadFailure('empty') // 空文件（写入中断/被清空）同样视为不可用
+        return mergeDefaults(base)
+      }
       let parsed
       try {
         parsed = JSON.parse(raw)
       } catch {
+        markLoadFailure('corrupt')
         return mergeDefaults(base) // 损坏 JSON：fail-open，保留 env 值
       }
       // JSON 合法但不是对象（null / [] / 字符串）＝没有可用配置，保留 env 基线
-      if (!isPlainObject(parsed)) return mergeDefaults(base)
+      if (!isPlainObject(parsed)) {
+        markLoadFailure('non-object')
+        return mergeDefaults(base)
+      }
+      loadFailure = null // 读到合法配置 = 失败态恢复
       return mergeDefaults(parsed) // 逐字段校验，非法字段丢弃
-    } catch {
+    } catch (err) {
+      // 文件不存在是正常首启，不算失败；权限/路径/磁盘错误才算 read-error
+      if (looksNotFound(err)) loadFailure = null
+      else markLoadFailure('read-error')
       return mergeDefaults(base) // 权限/路径/磁盘错误：fail-open，保留 env 值
     }
   }
@@ -321,6 +346,7 @@ export function createStateStore(options = {}) {
         await ensureDir()
         await writeFn(tmp, json, { encoding: 'utf8', mode: 0o600, flush: true })
         await renameFn(tmp, target)
+        loadFailure = null // B10：成功写出完整配置 = 磁盘上已是合法文件，失败态解除
         return true
       } catch {
         try { if (unlinkFn) await unlinkFn(tmp) } catch { /* ignore */ }
@@ -334,12 +360,15 @@ export function createStateStore(options = {}) {
   // 恢复默认：删掉持久化文件；不存在视为成功，其余错误 fail-open 返回 false。
   function reset() {
     const job = queue.then(async () => {
-      if (!unlinkFn) return true
+      if (!unlinkFn) { loadFailure = null; return true }
       try {
         await unlinkFn(target)
+        loadFailure = null // 恢复默认成功后，磁盘上不再有坏文件，B10 失败态解除
         return true
       } catch (err) {
-        return looksNotFound(err) ? true : false
+        const gone = looksNotFound(err)
+        if (gone) loadFailure = null
+        return gone
       }
     })
     queue = job.catch(() => true)
@@ -353,5 +382,7 @@ export function createStateStore(options = {}) {
     reset,
     validate: validateState,
     mergeDefaults,
+    // 诊断用：最近一次 load 是否失败（损坏/非对象/读失败/空文件）。成功读取或成功保存后为 null。
+    get loadFailure() { return loadFailure ? { reason: loadFailure.reason, at: loadFailure.at } : null },
   }
 }

@@ -50,7 +50,7 @@ test('scripts-encoding: 纯 ASCII 的 .ps1 不要 BOM', () => {
 })
 
 test('scripts-encoding: 探针脚本必须纯 ASCII（历史回归：加中文注释导致进程枚举返回 0）', () => {
-  for (const name of ['notify-state.ps1', 'resolve-identity.ps1']) {
+  for (const name of ['notify-state.ps1', 'resolve-identity.ps1', 'dnd-state.ps1']) {
     const s = readScript(name)
     assert.equal(s.nonAscii, false, name + ' 必须保持纯 ASCII')
   }
