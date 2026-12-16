@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
-import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, buildIssueUrl, ACTIONS, QUNS_NAMES, describeQuns, NOTIFICATION_SETTINGS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting } from '../health.js'
+import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, buildIssueUrl, ACTIONS, QUNS_NAMES, describeQuns, NOTIFICATION_SETTINGS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting, parseSuppressedSetting } from '../health.js'
 import { shouldReprobePowerShell } from '../selfcheck.js'
 import './_test-env.mjs'
 
@@ -56,6 +56,27 @@ test('组策略禁用 → 只说明，不给假希望', () => {
 test('缺身份 → 给「自动修复」动作', () => {
   const h = evaluateHealth({ probe: { ...goodProbe, shortcut: null }, psOk: true, lastDelivery: null })
   assert.equal(h.code, 'no_identity')
+  assert.ok(h.actions.includes(ACTIONS.REPAIR))
+})
+
+test('测试模式合成态（testMode:true）→ warn test_mode，不报 no_identity 红字', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, shortcut: null, setting: 'Unknown', testMode: true }, psOk: true, lastDelivery: null })
+  assert.equal(h.code, 'test_mode')
+  assert.equal(h.level, 'warn')
+  assert.deepEqual(h.actions, [])
+  assert.ok(h.title.includes('测试模式'))
+})
+
+test('testMode 但非合成态形状（Enabled+快捷方式在）→ 不走 test_mode，继续正常判定', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, testMode: true }, psOk: true, lastDelivery: null })
+  assert.equal(h.code, 'never_verified')
+  assert.notEqual(h.code, 'test_mode')
+})
+
+test('同形合成态但无 testMode 标记 → 仍 no_identity（没有标记不放宽）', () => {
+  const h = evaluateHealth({ probe: { ...goodProbe, shortcut: null, setting: 'Unknown' }, psOk: true, lastDelivery: null })
+  assert.equal(h.code, 'no_identity')
+  assert.equal(h.level, 'error')
   assert.ok(h.actions.includes(ACTIONS.REPAIR))
 })
 
@@ -332,6 +353,39 @@ test('PowerShell 受限语言模式 → 警告并说明会绕开一部分', () =
   assert.equal(h.level, 'warn')
 })
 
+// ── F6 优先级重排：环境面 warn 不得盖过硬错误（多信号组合）──────────────────
+test('F6: ConstrainedLanguage + 本应用被禁用 → os_disabled_app(error) 优先于 ps_constrained', () => {
+  const h = evaluateHealth({
+    probe: { ...goodProbe, languageMode: 'ConstrainedLanguage', setting: 'DisabledForApplication' },
+    psOk: true, lastDelivery: { ok: true, code: 0 },
+  })
+  assert.equal(h.code, 'os_disabled_app', '硬错误必须优先，横幅只认 error')
+  assert.equal(h.level, 'error')
+  assert.notEqual(h.code, 'ps_constrained')
+})
+
+test('F6: 探针超时 + delivery_failed → delivery_failed 优先于 selfcheck_timeout', () => {
+  const h = evaluateHealth({
+    probe: { ...goodProbe, timedOut: true },
+    psOk: true, lastDelivery: { ok: false, code: 1, stderr: 'boom' },
+  })
+  assert.equal(h.code, 'delivery_failed', '真发失败是更硬的证据，须盖过超时 warn')
+  assert.equal(h.level, 'error')
+  assert.notEqual(h.code, 'selfcheck_timeout')
+})
+
+test('F6: 单信号不变——仅超时仍 selfcheck_timeout（合成 shortcut=null 不落回 no_identity）、仅受限仍 ps_constrained', () => {
+  const t = evaluateHealth({
+    probe: { aumid: 'DshNotification', shortcut: null, setting: 'Unknown', protocolOk: false, timedOut: true, error: '探针超时（20s 内未跑完）' },
+    psOk: true, lastDelivery: null,
+  })
+  assert.equal(t.code, 'selfcheck_timeout')
+  assert.equal(t.level, 'warn')
+  const c = evaluateHealth({ probe: { ...goodProbe, languageMode: 'ConstrainedLanguage' }, psOk: true, lastDelivery: { ok: true, code: 0 } })
+  assert.equal(c.code, 'ps_constrained')
+  assert.equal(c.level, 'warn')
+})
+
 test('正常的会话不会被误判成"没有桌面"', () => {
   const h = evaluateHealth({ probe: { ...goodProbe, explorerInSession: true, languageMode: 'FullLanguage' }, psOk: true, lastDelivery: { ok: true } })
   assert.equal(h.code, 'ok')
@@ -577,9 +631,72 @@ test('系统明确拒发的投递失败：hint 用中文说明，不透出英文
   })
   assert.equal(h2.code, 'delivery_failed')
   assert.ok(h2.hint.includes('Windows 明确拒绝'), '实际 hint：' + h2.hint)
-  assert.ok(h2.hint.includes('Setting='), '要带上是哪个 Setting')
+  // 必须带 stderr 解析出的值（goodProbe 是 Enabled，旧代码写的是 Setting=Enabled）
+  assert.ok(h2.hint.includes('Setting=DisabledByApplication'), '要带上 stderr 里的 Setting，实际：' + h2.hint)
+  assert.ok(!h2.hint.includes('Setting=Enabled'), '不能拿探针值冒充拒发原因，实际：' + h2.hint)
   assert.ok(!h2.hint.includes('toast suppressed by Windows'), '不能把英文 stderr 原样糊给用户')
   assert.equal(h.code, 'os_disabled_manifest', '配置面更硬的证据优先于投递证据')
+})
+
+// ── issue #3：探针 Unknown/缓存 与投递 stderr 不一致时，以 stderr 的 Setting 为准 ──
+test('issue3: parseSuppressedSetting 从拒发 stderr 抠值，抠不到为 null', () => {
+  assert.equal(parseSuppressedSetting('toast suppressed by Windows: Setting=DisabledForUser'), 'DisabledForUser')
+  assert.equal(parseSuppressedSetting('Setting=DisabledByManifest 加噪音'), 'DisabledByManifest')
+  assert.equal(parseSuppressedSetting(''), null)
+  assert.equal(parseSuppressedSetting(null), null)
+  assert.equal(parseSuppressedSetting('boom'), null)
+})
+
+test('issue3: 探针 Unknown + stderr=DisabledForUser → os_disabled_user + fix-os/open-settings（不显示 Setting=Unknown）', () => {
+  const h = evaluateHealth({
+    probe: { ...goodProbe, setting: 'Unknown' }, psOk: true,
+    lastDelivery: { ok: false, code: 3, suppressed: true, stderr: 'toast suppressed by Windows: Setting=DisabledForUser' },
+  })
+  assert.equal(h.code, 'os_disabled_user', '实际：' + JSON.stringify(h))
+  assert.equal(h.level, 'error')
+  assert.ok(h.actions.includes(ACTIONS.FIX_OS), '要给 fix-os 动作，实际：' + h.actions.join(','))
+  assert.ok(h.actions.includes(ACTIONS.OPEN_SETTINGS), '要给 open-settings 动作')
+  assert.ok(!h.hint.includes('Unknown') && !h.title.includes('Unknown'), '不能把探针 Unknown 当真因显示')
+})
+
+test('issue3: 探针缓存 Enabled + stderr=DisabledForUser → 同样走 os_disabled_user', () => {
+  const h = evaluateHealth({
+    probe: goodProbe, psOk: true,
+    lastDelivery: { ok: false, code: 3, suppressed: true, stderr: 'toast suppressed by Windows: Setting=DisabledForUser' },
+  })
+  assert.equal(h.code, 'os_disabled_user', '实际：' + JSON.stringify(h))
+  assert.ok(h.actions.includes(ACTIONS.FIX_OS))
+})
+
+test('issue3: 探针 Unknown + stderr=DisabledForApplication → os_disabled_app + repair', () => {
+  const h = evaluateHealth({
+    probe: { ...goodProbe, setting: 'Unknown' }, psOk: true,
+    lastDelivery: { ok: false, code: 3, suppressed: true, stderrTail: 'toast suppressed by Windows: Setting=DisabledForApplication' },
+  })
+  assert.equal(h.code, 'os_disabled_app', '实际：' + JSON.stringify(h))
+  assert.deepEqual(h.actions, [ACTIONS.REPAIR])
+})
+
+test('issue3: 诊断报告输出探针时刻/osBuild/投递 AUMID 与拒发 Setting；缺失时写 unknown 不写 not-set', () => {
+  const checkedAt = Date.UTC(2026, 11, 15, 18, 48, 58)
+  const text = buildDiagnosticReport({
+    health: { code: 'os_disabled_user', level: 'error', title: '总开关关了' },
+    probe: { ...goodProbe, setting: 'Unknown', osBuild: '26100' },
+    psOk: true,
+    lastDelivery: { ok: false, code: 3, at: checkedAt, suppressed: true, aumid: 'DshNotification', stderr: 'toast suppressed by Windows: Setting=DisabledForUser', fallback: false },
+    pluginVersion: '0.6.1', failStreak: 1, platform: 'win32', nodeVersion: 'v24.0.0', checkedAt,
+  })
+  assert.ok(text.includes('探针检查时间(checkedAt): ' + new Date(checkedAt).toISOString()), '要输出探针时刻，实际报告见上')
+  assert.ok(text.includes('系统Build(osBuild): 26100'), '要输出 osBuild')
+  assert.ok(text.includes('投递时AUMID: DshNotification'), '要输出投递时 AUMID')
+  assert.ok(text.includes('投递拒发Setting: DisabledForUser'), '要输出 stderr 解析的拒发 Setting')
+
+  const bare = buildDiagnosticReport({
+    health: { code: 'ok', level: 'ok', title: '' },
+    probe: { aumid: 'DshNotification' }, psOk: true, lastDelivery: null,
+  })
+  assert.ok(bare.includes('探针检查时间(checkedAt): unknown'), '没探针时刻写 unknown')
+  assert.ok(bare.includes('系统Build(osBuild): unknown'), '没 osBuild 写 unknown')
 })
 
 // ── 2026-11-30 P2-9：psOk 一旦 false 不再粘滞（恢复后状态要能自动转绿） ──────
@@ -597,4 +714,70 @@ test('psOk=false 超 30s 重探成功 → 同一个 probe 从 powershell_blocked
   // health 文案本身不变（恢复路径不引入新状态码）
   assert.ok(blocked.title.includes('PowerShell'))
   assert.ok(recovered.title.includes('通知正常'))
+})
+
+// ── P1 第二批：evaluateHealth/buildDiagnosticReport 按 locale 取词 ──────────
+const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/
+test('en 烟测：evaluateHealth 各分支标题/提示不含 CJK 整句（动态参数均为英文测试值）', () => {
+  const cases = [
+    { probe: goodProbe, psOk: true, lastDelivery: null, enabled: false },
+    { probe: { ...goodProbe, shortcut: null }, psOk: false, lastDelivery: null },
+    { probe: { ...goodProbe, timedOut: true }, psOk: true, lastDelivery: null },
+    { probe: { ...goodProbe, explorerInSession: false }, psOk: true },
+    { probe: { ...goodProbe, languageMode: 'ConstrainedLanguage' }, psOk: true },
+    { probe: { ...goodProbe, setting: 'DisabledForApplication' }, psOk: true },
+    { probe: { ...goodProbe, setting: 'DisabledByGroupPolicy' }, psOk: true },
+    { probe: { ...goodProbe, setting: 'DisabledByManifest' }, psOk: true },
+    { probe: { ...goodProbe, setting: 'DisabledBySomethingNew' }, psOk: true },
+    { probe: { ...goodProbe, setting: 'DisabledForUser' }, psOk: true },
+    { probe: { ...goodProbe, globalToastsEnabled: 0 }, psOk: true },
+    { probe: { ...goodProbe, appShowBanner: 0 }, psOk: true },
+    { probe: { ...goodProbe, setting: 'NoIdentity' }, psOk: true },
+    { probe: { ...goodProbe, shortcut: null, setting: 'Unknown', testMode: true }, psOk: true },
+    { probe: { ...goodProbe, shortcut: null }, psOk: true },
+    { probe: goodProbe, psOk: true, lastDelivery: { ok: false, code: 1, stderr: 'boom' }, failStreak: 3 },
+    { probe: goodProbe, psOk: true, lastDelivery: { ok: false, code: null, timeout: true } },
+    { probe: goodProbe, psOk: true, lastDelivery: { ok: false, code: 3, suppressed: true } },
+    { probe: { ...goodProbe, quns: 6 }, psOk: true, lastDelivery: { ok: true, code: 0 } },
+    { probe: { ...goodProbe, quns: 1 }, psOk: true, lastDelivery: { ok: true, code: 0 } },
+    { probe: { ...goodProbe, protocolOk: false }, psOk: true, lastDelivery: { ok: true, code: 0 } },
+    { probe: { ...goodProbe, protocolTargetExists: false }, psOk: true, lastDelivery: { ok: true, code: 0 } },
+    { probe: { ...goodProbe, protocolTargetCurrent: false }, psOk: true, lastDelivery: { ok: true, code: 0 } },
+    { probe: { ...goodProbe, dshOpenTargetExists: false }, psOk: true, lastDelivery: { ok: true, code: 0 } },
+    { probe: { ...goodProbe, wscriptExists: false }, psOk: true, lastDelivery: { ok: true, code: 0 } },
+    { probe: goodProbe, psOk: true, lastDelivery: null, install: { ok: true } },
+    { probe: goodProbe, psOk: true, lastDelivery: null },
+    { probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0 }, failStreak: 2 },
+    { probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0 } },
+    { probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0, fallback: true } },
+  ]
+  for (const input of cases) {
+    const h = evaluateHealth(input, 'en')
+    assert.ok(!CJK_RE.test(h.title + '\n' + h.hint), '英文分支不得残留 CJK：[' + h.code + '] ' + h.title + ' / ' + h.hint)
+  }
+})
+
+test('zh 路径逐字等价抽样 + en 诊断报告无 CJK 且探针错误码按 locale 显示', () => {
+  const zhDisabled = evaluateHealth({ probe: goodProbe, psOk: true, enabled: false })
+  assert.equal(zhDisabled.title, '通知总开关是关的，现在不会提醒你')
+  const zhWhy = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: { ok: false, code: 1, stderr: 'boom' }, failStreak: 3 })
+  assert.equal(zhWhy.title, '通知发不出去：最近一次发送失败（已连续 3 次）')
+  assert.equal(zhWhy.hint, '底层报错：boom')
+
+  const enHealth = evaluateHealth({ probe: { ...goodProbe, setting: 'DisabledByManifest', error: 'probe-timeout' }, psOk: true }, 'en')
+  const enReport = buildDiagnosticReport({
+    health: enHealth, probe: { ...goodProbe, setting: 'DisabledByManifest', error: 'probe-timeout' },
+    psOk: true, lastDelivery: null, pluginVersion: '0.0.0', failStreak: 0, platform: 'win32', nodeVersion: 'v0',
+  }, 'en')
+  assert.ok(!CJK_RE.test(enReport), '英文诊断报告不得残留 CJK：\n' + enReport)
+  assert.ok(enReport.includes('Probe timed out (did not finish within 20s)'), '探针错误码应按 locale 显示')
+
+  const zhReport = buildDiagnosticReport({
+    health: { code: 'x', level: 'warn', title: '' }, probe: { ...goodProbe, error: 'probe-timeout' },
+    psOk: true, lastDelivery: null,
+  })
+  assert.ok(zhReport.includes('探针报错: 探针超时（20s 内未跑完）'), 'zh 路径探针错误文案逐字不变')
+
+  const urlEn = buildIssueUrl('x', undefined, 'en')
+  assert.ok(decodeURIComponent(urlEn.split('?title=')[1].split('&')[0]).startsWith('[Auto-diagnosis]'), 'issue 标题应按 locale 取词')
 })

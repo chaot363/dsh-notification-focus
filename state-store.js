@@ -2,7 +2,7 @@
 
 // 设计目标（详见 docs/SETTINGS-PERSISTENCE.md）：
 //   1. 绝不 throw：文件损坏、权限不足、路径不对一律回退默认值/当前值；
-//   2. 只存白名单字段（enabled/types/typesMode/sounds/quiet/snoozeUntil/mutedSessions），不存任何凭据；
+//   2. 只存白名单字段（enabled/types/typesMode/sounds/quiet/snoozeUntil/mutedSessions/language），不存任何凭据；
 //   3. 原子写：临时文件 + rename，且写入串行化，不留半截 JSON；
 //   4. 严格 schema：逐字段校验，非法字段单独丢弃，不整份作废；
 //   5. 默认不接入：本模块只提供能力，集成指引写文档，index.js 保持原样。
@@ -10,6 +10,7 @@
 import * as nodeFs from 'node:fs'
 import * as nodePath from 'node:path'
 import { homedir } from 'node:os'
+import { SETTING_VALUES } from './i18n.js'
 
 export const SCHEMA_VERSION = 1
 
@@ -54,6 +55,8 @@ export const DEFAULT_STATE = Object.freeze({
   // B5 系统免打扰（Windows「请勿打扰」）时静音语音/自定义音：默认关；
   // 只门控插件自播的旁路音频，toast 与审批通知不受影响；读取失败一律 fail-open。
   respectSystemDnd: false,
+  // 界面语言设置（i18n P1）：auto=跟随 DSH 全局语言（默认，与旧行为等价），其余为六种手动语言。
+  language: 'auto',
 })
 
 const VOICE_RE = /^[A-Za-z0-9 .()\-]{0,100}$/
@@ -174,6 +177,9 @@ export function validateState(state, now = Date.now()) {
   if (typeof state.ttsVoice === 'string' && VOICE_RE.test(state.ttsVoice)) out.ttsVoice = state.ttsVoice
   // B5：系统免打扰静音开关，默认关；坏值直接丢弃（保持默认关），绝不因坏值变成开
   if (typeof state.respectSystemDnd === 'boolean') out.respectSystemDnd = state.respectSystemDnd
+  // 界面语言（i18n P1）：只接受 auto|六语白名单；非法值（含非字符串）归一为 'auto'（跟随全局，安全回退）。
+  // 缺省（旧文件）不写入 → mergeDefaults 补 'auto'。
+  if (state.language !== undefined) out.language = SETTING_VALUES.includes(state.language) ? state.language : 'auto'
   if (isPlainObject(state.customSounds)) {
     const sounds = {}
     for (const k of VALID_TYPES) {
@@ -211,6 +217,7 @@ export function mergeDefaults(partial) {
     historyEnabled: clean.historyEnabled !== undefined ? clean.historyEnabled : DEFAULT_STATE.historyEnabled,
     mutedSessions: clean.mutedSessions !== undefined ? clean.mutedSessions.slice() : DEFAULT_STATE.mutedSessions.slice(),
     respectSystemDnd: clean.respectSystemDnd !== undefined ? clean.respectSystemDnd : DEFAULT_STATE.respectSystemDnd,
+    language: clean.language !== undefined ? clean.language : DEFAULT_STATE.language,
   }
 }
 

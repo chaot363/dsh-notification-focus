@@ -300,11 +300,14 @@ export function createDndWatcher(options = {}) {
       if (typeof stdout.setEncoding === 'function') {
         try { stdout.setEncoding('utf8') } catch { /* ignore */ }
       }
-      stdout.on('data', (chunk) => onStdoutChunk(chunk))
+      // 只消费“当前子进程”的输出（红队 H-5）：卡死被 kill 后 child 已置 null，
+      // 旧进程管道里迟到的 stdout 不能再被当成有效行（会清零失败计数、误报 active）。
+      stdout.on('data', (chunk) => { if (child !== proc) return; onStdoutChunk(chunk) })
     }
     const stderr = proc.stderr
     if (stderr && typeof stderr.on === 'function') {
       stderr.on('data', (chunk) => {
+        if (child !== proc) return
         try { stderrTail = (stderrTail + String(chunk)).slice(-MAX_STDERR_TAIL) } catch { /* ignore */ }
       })
     }
@@ -326,6 +329,12 @@ export function createDndWatcher(options = {}) {
     start() {
       if (stopped) return false
       if (child) return true
+      // 重启退避期间再 start() 必须先取消待触发的重启（红队 H-4）：否则这里立刻 spawn 一个，
+      // 旧 restartTimer 到点又 spawn 一个，形成双探针且旧子进程无人管理。
+      if (restartTimer) {
+        try { clearTimeoutFn(restartTimer) } catch { /* ignore */ }
+        restartTimer = null
+      }
       consecutiveFailures = 0
       spawnChild()
       return true

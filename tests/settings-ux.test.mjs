@@ -29,8 +29,8 @@ const load = (...names) => new Function(
   names.map(n => extractFn(client, n)).join('\n') + '\nreturn { ' + names.join(', ') + ' };',
 )()
 const {
-  ctlDisabled, canStartInflight, busyMarker, withoutInflight, inflightOf, clampGrace, filterMuteGroups, normalizeTimeInput,
-} = load('ctlDisabled', 'canStartInflight', 'busyMarker', 'withoutInflight', 'inflightOf', 'clampGrace', 'filterMuteGroups', 'normalizeTimeInput')
+  ctlDisabled, canStartInflight, busyMarker, withoutInflight, inflightOf, clampGrace, filterMuteGroups, normalizeTimeInput, deliveryStateLine, filterHistoryItems, selfCheckColor,
+} = load('ctlDisabled', 'canStartInflight', 'busyMarker', 'withoutInflight', 'inflightOf', 'clampGrace', 'filterMuteGroups', 'normalizeTimeInput', 'deliveryStateLine', 'filterHistoryItems', 'selfCheckColor')
 // install 记忆函数引用模块级常量 INSTALL_DISMISSED_KEY，测试里补上同一个字面量（源码守卫另测 key）
 const { installDismissToken, readInstallDismissed, writeInstallDismissed } = new Function(
   "const INSTALL_DISMISSED_KEY = 'dsh-notification.install-dismissed';" +
@@ -176,6 +176,54 @@ test('filterMuteGroups：按工作区/会话名过滤，支持中文与大小写
   assert.deepEqual(filterMuteGroups(GROUPS, 'DSH'), filterMuteGroups(GROUPS, 'dsh'), '大小写不敏感')
 })
 
+test('deliveryStateLine：状态行常驻去向只拼有证据的部分（Tier-1）', () => {
+  assert.equal(deliveryStateLine(null), '')
+  // 数据缺失时也常驻显示（横幅未知/门控关），不再整行消失——用户反馈看不到此行后的修正；
+  // 无证据就是未知（红队 B9），不能声称 Windows 默认值「开」。
+  assert.equal(deliveryStateLine({}), '横幅：未知 · 系统免打扰门控：关 · 上条：还没发过')
+  const full = deliveryStateLine({
+    systemState: { appBanner: true, globalToasts: true },
+    dnd: { active: false },
+    lastDelivery: { ok: true, at: Date.UTC(2026, 11, 13, 3, 32) },
+  })
+  assert.ok(full.includes('横幅：开'), full)
+  assert.ok(full.includes('系统免打扰：关'), full)
+  assert.ok(full.includes('上条：已投递'), full)
+  // 红队 M29：globalToasts=true 时绝不能说「全局通知：关」（条件取反会被抓住）
+  assert.equal(full.includes('全局通知'), false, 'globalToasts=true 不应出现全局通知告警：' + full)
+  assert.ok(deliveryStateLine({ systemState: { globalToasts: false } }).includes('全局通知：关'), 'globalToasts=false 必须告警')
+  const bad = deliveryStateLine({ systemState: { appBanner: false }, lastDelivery: { ok: false, timeout: true, at: Date.UTC(2026, 11, 13, 3, 32) } })
+  assert.ok(bad.includes('横幅：关') && bad.includes('超时失败'), bad)
+  const supp = deliveryStateLine({ lastDelivery: { ok: false, suppressed: true } })
+  assert.ok(supp.includes('被系统拒绝'), supp)
+  const unknownDnd = deliveryStateLine({ dnd: { active: null } })
+  assert.ok(unknownDnd.includes('系统免打扰：未知'), unknownDnd)
+  assert.ok(client.includes('deliveryStateLine(state.selfCheck)'), '渲染处必须调用状态行纯函数')
+  assert.ok(client.includes("setAttribute('data-role', 'delivery')"), '浮动横幅必须带去向行')
+  // 评审成套配色：主按钮黑白反色令牌（浅黑深白，与 DSH 原生一致）、状态次级按钮描边式、重试钮有样式
+  assert.ok(client.includes('background:var(--dsw-alias-label-primary,#0f1115)'), '主按钮必须是中性反色令牌而非饱和蓝')
+  assert.ok(client.includes("className: 'dshnotify-save', disabled: ctlDisabled('primary'"), '状态行主操作保持主按钮（与其余次级拉开层级）')
+  assert.ok(client.includes('.dshnotify-savebar-retry{'), '保存条重试按钮必须有样式规则')
+  assert.ok(client.includes('dshnotify-statusdot'), '状态色必须是小圆点而非整段绿字（评审）')
+  assert.ok(client.includes('dshnotify-save-plain'), '状态行动作按钮必须是次级样式（评审）')
+  assert.ok(client.includes('render(d.health, d)'), '横幅轮询必须把整份 payload 交给渲染（去向行数据源）')
+})
+
+test('filterHistoryItems：类型/关键词筛选（Tier-1），空筛选原样透传', () => {
+  const items = [
+    { kind: 'success', title: '任务完成 · DSH', subtitle: '一轮结束', sessionId: 's1' },
+    { kind: 'approval', title: '需要批准 · Bash', subtitle: '将执行命令', sessionId: 's2' },
+    { kind: 'error', title: '出错 · Docs', subtitle: '登录失效', sessionId: 's3' },
+  ]
+  assert.deepEqual(filterHistoryItems(items, 'all', ''), items)
+  assert.deepEqual(filterHistoryItems(items, 'approval', '').map(i => i.kind), ['approval'])
+  assert.deepEqual(filterHistoryItems(items, '', 'docs').map(i => i.kind), ['error'], '标题大小写不敏感')
+  assert.deepEqual(filterHistoryItems(items, '', 'S2').map(i => i.kind), ['approval'], '会话 id 可搜')
+  assert.deepEqual(filterHistoryItems(items, 'success', '登录'), [], '类型与关键词同时命中才保留')
+  assert.deepEqual(filterHistoryItems(null, 'all', ''), [])
+  assert.ok(client.includes("filterHistoryItems(state.historyItems, state.historyKindFilter, state.historyQuery)"), '渲染处必须走纯函数过滤')
+})
+
 test('normalizeTimeInput：H:mm/HH:mm/HHmm 归一化，非法回空（自绘时间输入）', () => {
   assert.equal(normalizeTimeInput('9:30'), '09:30')
   assert.equal(normalizeTimeInput('9:5'), '09:05', '分钟一位也要归一化（体验官 P3-2）')
@@ -205,7 +253,8 @@ test('保存反馈条：wrap 顶层 sticky top，旧的页底 sticky 必须消�
   assert.ok(client.includes("className: 'dshnotify-savebar'"), '反馈条节点必须存在')
   assert.ok(client.includes('position:sticky;top:0'), 'CSS 必须是 sticky top（不是 bottom）')
   assert.ok(client.includes("role: 'status'"), '反馈条要可被读屏识别')
-  assert.ok(client.includes("state.saveError || state.stickyNote || state.autoStatus || '设置改动会自动保存'"), '三态文案（+stickyNote 常驻态，体验官 P3-4）')
+  // i18n（2026-12-16）：缺省文案走词表 key（zh 值 '设置改动会自动保存' 在 STRINGS_UI）
+  assert.ok(client.includes("state.saveError || state.stickyNote || state.autoStatus || tUi('ui.savebar.default')"), '三态文案（+stickyNote 常驻态，体验官 P3-4）')
   assert.ok(!/position:\s*'sticky',\s*bottom:\s*0/.test(client), '旧的页底 sticky（无效实现）必须删除')
   assert.ok(client.includes('}, 2500)'), '成功反馈 2.5s 自动隐')
 })
@@ -230,10 +279,10 @@ test('历史：空态 + 明示最近 20 条/200 条/7 天 + 显示更多', () =>
   assert.ok(client.includes('state.historyShown'), '分页展示条数要可增')
 })
 
-test('免打扰：过滤框 + 全部收起，默认折叠语义与既有断言不冲突', () => {
+test('免打扰：过滤框 + 收起全部对话，默认折叠语义与既有断言不冲突', () => {
   assert.ok(client.includes('搜索工作区或会话名'), '过滤输入框')
-  assert.ok(client.includes('全部收起'), '一键收起按钮')
-  assert.ok(client.includes('filterMuteGroups(listMuteSessions(), state.muteFilter)'), '过滤必须走纯函数')
+  assert.ok(client.includes('收起全部对话'), '一键收起全部对话按钮（评审改名：收的是对话不是工作区）')
+  assert.ok(client.includes('filterMuteGroups(allGroups, state.muteFilter)'), '过滤必须走纯函数')
   assert.ok(client.includes('暂未获取到会话'), '原有空态文案保留（per-session-mute 测试依赖）')
   assert.ok(client.includes('没有匹配的工作区或会话'), '过滤无命中要单独提示')
   assert.ok(client.includes('writeMuteExpanded({})'), '全部收起要清空展开记忆')
@@ -270,7 +319,8 @@ test('D2：请求生命周期用 inflight 集合，start/finish 都只动自己�
   for (const [kind, ms] of [['export', '30000'], ['test', '90000'], ['report', '90000']]) {
     assert.ok(client.includes("startInflight('" + kind + "', " + ms), kind + ' 必须有独立看门狗 ' + ms)
   }
-  assert.ok(client.includes("startInflight('primary', 60000, '自检超时"), '主按钮修复路径 60s 看门狗')
+  // i18n（2026-12-16）：超时文案走词表 key（zh 值 '自检超时，请完全退出 DSH 后重试' 在 STRINGS_UI）
+  assert.ok(client.includes("startInflight('primary', 60000, tUi('ui.timeout.selfcheck')"), '主按钮修复路径 60s 看门狗')
   assert.ok(!/\[state\.busy\]/.test(client), '旧的 busy effect 兜底必须删除')
 })
 
@@ -329,4 +379,69 @@ test('B10：设置文件损坏 → 两处入口共用的设置页显示常驻提
   assert.ok(client.includes('role: \'status\''), '提示要能被读屏识别')
   const hits = (client.match(/settingsLoadFailure/g) || []).length
   assert.ok(hits >= 4, '初始 state / GET 合并 / 保存成功清除 / 渲染 四处都要处理，实际 ' + hits)
+})
+
+// ── 发布后遗留排查（2026-12-16）：F7/F8/F11/F13 客户端侧 ─────────────────────
+test('F11：selfCheckColor 兜底链最终默认 warn（不再默认绿），health/level 优先不变', () => {
+  const WARN = 'var(--dsw-alias-state-warn-primary,#b26a00)'
+  const OK = 'var(--dsw-alias-state-success-primary,#1a7f37)'
+  assert.equal(selfCheckColor({}), WARN, 'health 与 level 都缺失时必须落 warn，不得默认绿')
+  assert.equal(selfCheckColor({ health: {}, level: undefined }), WARN)
+  assert.equal(selfCheckColor({ level: 'ok' }), OK, 'sc.level=ok 仍绿（兜底链第二级不变）')
+  assert.equal(selfCheckColor({ health: { level: 'ok' }, level: 'error' }), OK, 'health.level 优先于 sc.level')
+  assert.equal(selfCheckColor(null), 'inherit')
+  assert.ok(client.includes("const level = (sc.health && sc.health.level) || sc.level || 'warn'"), '源码兜底链必须钉死为 warn')
+  assert.ok(!client.includes("|| sc.level || 'ok'"), '旧默认绿必须消失')
+})
+
+test('F13：deliveryStateLine quietNow=true 时拼「静音时段：生效中」段，false/缺失不拼（与免打扰门控段并存）', () => {
+  const on = deliveryStateLine({ quietNow: true })
+  assert.ok(on.includes('静音时段：生效中'), on)
+  assert.ok(on.includes('系统免打扰门控：关'), '门控段必须仍在、不得混淆：' + on)
+  assert.ok(!deliveryStateLine({ quietNow: false }).includes('静音时段'), 'quietNow=false 不得显示静音时段段')
+  assert.ok(!deliveryStateLine({}).includes('静音时段'), '缺 quietNow 不得显示')
+})
+
+test('F7：重新检查走 POST REPAIR 强制自检→拉 /status，「已重新检查」只在 repair 回执后，失败走 recheckFailed', () => {
+  const checkStart = client.indexOf("if (primary.kind === 'check')")
+  assert.ok(checkStart >= 0, '找不到重新检查分支')
+  const checkEnd = client.indexOf("if (primary.kind === 'test')", checkStart)
+  const seg = client.slice(checkStart, checkEnd)
+  assert.ok(seg.includes('fetch(REPAIR_ROUTE'), '重新检查必须先 POST REPAIR_ROUTE')
+  assert.ok(seg.indexOf('fetch(REPAIR_ROUTE') < seg.indexOf('fetch(STATUS_ROUTE'), '必须 repair 在前、/status 拉取在后')
+  assert.ok(seg.includes('method: \'POST\''), 'repair 必须 POST')
+  assert.ok(seg.includes("tUi('ui.status.recheckFailed')"), 'repair 失败必须显示 recheckFailed')
+  assert.ok(seg.indexOf("tUi('ui.status.rechecked')") > seg.indexOf('fetch(REPAIR_ROUTE'), '已重新检查文案只能出现在 repair 之后')
+  assert.ok(seg.includes("finishInflight('primary'"), 'busy 必须保持到回执才 finish')
+})
+
+test('F8：两处历史拉取都读 readFailed；清空按 persisted=false 保留列表并提示 clearFailed', () => {
+  const rfHits = (client.match(/d\.readFailed === true/g) || []).length
+  assert.ok(rfHits >= 2, '挂载拉取 + refreshHistory 两处都要读 readFailed，实际 ' + rfHits)
+  assert.ok(client.includes('historyReadFailed: false'), '初始 state 要有 historyReadFailed')
+  assert.ok(client.includes("state.historyReadFailed ? tUi('ui.history.readFailedNotice') : tUi('ui.history.empty')"),
+    '空列表且 readFailed 时须显示告警行而非空态文案')
+  const clearStart = client.indexOf("body: JSON.stringify({ op: 'clear' })")
+  assert.ok(clearStart >= 0, '找不到清空历史请求')
+  const clearSeg = client.slice(clearStart, clearStart + 900)
+  assert.ok(clearSeg.includes('d.persisted === false'), '清空必须等待并检查 persisted')
+  assert.ok(clearSeg.includes("tUi('ui.history.clearFailed')"), 'persisted=false 必须提示 clearFailed')
+  const falseBranch = clearSeg.slice(clearSeg.indexOf('d.persisted === false'), clearSeg.indexOf('historyItems: []'))
+  assert.ok(!falseBranch.includes('historyItems: []'), 'persisted=false 分支绝不能先清空列表')
+})
+
+test('F13：settingsApplyFailed / firstRunWriteFailed 在状态行区域各显常驻提示（status 与 config 两源）', () => {
+  assert.ok(client.includes("tUi('ui.loadFailure.applyFailed')"), '状态行须渲染 applyFailed 提示')
+  assert.ok(client.includes("tUi('ui.firstRunWriteFailed')"), '状态行须渲染 firstRunWriteFailed 提示')
+  assert.ok(client.includes('state.selfCheck.settingsApplyFailed === true'), '须读 status payload 的 settingsApplyFailed')
+  assert.ok(client.includes('state.selfCheck.firstRunWriteFailed === true'), '须读 status payload 的 firstRunWriteFailed')
+  assert.ok(client.includes('state.settingsApplyFailed === true'), '须读 config 快照的 settingsApplyFailed')
+  assert.ok(client.includes('state.firstRunWriteFailed === true'), '须读 config 快照的 firstRunWriteFailed')
+})
+
+test('F13：snooze 行到期后 +1s 自动重渲染定时器，卸载清理在位', () => {
+  assert.ok(client.includes('const snoozeTimer = React.useRef(null)'), 'snooze 定时器须用 ref 持有（沿用既有 timer 模式）')
+  assert.ok(client.includes('}, [state.snoozeUntil])'), '到期刷新 effect 须以 snoozeUntil 为依赖')
+  assert.ok(client.includes('Math.max(0, until - Date.now()) + 1000'), '须在到期后 +1s 触发')
+  assert.ok(client.includes('if (snoozeTimer.current) clearTimeout(snoozeTimer.current)'), '卸载/清理须清 snooze 定时器')
 })

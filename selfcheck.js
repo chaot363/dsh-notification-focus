@@ -5,7 +5,8 @@
 
 // Windows NotificationSetting 的真实枚举名集中放在 health.js，避免两处各写一份再漂移
 // （2026-11-30：旧代码把 DisabledByManifest 拼成 DisabledForManifest，漏判就是这么来的）。
-import { DISABLED_SETTINGS, NOTIFICATION_SETTINGS, isKnownSetting } from './health.js'
+import { DISABLED_SETTINGS, NOTIFICATION_SETTINGS, isKnownSetting, localizeProbeError } from './health.js'
+import { th } from './i18n.js'
 
 /**
  * 解析 install-aumid.ps1 的标准输出。
@@ -157,10 +158,28 @@ export function shouldReprobePowerShell({ psOk = null, psOkAt = 0, now = Date.no
 }
 
 /**
+ * 身份探针失败（mode='none' 且 matched='probe-failed'）后要不要重新解析一次。
+ * 背景（F2）：探针在系统忙时超时/无 JSON 会把身份定格成 none，ensureIdentity
+ * 开头 `mode !== 'unknown'` 直接早退，本进程再不重探——只能重启 DSH。
+ * 策略与 shouldReprobePowerShell 同构：只有“探针失败型 none”才可重探，且须距上次
+ * 解析超过 minIntervalMs（默认 30s）；探针成功选出的 own/host/none（matched 非
+ * probe-failed）永不重探，成功路径行为不变。
+ * @param {{mode?: string, matched?: string, resolvedAt?: number, now?: number, minIntervalMs?: number}} opts
+ */
+export function shouldReprobeIdentity({ mode = '', matched = '', resolvedAt = 0, now = Date.now(), minIntervalMs = 30000 } = {}) {
+  if (String(mode || '') !== 'none') return false
+  if (String(matched || '') !== 'probe-failed') return false
+  const last = Number(resolvedAt)
+  const at = Number(now)
+  if (!Number.isFinite(last) || !Number.isFinite(at)) return false
+  return at - last > minIntervalMs
+}
+
+/**
  * 把探针结果 + 修复结果说成一句人话（给设置页直接显示，用户不用问"怎么开始用"）。
  * 返回 { ok, level, text, hint }
  */
-export function describeSelfCheck(state, repair) {
+export function describeSelfCheck(state, repair, locale = 'zh') {
   const s = state || {}
   const r = repair || {}
   const setting = String(s.setting || 'Unknown')
@@ -169,22 +188,22 @@ export function describeSelfCheck(state, repair) {
   if (setting === 'DisabledForApplication') {
     return {
       ok: false, level: 'error',
-      text: 'Windows 已关闭本应用的通知，所以一条都不会弹',
-      hint: '打开「设置 → 系统 → 通知」，找到 DSH，把开关打开；然后点「重新检查」',
+      text: th(locale, 'host.selfcheck.appDisabled.text'),
+      hint: th(locale, 'host.selfcheck.appDisabled.hint'),
     }
   }
   if (setting === 'DisabledForUser') {
     return {
       ok: false, level: 'error',
-      text: 'Windows 的「通知」总开关被关了，所有应用都不会弹',
-      hint: '打开「设置 → 系统 → 通知」，把最上面的总开关打开，然后点「重新检查」',
+      text: th(locale, 'host.selfcheck.userDisabled.text'),
+      hint: th(locale, 'host.selfcheck.userDisabled.hint'),
     }
   }
   if (setting === 'DisabledByGroupPolicy') {
     return {
       ok: false, level: 'error',
-      text: '组策略关掉了通知（公司或学校的电脑常见），插件无法绕过',
-      hint: '让 IT 放开「通知」策略，或换一台没有被策略限制的电脑',
+      text: th(locale, 'host.selfcheck.groupPolicy.text'),
+      hint: th(locale, 'host.selfcheck.groupPolicy.hint'),
     }
   }
   if (setting === NOTIFICATION_SETTINGS.DISABLED_BY_MANIFEST) {
@@ -192,33 +211,33 @@ export function describeSelfCheck(state, repair) {
     // 对未打包应用，重新注册身份通常能解决；所以不再说"链路正常"，而是指到修复/导出。
     return {
       ok: false, level: 'error',
-      text: '系统以「应用清单不允许」为由拒绝了通知（' + setting + '）',
-      hint: '点「自动修复」重新注册一次通知身份；仍不行就点「导出诊断」把报告发给作者',
+      text: th(locale, 'host.selfcheck.manifest.text', { setting }),
+      hint: th(locale, 'host.selfcheck.manifest.hint'),
     }
   }
   // 兜底：未来 Windows 新增枚举值时，绝不能落进最后的"链路正常"分支（P0-1 的同类风险）。
   if (!isKnownSetting(setting)) {
     return {
       ok: false, level: 'error',
-      text: '系统以未知原因拒绝了通知（' + setting + '）',
-      hint: '点「自动修复」重新注册一次通知身份；若仍不行，点「导出诊断」把报告发给作者',
+      text: th(locale, 'host.selfcheck.unknownSetting.text', { setting }),
+      hint: th(locale, 'host.selfcheck.unknownSetting.hint'),
     }
   }
   if (s.error && !s.protocolOk && !s.shortcut) {
-    return { ok: false, level: 'warn', text: '自检没跑通：' + String(s.error).slice(0, 120), hint: '可以手动跑插件目录里的 diagnose.ps1 收集证据' }
+    return { ok: false, level: 'warn', text: th(locale, 'host.selfcheck.error.text', { error: String(localizeProbeError(s.error, locale)).slice(0, 120) }), hint: th(locale, 'host.selfcheck.error.hint') }
   }
   if (!s.shortcut) {
     return {
       ok: false, level: 'error',
-      text: '通知身份还没注册（Windows 会静默丢弃通知）',
-      hint: replacedText(repaired, 'AUMID') || '点「自动修复」注册一次即可',
+      text: th(locale, 'host.selfcheck.noShortcut.text'),
+      hint: replacedText(repaired, 'AUMID', locale) || th(locale, 'host.selfcheck.hintRegister'),
     }
   }
   if (!s.protocolOk) {
     return {
       ok: false, level: 'warn',
-      text: '通知能弹，但点通知正文和按钮不会有反应（协议没注册）',
-      hint: replacedText(repaired, 'protocol') || '点「自动修复」注册一次即可',
+      text: th(locale, 'host.selfcheck.noProtocol.text'),
+      hint: replacedText(repaired, 'protocol', locale) || th(locale, 'host.selfcheck.hintRegister'),
     }
   }
   // 协议键还在、字符串也匹配，但注册时写入的绝对路径已不存在（升级/移动目录后的典型现场）：
@@ -226,35 +245,35 @@ export function describeSelfCheck(state, repair) {
   if (s.protocolTargetExists === false) {
     return {
       ok: false, level: 'warn',
-      text: '通知能弹，但点通知正文和按钮不会有反应（协议指向的文件已不存在）',
-      hint: replacedText(repaired, 'protocol') || '点「自动修复」重新注册一次协议即可',
+      text: th(locale, 'host.selfcheck.protocolTargetMissing.text'),
+      hint: replacedText(repaired, 'protocol', locale) || th(locale, 'host.selfcheck.protocolTargetMissing.hint'),
     }
   }
   if (s.protocolTargetCurrent === false) {
     return {
       ok: false, level: 'warn',
-      text: '通知能弹，但点通知正文和按钮会跑旧版处理器（协议指向的不是当前插件目录）',
-      hint: replacedText(repaired, 'protocol') || '点「自动修复」把协议重新注册到当前插件目录即可',
+      text: th(locale, 'host.selfcheck.protocolTargetStale.text'),
+      hint: replacedText(repaired, 'protocol', locale) || th(locale, 'host.selfcheck.protocolTargetStale.hint'),
     }
   }
   if (setting === 'Unknown') {
     // 刚注册的身份，Windows 的判定要等第一条通知才落定：如实说，别假装已确认
     return {
       ok: true, level: 'ok',
-      text: '通知身份已注册（系统要在第一条通知之后才给出最终判定）',
-      hint: repaired.length ? '（本次已自动修复：' + repaired.join('、') + '）点「发送测试通知」确认' : '点「发送测试通知」确认',
+      text: th(locale, 'host.selfcheck.unknownOk.text'),
+      hint: repaired.length ? th(locale, 'host.selfcheck.hintRepairedTest', { list: repaired.join(th(locale, 'host.selfcheck.listSep')) }) : th(locale, 'host.selfcheck.hintTest'),
     }
   }
   return {
     ok: true, level: 'ok',
-    text: '通知链路正常：身份已注册，系统允许弹窗',
-    hint: repaired.length ? '（本次已自动修复：' + repaired.join('、') + '）' : '',
+    text: th(locale, 'host.selfcheck.healthy.text'),
+    hint: repaired.length ? th(locale, 'host.selfcheck.hintRepaired', { list: repaired.join(th(locale, 'host.selfcheck.listSep')) }) : '',
   }
 }
 
-function replacedText(done, kind) {
-  if (kind === 'AUMID' && done.includes('aumid')) return '已自动注册，若仍不弹请重启 DSH'
-  if (kind === 'protocol' && done.includes('protocol')) return '已自动注册，现在点通知应该能回来了'
+function replacedText(done, kind, locale = 'zh') {
+  if (kind === 'AUMID' && done.includes('aumid')) return th(locale, 'host.selfcheck.replacedAumid')
+  if (kind === 'protocol' && done.includes('protocol')) return th(locale, 'host.selfcheck.replacedProtocol')
   return ''
 }
 

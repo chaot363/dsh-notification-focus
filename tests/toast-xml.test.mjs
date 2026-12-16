@@ -57,8 +57,10 @@ test('default: no actions element, XML unchanged in shape', () => {
 
 test('sticky: approval toasts ask the platform to stay on screen', () => {
   const xml = runXml({ DSH_TOAST_STICKY: '1' })
-  assert.ok(xml.includes('scenario="reminder"'), 'reminder keeps the toast on screen until handled')
-  assert.ok(xml.includes('duration="long"'), 'long duration is the fallback when reminder is ignored')
+  assert.ok(xml.includes('scenario="reminder"'), 'reminder retained as legacy hint (ignored without background activation)')
+  assert.ok(xml.includes('duration="long"'), 'long duration (about 25s) is the effective stay cap')
+  assert.ok(xml.includes('useButtonStyle="true"'), 'button styles enabled (reject=Critical)')
+  assert.ok(TOAST_SCRIPT.includes('$toast.ExpiresOnReboot = $true'), 'stale toasts cleared on reboot')
 })
 
 test('non-sticky toasts keep the default toast element', () => {
@@ -69,7 +71,7 @@ test('non-sticky toasts keep the default toast element', () => {
 
 test('click-back: CLICK=1 produces launch=dsh://open, audio is present', () => {
   const xml = runXml({ DSH_TOAST_CLICK: '1' })
-  assert.ok(xml.includes('<toast activationType="protocol" launch="dsh://open">'),
+  assert.ok(xml.includes('activationType="protocol" launch="dsh://open"'),
     'launch attribute must survive PS 5.1 decoding (BOM fix)')
   assert.ok(xml.includes('<audio src="ms-winsoundevent:'))
 })
@@ -180,6 +182,9 @@ test('退出码 3 = 系统明确拒发的确定性失败（deliver 不回退兜�
   assert.ok(body.includes('suppressed'), 'lastDelivery 要记录 suppressed（诊断能看出是系统拒发）')
   assert.ok(!body.includes('TOAST_SCRIPT_BASIC'), 'deliver 不得回退兜底脚本掩盖确定性失败')
   // 「发送测试通知」也要如实说"Windows 拒绝了"，不能写成"调用成功了"
-  assert.ok(src.includes('Windows 明确拒绝了通知'), '/test 的 note 要说明是系统拒发')
+  // （P2-2 改版：zh 字面量移入 i18n.js 词表，index.js 按生效语言取词，见报告偏离）
+  const i18nSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'i18n.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(i18nSrc.includes('Windows 明确拒绝了通知'), '/test 的 note 要说明是系统拒发（zh 词表逐字保留）')
+  assert.ok(src.includes("'host.test.noteRejected'"), "/test 的 note 应按生效语言取词")
 })
 

@@ -126,7 +126,8 @@ test('自绘下拉：提示音选中仍触发 previewSound，且不阻塞 UI / �
   assert.ok(!client.includes('await previewSound'), '试听不能阻塞界面')
   // 选中只改自己的字段 + 关闭弹层 + 标记未保存，自动保存逻辑不变
   assert.ok(client.includes('{ ...s, sounds: { ...s.sounds, [kind]: sound }, openSelect: null, saved: false, previewNote: note }'), '提示音选中必须走原 setState 形状（+试听反馈 previewNote，体验官 P3-3）')
-  assert.ok(client.includes("{ ...s, ttsVoice: voice, openSelect: null, saved: false, previewNote: '已保存播报音色：'"), 'TTS 选中必须走原 setState 形状（+音色反馈）')
+  // i18n（2026-12-16）：音色反馈文案走词表 key（zh 值 '已保存播报音色：{voice}' 在 STRINGS_UI）；setState 形状不变
+  assert.ok(client.includes("{ ...s, ttsVoice: voice, openSelect: null, saved: false, previewNote: tUi('ui.voice.saved', { voice: voice || tUi('ui.voice.systemDefault') }) }"), 'TTS 选中必须走原 setState 形状（+音色反馈）')
   assert.ok(!client.includes('额外触发保存'), '不应额外触发保存')
 })
 

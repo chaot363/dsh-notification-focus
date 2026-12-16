@@ -9,6 +9,8 @@
 //     2) 证据面（最近一次真实投递的成败、连续失败次数、能不能 spawn PowerShell）
 //   并且给每个状态配一句人话 + 一个能点的动作，用户不需要来问人。
 
+import { th } from './i18n.js'
+
 /** SHQueryUserNotificationState 的枚举名（探针里的 qunsName 用同一套字符串） */
 export const QUNS_NAMES = {
   1: 'NOT_PRESENT',       // 屏幕锁着 / 会话无人
@@ -65,6 +67,34 @@ export function isKnownGoodSetting(setting) {
   return isKnownSetting(s) && !DISABLED_SETTINGS.includes(s) && s !== 'NoIdentity'
 }
 
+/**
+ * 从投递脚本的 stderr（`toast suppressed by Windows: Setting=X`）抠出 Windows
+ * 当次拒发时报的 Setting 值；抠不到返回 null。探针的 setting 可能缓存或未
+ * 判定（Unknown），而这行 stderr 是投递那一刻 WinRT 的现值，才是拒发的真因
+ *（issue #3：探针 Unknown + stderr=DisabledForUser 时旧代码把 Unknown 写进界面）。
+ */
+export function parseSuppressedSetting(stderr) {
+  const m = String(stderr || '').match(/Setting=([A-Za-z]+)/)
+  return m ? m[1] : null
+}
+
+/**
+ * 合成探针态的 error 哨兵码 → 显示文案（P1 第二批）。
+ * index.js 合成 state 时只写语言中立的码（probe-timeout / autoreg-disabled /
+ * powershell-blocked），用户可见处（selfcheck 文案、诊断报告、status.error）
+ * 统一经此按当时 locale 取词；未知 error（外部脚本原文/动态信息）原样透传。
+ */
+const PROBE_ERROR_KEYS = Object.freeze({
+  'probe-timeout': 'host.selfcheck.errorProbeTimeout',
+  'autoreg-disabled': 'host.selfcheck.errorAutoregDisabled',
+  'powershell-blocked': 'host.selfcheck.errorPowershellBlocked',
+})
+export function localizeProbeError(error, locale = 'zh') {
+  if (error === null || error === undefined || error === '') return error
+  const key = Object.prototype.hasOwnProperty.call(PROBE_ERROR_KEYS, String(error)) ? PROBE_ERROR_KEYS[String(error)] : undefined
+  return key ? th(locale, key) : error
+}
+
 /** 动作 id（client 据此渲染按钮） */
 export const ACTIONS = {
   REPAIR: 'repair',      // 补注册（缺身份/缺协议）
@@ -85,9 +115,21 @@ export const ACTIONS = {
  * @param {boolean} input.enabled      插件总开关
  * @returns {{level:'ok'|'warn'|'error', code:string, title:string, hint:string, actions:string[]}}
  */
-export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enabled = true, install = null }) {
+export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enabled = true, install = null }, locale = 'zh') {
   const p = probe || {}
   const setting = String(p.setting || 'Unknown')
+  // 投递被拒时 stderr 里的 Setting 是投递那一刻的真值（issue #3）：探针
+  // Unknown（或缓存成 Enabled）时旧代码拿探针值拼 hint、还只给 test/export；
+  // 命中已知禁用枚举时让它走下面对应的 os_disabled_* 分支（动作与文案不变）。
+  const isSuppressedDeliveryRecord = Boolean(lastDelivery && (lastDelivery.suppressed || lastDelivery.code === 3))
+  const suppressedSettingRaw = isSuppressedDeliveryRecord
+    ? (parseSuppressedSetting(lastDelivery.stderr || lastDelivery.stderrTail || '')
+      || parseSuppressedSetting(lastDelivery.suppressedSetting || '')
+      || (DISABLED_SETTINGS.includes(String(lastDelivery.suppressedSetting || '')) ? String(lastDelivery.suppressedSetting) : null))
+    : null
+  const suppressedDisabledSetting = suppressedSettingRaw && DISABLED_SETTINGS.includes(suppressedSettingRaw)
+    ? suppressedSettingRaw : null
+  const effectiveSetting = suppressedDisabledSetting || setting
   const hasShortcut = Boolean(p.shortcut)
   const protocolOk = Boolean(p.protocolOk)
   // 探针给的是 JSON 数字，这里再 Number() 一次：万一中间层把 6 写成 "6"，判定不能漏。
@@ -96,27 +138,16 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
 
   if (!enabled) {
     return {
-      level: 'warn', code: 'disabled', title: '通知总开关是关的，现在不会提醒你',
-      hint: '打开上面的「启用通知提醒」即可', actions: [],
+      level: 'warn', code: 'disabled', title: th(locale, 'host.health.disabled.title'),
+      hint: th(locale, 'host.health.disabled.hint'), actions: [],
     }
   }
   // —— 配置面：这些不修就永远发不出去 ——
   if (psOk === false) {
     return {
       level: 'error', code: 'powershell_blocked',
-      title: '系统不允许插件调用 PowerShell，通知发不出去',
-      hint: '可能是执行策略被组策略强制（AllSigned/Restricted）、安全软件/AppLocker 拦截脚本，或 PowerShell 被移除。把本插件的 powershell.exe 与脚本目录加白后点「重新检查」',
-      actions: [ACTIONS.TEST, ACTIONS.EXPORT],
-    }
-  }
-  // 探针超时（notify-state.ps1 在 20s 内没跑完）≠ 身份未注册：开始菜单很大 / 机器慢 / 杀软扫描时
-  // 正常机器也会超时。旧逻辑把它当成 shortcut:null 的合成 state → 报"身份还没注册、点自动修复"，
-  // 用户被引向一个永远不会成功的修复（2026-11-30 用户模拟复核 P1-4）。这里单列一级，只说"没测完"。
-  if (p.timedOut === true) {
-    return {
-      level: 'warn', code: 'selfcheck_timeout',
-      title: '自检超时，没能在限定时间内读完通知状态',
-      hint: '开始菜单很大或机器较慢时可能超时，通知未必有问题。点「重新检查」再试一次；反复超时请点「导出诊断」',
+      title: th(locale, 'host.health.psBlocked.title'),
+      hint: th(locale, 'host.health.psBlocked.hint'),
       actions: [ACTIONS.TEST, ACTIONS.EXPORT],
     }
   }
@@ -126,46 +157,37 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   if (p.explorerInSession === false) {
     return {
       level: 'error', code: 'no_desktop_session',
-      title: '这个会话没有桌面（找不到 explorer），Windows 无处显示通知',
-      hint: '常见于：以服务方式启动、远程会话已断开、Windows Server 无桌面体验。请在有桌面的登录会话里运行 DSH',
+      title: th(locale, 'host.health.noDesktop.title'),
+      hint: th(locale, 'host.health.noDesktop.hint'),
       actions: [ACTIONS.EXPORT],
     }
   }
-  // PowerShell 受限语言模式：注册脚本会被拒绝；注册表那条路仍可用，所以只是警告
-  if (String(p.languageMode || '') === 'ConstrainedLanguage') {
-    return {
-      level: 'warn', code: 'ps_constrained',
-      title: 'PowerShell 处于受限语言模式，配置脚本可能被拒绝',
-      hint: '插件会用 reg.exe 直接改注册表绕开一部分；若仍失败，需要管理员放开 AppLocker/策略',
-      actions: [ACTIONS.TEST, ACTIONS.EXPORT],
-    }
-  }
-  if (setting === 'DisabledForApplication' || p.appEnabled === 0) {
+  if (effectiveSetting === 'DisabledForApplication' || p.appEnabled === 0) {
     // 这个开关就在 HKCU 下，属于本用户权限内的事：**插件自己改**，不用用户去设置页找。
     return {
       level: 'error', code: 'os_disabled_app',
-      title: 'Windows 把「DSH」这个应用的通知关掉了',
-      hint: '点「自动修复」由插件直接打开这个开关（只改 HKCU，不需要管理员）',
+      title: th(locale, 'host.health.osApp.title'),
+      hint: th(locale, 'host.health.osApp.hint'),
       actions: [ACTIONS.REPAIR],
     }
   }
-  if (setting === NOTIFICATION_SETTINGS.DISABLED_BY_GROUP_POLICY) {
+  if (effectiveSetting === NOTIFICATION_SETTINGS.DISABLED_BY_GROUP_POLICY) {
     // 组策略在 HKLM，改它要管理员——插件不动，只说明白
     return {
       level: 'error', code: 'os_disabled_policy',
-      title: '系统层面禁止了通知（' + setting + '）',
-      hint: '公司/学校电脑常见，需要 IT 放开策略；个人电脑可检查「设置 → 系统 → 通知」顶部开关',
+      title: th(locale, 'host.health.osPolicy.title', { setting: effectiveSetting }),
+      hint: th(locale, 'host.health.osPolicy.hint'),
       actions: [ACTIONS.OPEN_SETTINGS, ACTIONS.EXPORT],
     }
   }
-  if (setting === NOTIFICATION_SETTINGS.DISABLED_BY_MANIFEST) {
+  if (effectiveSetting === NOTIFICATION_SETTINGS.DISABLED_BY_MANIFEST) {
     // "应用清单不允许"对未打包应用通常等价于"身份没被 Windows 完整识别"：重新注册自己的身份
     // 是有意义的动作，所以给 REPAIR（与 selfcheck.decideRepairs 的可修复判断保持一致），
     // 而不是像组策略那样只给"去设置页看看"。修不好再靠 EXPORT 把证据交出去。
     return {
       level: 'error', code: 'os_disabled_manifest',
-      title: '系统以「应用清单不允许」为由拒绝了通知（' + setting + '）',
-      hint: '点「自动修复」重新注册一次通知身份；仍不行请点「导出诊断」把报告发给作者',
+      title: th(locale, 'host.health.osManifest.title', { setting: effectiveSetting }),
+      hint: th(locale, 'host.health.osManifest.hint'),
       actions: [ACTIONS.REPAIR, ACTIONS.EXPORT],
     }
   }
@@ -174,17 +196,17 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   if (!isKnownSetting(setting)) {
     return {
       level: 'error', code: 'os_disabled_unknown',
-      title: '系统以未知原因拒绝了通知（' + setting + '）',
-      hint: '点「自动修复」重新注册一次通知身份；若仍不行，点「导出诊断」把报告发给作者',
+      title: th(locale, 'host.health.osUnknown.title', { setting }),
+      hint: th(locale, 'host.health.osUnknown.hint'),
       actions: [ACTIONS.REPAIR, ACTIONS.EXPORT],
     }
   }
-  if (setting === 'DisabledForUser') {
+  if (effectiveSetting === 'DisabledForUser') {
     // 全局总开关：影响整机所有应用，不静默改；给一键修复按钮（用户点了才动）
     return {
       level: 'error', code: 'os_disabled_user',
-      title: 'Windows 的通知总开关是关的，所有应用都不会弹',
-      hint: '点「打开系统通知」由插件改注册表打开（只改 HKCU）；也可以自己去设置里开',
+      title: th(locale, 'host.health.osUser.title'),
+      hint: th(locale, 'host.health.osUser.hint'),
       actions: [ACTIONS.FIX_OS, ACTIONS.OPEN_SETTINGS],
     }
   }
@@ -199,8 +221,8 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   if (globalToastsOff || toastEnabledOff) {
     return {
       level: 'error', code: 'os_toasts_off',
-      title: 'Windows 的全局通知开关被关掉了，任何应用都不会弹',
-      hint: '点「打开系统通知」由插件改注册表打开（只改 HKCU）；也可以自己去设置里开',
+      title: th(locale, 'host.health.osToastsOff.title'),
+      hint: th(locale, 'host.health.osToastsOff.hint'),
       actions: [ACTIONS.FIX_OS, ACTIONS.OPEN_SETTINGS],
     }
   }
@@ -215,8 +237,8 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   if (p.appShowBanner === 0) {
     return {
       level: 'error', code: 'banner_off',
-      title: '这个应用的通知横幅被关掉了——通知只会进通知中心，不会在屏幕上弹出',
-      hint: '点「自动修复」由插件把「显示通知横幅」打开（只改 HKCU，不需要管理员）',
+      title: th(locale, 'host.health.bannerOff.title'),
+      hint: th(locale, 'host.health.bannerOff.hint'),
       actions: [ACTIONS.REPAIR],
     }
   }
@@ -226,18 +248,33 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   if (setting === 'NoIdentity') {
     return {
       level: 'error', code: 'no_identity',
-      title: 'Windows 不认这个通知身份（通知会被静默丢弃，不报错）',
-      hint: '点「自动修复」重新注册一次通知身份；若反复出现，点「导出诊断」把报告发给作者',
+      title: th(locale, 'host.health.noIdentitySetting.title'),
+      hint: th(locale, 'host.health.noIdentitySetting.hint'),
       actions: [ACTIONS.REPAIR, ACTIONS.EXPORT],
     }
   }
-  if (!hasShortcut) {
+  // 测试模式合成态（AUTOREG 关闭时 runSelfCheck 造的假探针，shortcut=null/setting=Unknown）：
+  // 不是真缺身份，别报 no_identity 红字误导人去点永远不会成功的「自动修复」（2026-12-15 事故）。
+  // 放在 NoIdentity 之后、!hasShortcut 之前：真 NoIdentity 仍优先报 error，合成态在此单列 warn。
+  // 作用域须与合成态形状对齐（setting==='Unknown' && !p.shortcut）：带真实探针形状的 testMode 标记不放宽，继续走正常判定。
+  if (p.testMode === true && setting === 'Unknown' && !p.shortcut) {
+    return {
+      level: 'warn', code: 'test_mode',
+      title: th(locale, 'host.health.testMode.title'),
+      hint: th(locale, 'host.health.testMode.hint'),
+      actions: [],
+    }
+  }
+  // F6 顺序说明：探针超时（timedOut）时 shortcut=null 是合成态、不可信，不能据此判 no_identity；
+  // 下面的超时 warn 已移到 delivery_failed 之后（error 优先），这里先跳过缺快捷方式判定，
+  // 单信号超时仍由后面的 selfcheck_timeout 分支给出，不会落回 no_identity。
+  if (!hasShortcut && p.timedOut !== true) {
     // 与上面 NoIdentity 那条一致：修复之外必须给「导出诊断」出口——修复反复失败时用户才有下一步
     // （2026-11-30 用户模拟复核 P0-2：脚本被组策略/安全软件拦住时，点自动修复永远失败却没有出口）。
     return {
       level: 'error', code: 'no_identity',
-      title: '通知身份还没注册（Windows 会静默丢弃通知，不报错）',
-      hint: '点「自动修复」即可，插件会自动跑一次注册脚本；若反复失败，点「导出诊断」把报告发给作者',
+      title: th(locale, 'host.health.noIdentity.title'),
+      hint: th(locale, 'host.health.noIdentity.hint'),
       actions: [ACTIONS.REPAIR, ACTIONS.EXPORT],
     }
   }
@@ -247,14 +284,38 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     // suppressed = toast 脚本在 Show 前读到 Windows 禁用并主动 exit 3（stderr 是英文原文）。
     // 给用户看中文结论，别把 "toast suppressed by Windows: Setting=..." 直接糊到界面上。
     const hint = lastDelivery.timeout
-      ? '最近一次投递超时（15 秒内没有返回，可能是杀毒软件在扫描脚本或系统卡住）；点「发送测试通知」重试，或点「导出诊断」'
+      ? th(locale, 'host.health.deliveryFailed.hintTimeout')
       : lastDelivery.suppressed
-        ? 'Windows 明确拒绝了这个通知身份（Setting=' + setting + '），不是脚本报错；点「自动修复」重新注册身份，或点「导出诊断」'
-        : why ? '底层报错：' + why : '点「发送测试通知」再试一次，或点「导出诊断」把报告发给作者'
+        ? th(locale, 'host.health.deliveryFailed.hintSuppressed', { setting: (suppressedSettingRaw || setting) })
+        : why ? th(locale, 'host.health.deliveryFailed.hintWhy', { why }) : th(locale, 'host.health.deliveryFailed.hintGeneric')
     return {
       level: 'error', code: 'delivery_failed',
-      title: '通知发不出去：最近一次发送失败' + (failStreak >= 3 ? '（已连续 ' + failStreak + ' 次）' : ''),
+      title: th(locale, 'host.health.deliveryFailed.title') + (failStreak >= 3 ? th(locale, 'host.health.deliveryFailed.titleStreakSuffix', { n: failStreak }) : ''),
       hint,
+      actions: [ACTIONS.TEST, ACTIONS.EXPORT],
+    }
+  }
+  // F6：环境面 warn（探针超时 / PowerShell 受限语言）移到全部 error 分支
+  // （powershell_blocked、Disabled*、banner_off、no_identity、delivery_failed 等）之后：
+  // 多信号时硬错误优先出横幅，不再被次要环境信号盖成黄字。单信号时上面的硬错误都不触发，
+  // 输出与旧顺序一致（超时单信号靠 !hasShortcut 处的 timedOut 守卫不落回 no_identity）。
+  // 探针超时（notify-state.ps1 在 20s 内没跑完）≠ 身份未注册：开始菜单很大 / 机器慢 / 杀软扫描时
+  // 正常机器也会超时。旧逻辑把它当成 shortcut:null 的合成 state → 报"身份还没注册、点自动修复"，
+  // 用户被引向一个永远不会成功的修复（2026-11-30 用户模拟复核 P1-4）。这里单列一级，只说"没测完"。
+  if (p.timedOut === true) {
+    return {
+      level: 'warn', code: 'selfcheck_timeout',
+      title: th(locale, 'host.health.timeout.title'),
+      hint: th(locale, 'host.health.timeout.hint'),
+      actions: [ACTIONS.TEST, ACTIONS.EXPORT],
+    }
+  }
+  // PowerShell 受限语言模式：注册脚本会被拒绝；注册表那条路仍可用，所以只是警告
+  if (String(p.languageMode || '') === 'ConstrainedLanguage') {
+    return {
+      level: 'warn', code: 'ps_constrained',
+      title: th(locale, 'host.health.psConstrained.title'),
+      hint: th(locale, 'host.health.psConstrained.hint'),
       actions: [ACTIONS.TEST, ACTIONS.EXPORT],
     }
   }
@@ -267,24 +328,24 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   if (quns === 6) {
     return {
       level: 'warn', code: 'suppressed_dnd',
-      title: 'Windows 正开着免打扰（专注助手），通知只会进通知中心',
-      hint: '点「打开系统通知」去关掉专注助手；想先确认链路也可以点「发送测试通知」，但它同样只会进通知中心',
+      title: th(locale, 'host.health.suppressedDnd.title'),
+      hint: th(locale, 'host.health.suppressedDnd.hint'),
       actions: [ACTIONS.OPEN_SETTINGS, ACTIONS.TEST],
     }
   }
   if (quns === 1) {
     return {
       level: 'warn', code: 'suppressed_locked',
-      title: '屏幕锁着或会话无人，通知可能不显示',
-      hint: '解锁后再点「发送测试通知」确认一次；锁屏期间的通知会在解锁后进通知中心',
+      title: th(locale, 'host.health.suppressedLocked.title'),
+      hint: th(locale, 'host.health.suppressedLocked.hint'),
       actions: [ACTIONS.TEST],
     }
   }
   if (!protocolOk) {
     return {
       level: 'warn', code: 'no_protocol',
-      title: '通知能弹，但点正文/点按钮不会有反应（协议没注册）',
-      hint: '点「自动修复」注册一次即可',
+      title: th(locale, 'host.health.noProtocol.title'),
+      hint: th(locale, 'host.health.noProtocol.hint'),
       actions: [ACTIONS.REPAIR],
     }
   }
@@ -295,8 +356,8 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   if (p.protocolTargetExists === false) {
     return {
       level: 'warn', code: 'protocol_target_missing',
-      title: '通知能弹，但点正文/点按钮不会有反应（协议指向的文件已不存在）',
-      hint: '点「自动修复」重新注册一次协议即可（插件升级/移动目录后常见）',
+      title: th(locale, 'host.health.protocolTargetMissing.title'),
+      hint: th(locale, 'host.health.protocolTargetMissing.hint'),
       actions: [ACTIONS.REPAIR],
     }
   }
@@ -305,8 +366,8 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   if (p.protocolTargetCurrent === false) {
     return {
       level: 'warn', code: 'protocol_target_stale',
-      title: '通知能弹，但点正文/点按钮会跑旧版处理器（协议指向的不是当前插件目录）',
-      hint: '点「自动修复」把协议重新注册到当前插件目录即可',
+      title: th(locale, 'host.health.protocolTargetStale.title'),
+      hint: th(locale, 'host.health.protocolTargetStale.hint'),
       actions: [ACTIONS.REPAIR],
     }
   }
@@ -315,8 +376,8 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   if (p.dshOpenTargetExists === false) {
     return {
       level: 'warn', code: 'dsh_open_target_missing',
-      title: '通知能弹，但「去 DSH 确认」/点通知跳转可能没反应（dsh:// 指向的程序不存在）',
-      hint: '通常重装或升级 DSH 会重新注册；也可以检查 Windows 默认应用里的 dsh 链接',
+      title: th(locale, 'host.health.dshOpenTargetMissing.title'),
+      hint: th(locale, 'host.health.dshOpenTargetMissing.hint'),
       actions: [],
     }
   }
@@ -324,8 +385,8 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   if (p.wscriptExists === false) {
     return {
       level: 'warn', code: 'wscript_missing',
-      title: '通知里的按钮可能点了没反应（系统缺少 wscript.exe 或已禁用 VBScript）',
-      hint: '请在 Windows「设置 → 应用 → 可选功能」或组策略里启用 Windows Script Host',
+      title: th(locale, 'host.health.wscriptMissing.title'),
+      hint: th(locale, 'host.health.wscriptMissing.hint'),
       actions: [],
     }
   }
@@ -337,7 +398,7 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   if (!lastDelivery && install && install.ok && !DISABLED_SETTINGS.includes(setting)) {
     return {
       level: 'ok', code: 'ok',
-      title: '安装时投递脚本没有报错（Windows 是否显示无法确认）；之后每条通知的结果都会记录',
+      title: th(locale, 'host.health.installOk.title'),
       hint: '',
       actions: [ACTIONS.TEST],
     }
@@ -345,16 +406,16 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   if (!lastDelivery) {
     return {
       level: 'warn', code: 'never_verified',
-      title: '配置看着正常，但还没真发过一条通知',
-      hint: '点「发送测试通知」验证一次。它同时会验证身份、协议和 PowerShell 调用',
+      title: th(locale, 'host.health.neverVerified.title'),
+      hint: th(locale, 'host.health.neverVerified.hint'),
       actions: [ACTIONS.TEST],
     }
   }
   if (failStreak > 0) {
     return {
       level: 'warn', code: 'recovered',
-      title: '最近这条发出去了，但之前失败过 ' + failStreak + ' 次',
-      hint: '如果还有"该弹没弹"的情况，点「导出诊断」把报告发我',
+      title: th(locale, 'host.health.recovered.title', { n: failStreak }),
+      hint: th(locale, 'host.health.recovered.hint'),
       actions: [ACTIONS.EXPORT],
     }
   }
@@ -363,74 +424,87 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     // 🔴 证据面措辞（2026-11-30 P1-1）：PowerShell 退出码 0 只代表"投递脚本没报错"，
     // Windows 是否真的把卡片显示出来不归插件控制，所以不能写"真发成功"。
     title: lastDelivery.fallback
-      ? '通知正常（本次用了兜底脚本：图标可能不是鲸鱼）'
-      : '通知正常：身份已注册，最近一次投递脚本没有报错（Windows 是否显示无法确认）',
+      ? th(locale, 'host.health.okFallback.title')
+      : th(locale, 'host.health.okNormal.title'),
     hint: '',
     actions: [ACTIONS.TEST],
   }
 }
 
 /** 给「导出诊断」用的纯文本报告：不含通知正文、不含凭据、不含会话 id */
-export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, pluginVersion, failStreak, platform, nodeVersion }) {
+export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, pluginVersion, failStreak, platform, nodeVersion, checkedAt, osBuild }, locale = 'zh') {
   const lines = []
   // 中文是双宽字符，padEnd 按字符数会在终端里歪掉；直接 key: value 最稳
   const put = (k, v) => lines.push(String(k) + ': ' + String(v))
-  lines.push('DSH Notification 诊断报告（可整段贴给作者，不含通知正文与会话内容）')
-  lines.push('生成时间: ' + new Date().toISOString())
+  // 探针时刻单独输出（issue #3）：探针可能取自缓存，与投递不在同一时刻，
+  // 没有这个时间点就看不出「探针 Unknown」和「投递被拒」的时间错位。
+  const fmtTime = (v) => {
+    if (v === null || v === undefined || v === '') return 'unknown'
+    const d = new Date(v)
+    return Number.isNaN(d.getTime()) ? String(v) : d.toISOString()
+  }
+  lines.push(th(locale, 'host.health.report.title'))
+  lines.push(th(locale, 'host.health.report.generatedAt', { time: new Date().toISOString() }))
   lines.push('')
-  lines.push('== 结论 ==')
-  put('状态码', health?.code || 'unknown')
-  put('级别', health?.level || 'unknown')
-  put('说明', health?.title || '')
+  lines.push(th(locale, 'host.health.report.conclusion'))
+  put(th(locale, 'host.health.report.statusCode'), health?.code || 'unknown')
+  put(th(locale, 'host.health.report.level'), health?.level || 'unknown')
+  put(th(locale, 'host.health.report.description'), health?.title || '')
   lines.push('')
-  lines.push('== 环境 ==')
-  put('插件版本', pluginVersion || 'unknown')
+  lines.push(th(locale, 'host.health.report.environment'))
+  put(th(locale, 'host.health.report.pluginVersion'), pluginVersion || 'unknown')
   put('Node', nodeVersion || '')
-  put('平台', platform || '')
+  put(th(locale, 'host.health.report.platform'), platform || '')
+  put(th(locale, 'host.health.report.osBuild'), osBuild || probe?.osBuild || 'unknown')
   put('PowerShell', psOk === true ? 'available' : psOk === false ? 'BLOCKED' : 'not-tested')
   lines.push('')
-  lines.push('== 通知配置（探针） ==')
+  lines.push(th(locale, 'host.health.report.notificationConfig'))
   put('AUMID', probe?.aumid || '')
-  put('快捷方式', probe?.shortcut ? 'yes' : 'NO')
-  put('系统判定', probe?.setting || 'Unknown')
-  put('总开关', probe?.toastEnabled === 0 ? 'OFF' : 'on/default')
-  put('本应用开关', probe?.appEnabled === 0 ? 'OFF' : 'on/default')
-  put('协议已注册', probe?.protocolOk ? 'yes' : 'NO')
+  put(th(locale, 'host.health.report.checkedAt'), fmtTime(checkedAt || probe?.checkedAt))
+  put(th(locale, 'host.health.report.shortcut'), probe?.shortcut ? 'yes' : 'NO')
+  put(th(locale, 'host.health.report.systemSetting'), probe?.setting || 'Unknown')
+  put(th(locale, 'host.health.report.masterSwitch'), probe?.toastEnabled === 0 ? 'OFF' : 'on/default')
+  put(th(locale, 'host.health.report.appSwitch'), probe?.appEnabled === 0 ? 'OFF' : 'on/default')
+  put(th(locale, 'host.health.report.protocolRegistered'), probe?.protocolOk ? 'yes' : 'NO')
   // 协议指向的脚本还在不在：升级/移动目录后 command 字符串还在、文件没了 → 点正文/按钮永久无反应
   // （2026-11-30 用户模拟复核 P1-2）。旧探针没有这个字段时写 unknown，不猜。
-  put('协议目标文件存在', probe?.protocolTargetExists === true ? 'yes'
-    : probe?.protocolTargetExists === false ? 'NO（点通知正文/按钮会没反应，需重新注册）' : 'unknown')
-  put('协议目标是当前版本', probe?.protocolTargetCurrent === true ? 'yes'
-    : probe?.protocolTargetCurrent === false ? 'NO（指向旧目录的处理器，点按钮会跑旧版，需重新注册）' : 'unknown')
-  put('dsh:// 目标程序存在', probe?.dshOpenTargetExists === true ? 'yes'
-    : probe?.dshOpenTargetExists === false ? 'NO（「去 DSH 确认」/跳转可能没反应）' : 'unknown')
-  put('wscript.exe 可用', probe?.wscriptExists === true ? 'yes'
-    : probe?.wscriptExists === false ? 'NO（通知按钮可能点击无效）' : 'unknown')
-  put('探针报错', probe?.error || '')
+  put(th(locale, 'host.health.report.protocolTargetExists'), probe?.protocolTargetExists === true ? 'yes'
+    : probe?.protocolTargetExists === false ? th(locale, 'host.health.report.protocolTargetExistsNo') : 'unknown')
+  put(th(locale, 'host.health.report.protocolTargetCurrent'), probe?.protocolTargetCurrent === true ? 'yes'
+    : probe?.protocolTargetCurrent === false ? th(locale, 'host.health.report.protocolTargetCurrentNo') : 'unknown')
+  put(th(locale, 'host.health.report.dshTargetExists'), probe?.dshOpenTargetExists === true ? 'yes'
+    : probe?.dshOpenTargetExists === false ? th(locale, 'host.health.report.dshTargetNo') : 'unknown')
+  put(th(locale, 'host.health.report.wscriptAvailable'), probe?.wscriptExists === true ? 'yes'
+    : probe?.wscriptExists === false ? th(locale, 'host.health.report.wscriptNo') : 'unknown')
+  put(th(locale, 'host.health.report.probeError'), localizeProbeError(probe?.error || '', locale))
   lines.push('')
   // 系统抑制状态：这三项决定"通知进了通知中心但屏幕上没弹"。
   // 缺值一律写 not-set（不是 OFF）：没设过 = 用系统默认，不能当成"用户关掉了"。
-  lines.push('== 系统抑制状态 ==')
+  lines.push(th(locale, 'host.health.report.suppressionState'))
   const tri = (v) => (v === 0 || v === '0' ? 'OFF' : v === 1 || v === '1' ? 'on' : 'not-set')
-  put('应用横幅(appShowBanner)', tri(probe?.appShowBanner))
-  put('全局通知(globalToastsEnabled)', tri(probe?.globalToastsEnabled))
+  put(th(locale, 'host.health.report.appBanner'), tri(probe?.appShowBanner))
+  put(th(locale, 'host.health.report.globalNotifications'), tri(probe?.globalToastsEnabled))
   const qunsText = probe?.quns === null || probe?.quns === undefined || probe?.quns === ''
     ? 'not-set'
     : String(probe.quns) + ' ' + (probe.qunsName || describeQuns(probe.quns))
-  put('系统状态(quns)', qunsText)
+  put(th(locale, 'host.health.report.systemState'), qunsText)
   lines.push('')
-  lines.push('== 最近一次真实投递 ==')
+  lines.push(th(locale, 'host.health.report.lastDelivery'))
   if (lastDelivery) {
-    put('成功', lastDelivery.ok ? 'yes' : 'NO')
-    put('退出码', String(lastDelivery.code))
-    put('超时(15s)', lastDelivery.timeout ? 'yes' : 'no')
-    put('兜底脚本', lastDelivery.fallback ? 'yes' : 'no')
-    put('时间', new Date(lastDelivery.at).toISOString())
-    put('报错尾巴', String(lastDelivery.stderr || '').replace(/\s+/g, ' ').slice(0, 400))
+    put(th(locale, 'host.health.report.success'), lastDelivery.ok ? 'yes' : 'NO')
+    put(th(locale, 'host.health.report.exitCode'), String(lastDelivery.code))
+    put(th(locale, 'host.health.report.timeout15s'), lastDelivery.timeout ? 'yes' : 'no')
+    put(th(locale, 'host.health.report.fallbackScript'), lastDelivery.fallback ? 'yes' : 'no')
+    put(th(locale, 'host.health.report.time'), new Date(lastDelivery.at).toISOString())
+    put(th(locale, 'host.health.report.deliveryAumid'), lastDelivery.aumid || probe?.aumid || 'unknown')
+    put(th(locale, 'host.health.report.deliverySuppressedSetting'), parseSuppressedSetting(lastDelivery.stderr || lastDelivery.stderrTail || '')
+      || (DISABLED_SETTINGS.includes(String(lastDelivery.suppressedSetting || '')) ? String(lastDelivery.suppressedSetting) : '')
+      || parseSuppressedSetting(lastDelivery.suppressedSetting || '') || 'unknown')
+    put(th(locale, 'host.health.report.errorTail'), String(lastDelivery.stderr || '').replace(/\s+/g, ' ').slice(0, 400))
   } else {
-    lines.push('（还没真发过）')
+    lines.push(th(locale, 'host.health.report.notDeliveredYet'))
   }
-  put('连续失败', String(failStreak || 0))
+  put(th(locale, 'host.health.report.consecutiveFailures'), String(failStreak || 0))
   return lines.join('\n')
 }
 /**
@@ -447,8 +521,8 @@ export function shouldRunFirstCheck(marker, { enabled = true, noToast = false } 
  * 生成"一键报错"的 GitHub issue 链接：把诊断摘要塞进 body，用户点一下就到作者仓库。
  * 不做任何网络上传——是否发出去由用户在浏览器里确认。
  */
-export function buildIssueUrl(text, repo = 'chaot363/dsh-notification-focus') {
-  const title = '[自动诊断] 通知无法显示'
+export function buildIssueUrl(text, repo = 'chaot363/dsh-notification-focus', locale = 'zh') {
+  const title = th(locale, 'host.health.report.issueTitle')
   const clipped = String(text || '').slice(0, 6000)
   return 'https://github.com/' + repo + '/issues/new?title=' + encodeURIComponent(title) + '&body=' + encodeURIComponent(clipped)
 }

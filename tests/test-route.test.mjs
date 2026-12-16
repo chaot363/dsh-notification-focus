@@ -96,8 +96,17 @@ test('/test 归因：按不同原因给不同文案（未知枚举 ≠ 系统开
   assert.equal(reason({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', appEnabled: 0 }), '系统开关关闭')
 })
 
+// ── issue #3：/test 被拒回执必须用投递 stderr 解析的 Setting，不是探针缓存值 ──
+test('/test suppressed 归因：用 parseSuppressedSetting 的解析值拼 note 并回填 setting', () => {
+  const seg = testRouteSource()
+  assert.ok(seg.includes('parseSuppressedSetting'), '/test 要解析本次投递 stderr 的 Setting')
+  assert.ok(seg.includes('(ldSuppressedSetting || state.setting)'), 'note 要优先用解析值，解析不到才退回探针值，保住文案形状')
+  assert.ok(seg.includes('setting: testSetting'), '回执 setting 要用拒发时的有效值，不是探针缓存')
+  assert.ok(!seg.includes("'Windows 明确拒绝了通知（' + state.setting + '）'"), '旧的拿探针值冒充真因必须消失')
+})
+
 test('/test 路由用 identityFailureReason，旧的二元归因必须消失', () => {
   const seg = testRouteSource()
-  assert.ok(seg.includes('identityFailureReason(state)'), '/test note 要复用按原因归因的 helper')
+  assert.ok(seg.includes('identityFailureReason(state, effectiveLanguage)'), '/test note 要复用按原因归因的 helper 并按生效语言取词（P1 第二批）')
   assert.ok(!seg.includes("(!state.shortcut ? '快捷方式缺失' : '系统开关关闭')"), '旧二元归因必须删除')
 })

@@ -24,7 +24,23 @@ test('decision XML has exactly two buttons: reject and dsh://open confirm', () =
   assert.ok(xml.includes('arguments="dsh://open"'))
   assert.ok(xml.includes('拒绝'))
   assert.ok(xml.includes('去 DSH 确认'))
+  // Tier-1 平台小件：仅拒绝按钮红色（Critical），聚焦按钮不染色
+  assert.ok(xml.includes('hint-buttonStyle="Critical"'), 'reject button must be Critical')
+  assert.equal((xml.match(/hint-buttonStyle/g) || []).length, 1, 'only the reject button carries button style')
+  // 红队 M20：不只要数次数，还要认按钮归属（Critical 挪到「去 DSH 确认」也必须被抓）
+  const actionTags = xml.match(/<action [^>]*\/>/g) || []
+  assert.equal(actionTags.length, 2)
+  assert.match(actionTags[0], /arguments="dshnotify:\/\/act\?op=reject[^"]*"/, 'first action must be reject')
+  assert.ok(actionTags[0].includes('hint-buttonStyle="Critical"'), 'Critical must belong to the reject action')
+  assert.equal(actionTags[1].includes('hint-buttonStyle'), false, 'focus action must not be styled')
   assert.ok(!/<(approve|allow|decide)\b/i.test(xml))
+})
+
+test('decision XML fails closed on malformed token/key shape (no dead button in toast)', () => {
+  // 红队 M21：畸形 token 不能被拼进 protocol URI（下游虽仍会校验，但用户会看到点了没反应的按钮）
+  assert.equal(buildDecisionActionXml({ askedId: 'asked-abc', token: 'bad token!' }), '')
+  assert.equal(buildDecisionActionXml({ askedId: 'bad id!', token: 'goodtoken1234567' }), '')
+  assert.notEqual(buildDecisionActionXml({ askedId: 'asked-abc', token: 'goodtoken1234567' }), '', '合法形状必须仍产出按钮')
 })
 
 test('no grant op exists in navigation or decision validators', () => {

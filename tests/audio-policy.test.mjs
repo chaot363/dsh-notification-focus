@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, symlinkSync, rmSyn
 import { dirname, resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { buildTtsText, planExternalAudio, validatePlayableFile, validatePlayableFileAsync } from '../index.js'
+import { buildTtsText, planExternalAudio, validatePlayableFile, validatePlayableFileAsync, formatAuditLine, resolveTtsVoice, pickVoiceForLocale } from '../index.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 // 测试创建的临时音频目录统一清理（此前每轮残留 2 个 dshnotify-audioval* 目录）
@@ -53,6 +53,45 @@ test('planExternalAudio: 同时可用时只播 TTS，自定义音跳过（与设
   )
   assert.deepEqual(planExternalAudio({}), { playFile: false, speak: false, suppressedFile: false })
   assert.deepEqual(planExternalAudio(), { playFile: false, speak: false, suppressedFile: false })
+})
+
+test('TTS 音色门控（P2 i18n）：假 culture 音色列表注入，无匹配跳过、显式选音不拦、zh-Hant 用 zh 放行、en 不变', () => {
+  const zhEnVoices = [
+    { name: 'Microsoft Huihui', culture: 'zh-CN' },
+    { name: 'Microsoft David', culture: 'en-US' },
+    { name: 'Microsoft Zira', culture: 'en-GB' },
+  ]
+  // ja 文本 + 仅 zh/en 音色 + 未显式选音 -> 跳过本次 TTS
+  assert.deepEqual(resolveTtsVoice({ voices: zhEnVoices, locale: 'ja' }), { voice: '', speak: false })
+  assert.equal(planExternalAudio({ ttsText: 'こんにちは', voices: zhEnVoices, locale: 'ja' }).speak, false)
+  assert.equal(planExternalAudio({ audioFile: 'C:\\x\\a.wav', ttsText: 'こんにちは', voices: zhEnVoices, locale: 'ja' }).playFile, true, '门控跳过 TTS 时自定义音可回退播放')
+  // ja + ja 音色（"Name|culture" 行形态亦可）且未显式选 -> 选中第一个 ja 音色
+  const withJa = [...zhEnVoices, 'Microsoft Haruka|ja-JP']
+  assert.deepEqual(resolveTtsVoice({ voices: withJa, locale: 'ja' }), { voice: 'Microsoft Haruka', speak: true })
+  assert.equal(pickVoiceForLocale(withJa, 'ja'), 'Microsoft Haruka')
+  assert.equal(planExternalAudio({ ttsText: 'こんにちは', voices: withJa, locale: 'ja' }).speak, true)
+  // 显式选音（ttsVoice 非空）→ 尊重现行行为不拦（含 plan 的显式参数）
+  assert.deepEqual(resolveTtsVoice({ explicitVoice: 'Microsoft David', voices: zhEnVoices, locale: 'ja' }), { voice: 'Microsoft David', speak: true })
+  assert.equal(planExternalAudio({ ttsText: 'こんにちは', ttsVoice: 'Microsoft David', voices: zhEnVoices, locale: 'ja' }).speak, true)
+  // zh-Hant 用普通话 zh 音色放行并选中；zh 同理
+  assert.deepEqual(resolveTtsVoice({ voices: zhEnVoices, locale: 'zh-Hant' }), { voice: 'Microsoft Huihui', speak: true })
+  assert.deepEqual(resolveTtsVoice({ voices: zhEnVoices, locale: 'zh' }), { voice: 'Microsoft Huihui', speak: true })
+  // en 默认行为不变：en 音色在列表中选中第一个 en；未提供列表（含旧调用形态）仍放行系统默认
+  assert.deepEqual(resolveTtsVoice({ voices: zhEnVoices, locale: 'en' }), { voice: 'Microsoft David', speak: true })
+  assert.equal(planExternalAudio({ ttsText: 'hello' }).speak, true, '旧调用（无音色列表）保持放行')
+  assert.deepEqual(resolveTtsVoice({}), { voice: '', speak: true })
+  // ru/ko 无匹配跳过、有匹配选中
+  assert.equal(resolveTtsVoice({ voices: zhEnVoices, locale: 'ru' }).speak, false)
+  assert.equal(resolveTtsVoice({ voices: [...zhEnVoices, { name: 'Microsoft Pavel', culture: 'ru-RU' }], locale: 'ru' }).voice, 'Microsoft Pavel')
+  assert.equal(resolveTtsVoice({ voices: [{ name: 'Microsoft Heami', culture: 'ko-KR' }], locale: 'ko' }).voice, 'Microsoft Heami')
+  // 纯名回退列表（无 culture 信息）→ fail-open 旧行为，不误杀（失败回退旧列表的兜底语义）
+  assert.deepEqual(resolveTtsVoice({ voices: ['Microsoft Huihui', 'Microsoft David'], locale: 'ja' }), { voice: '', speak: true })
+  // 接线守卫：宿主确实走了门控（缓存 culture 列表 + 跳过诊断），且仍先过 plan 单点决策
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes("runSpeakList('-ListCulture')"), '文化列表必须走 -ListCulture')
+  assert.ok(src.includes('listInstalledVoicesWithCulture'), '文化列表须缓存复用')
+  assert.ok(src.includes('resolveTtsVoice({ voices: installedVoices, locale: effectiveLanguage })'), '投递路径须按生效语言门控')
+  assert.ok(src.includes('tts gate: skip'), '门控跳过须有诊断留痕')
 })
 
 test('接线守卫: spawnExternalAudio 由 planExternalAudio 单点决策，且 TTS 优先有诊断留痕', () => {
@@ -147,4 +186,21 @@ test('validatePlayableFile: wma/aac 魔数 + 大小上限 + 符号链接拒绝 +
   assert.equal(await validatePlayableFileAsync(wma), true, '异步版真 wma 通过')
   assert.equal(await validatePlayableFileAsync(badAac), false, '异步版假 aac 拒绝')
   assert.equal(await validatePlayableFileAsync(join(dir, 'missing.wav')), false, '异步版不存在拒绝')
+})
+
+test('Tier-1 审计行：formatAuditLine 只记种类/会话/结果结论，空白与换行被净化', () => {
+  const line = formatAuditLine({ at: Date.UTC(2026, 11, 13, 3, 32, 1), kind: 'approval', sid: 'session-abc123', result: 'delivered', reason: 'code=0' })
+  assert.ok(line.startsWith('[2026-12-13T03:32:01.000Z] kind=approval sid=session-abc123 result=delivered reason=code=0'), line)
+  const dirty = formatAuditLine({ at: Date.UTC(2026, 11, 13), kind: 'error', sid: 'a b\nc', result: 'failed', reason: 'x\ny  z' })
+  assert.ok(!dirty.includes('\n'), '审计行必须是单行')
+  assert.ok(dirty.includes('sid=abc'), dirty)
+  assert.ok(formatAuditLine({}).includes('kind=-'), '缺省字段不抛错')
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8')
+  assert.ok(src.includes("auditSuppressed(formatted.kind, sid, 'muted-session')"), '按会话免打扰必须留审计行（窗内去重）')
+  assert.ok(src.includes("auditSuppressed(formatted.kind, sid, 'type-filtered')"), '类型过滤必须留审计行（窗内去重）')
+  assert.ok(src.includes("auditSuppressed(formatted.kind, sid, 'cooldown-suppressed'"), '重复出错冷却拦截必须留审计行（窗内去重）')
+  assert.ok(src.includes("auditSuppressed(formatted.kind, sid, 'rate-fused'"), '速率保险丝拦截必须留审计行（窗内去重）')
+  assert.ok(src.includes("auditSuppressed(formatted.kind, sid, 'storm-limited'"), '风暴上限拦截必须留审计行（窗内去重）')
+  assert.ok(src.includes("'suppressed x' + entry.count + ' in prior 60s window'"), '窗过期汇总行必须带被吞条数')
+  assert.ok(src.includes("deliverResult?.ok ? 'delivered'"), '投递结果必须留审计行')
 })

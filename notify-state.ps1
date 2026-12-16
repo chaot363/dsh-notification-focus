@@ -74,6 +74,29 @@ try {
     (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs')
   )
   $shell = New-Object -ComObject Shell.Application
+  # Fast path (tier-1 probe speedup): check the known shortcut locations first.
+  # The recursive COM scan below reads the AUMID property of EVERY .lnk under
+  # Start Menu (11-15s on a busy machine) and can transiently miss under load,
+  # which surfaced as a false "identity not registered" banner. The known
+  # locations cover the layouts our installer and DSH itself use; the full
+  # recursive scan remains as fallback when none of them match.
+  try {
+    foreach ($d in $dirs) {
+      if (-not (Test-Path $d)) { continue }
+      foreach ($name in @('DSH Notification.lnk', 'DSH.lnk', 'DeepSeek Harness.lnk')) {
+        $cand = Join-Path $d $name
+        if (-not (Test-Path -LiteralPath $cand)) { continue }
+        $cid = $null
+        try {
+          $citem = $shell.Namespace($d).ParseName($name)
+          $cid = $citem.ExtendedProperty('System.AppUserModel.ID')
+        } catch { $cid = $null }
+        if ($name -eq 'DSH.lnk' -and $cid -and $cid -ne $Aumid) { $r.shortcutConflict = $true }
+        if ($cid -eq $Aumid -and -not $r.shortcut) { $r.shortcut = $cand }
+      }
+    }
+  } catch { }
+  if (-not $r.shortcut) {
   foreach ($d in $dirs) {
     if (-not (Test-Path $d)) { continue }
     # Recursive on purpose: an app shortcut may live in a subfolder (e.g. Programs\DeepSeek Harness\).
@@ -106,6 +129,7 @@ try {
         }
       } catch { }
     }
+  }
   }
 } catch { if (-not $r.error) { $r.error = 'shell: ' + $_.Exception.Message } }
 

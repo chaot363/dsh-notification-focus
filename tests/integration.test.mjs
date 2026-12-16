@@ -95,5 +95,24 @@ ck('away not focus-suppressed', t.isFocusSuppressed(base + 1000, { at: base, awa
 ck('error never skipped as completion', t.shouldSkipAsCompletion('error', 's1', base + 1000, base, 5000) === false);
 ck('needs-input never skipped as completion', t.shouldSkipAsCompletion('needs-input', 's1', base + 1000, base, 5000) === false);
 
+// 12. 重复出错冷却（2026-12-15 实证：单会话失败循环每秒多条错误通知）：
+ck('repeated error suppressed within 60s', t.shouldSuppressRepeatedError('error', base, base + 59000) === true);
+ck('repeated error allowed after 60s', t.shouldSuppressRepeatedError('error', base, base + 60000) === false);
+ck('repeated error no history delivers', t.shouldSuppressRepeatedError('error', 0, base) === false);
+ck('clock rollback fail-open delivers', t.shouldSuppressRepeatedError('error', base + 10000, base) === false);
+ck('success never suppressed by error cooldown', t.shouldSuppressRepeatedError('success', base, base + 1000) === false);
+ck('approval never suppressed by error cooldown', t.shouldSuppressRepeatedError('approval', base, base + 1000) === false);
+// 签名：同报错只差时间戳/编号/大小写 → 同签名；不同报错 → 不同签名（不误吞）
+ck('same error signature ignoring id/time noise',
+  t.errorSignature({ title: '出错 · X', subtitle: '一轮工作失败', body: 'FAILED speak 123e4567-e89b at 2026-12-15T07:00:01Z retry 1200' })
+  === t.errorSignature({ title: '出错 · X', subtitle: '一轮工作失败', body: 'failed speak abcdef99 at 2026-12-15T07:00:02Z retry 1201' }));
+ck('different error bodies have different signatures',
+  t.errorSignature({ title: '出错 · X', subtitle: '一轮工作失败', body: 'network timeout' })
+  !== t.errorSignature({ title: '出错 · X', subtitle: '一轮工作失败', body: 'permission denied' }));
+ck('different error codes have different signatures',
+  t.errorSignature({ title: '出错 · RATE_LIMIT', subtitle: '一轮工作失败', body: 'slow down' })
+  !== t.errorSignature({ title: '出错 · AUTH', subtitle: '一轮工作失败', body: 'slow down' }));
+ck('errorSignature missing fields no throw', typeof t.errorSignature({}) === 'string');
+
 console.log(`INTEGRATION TEST: ${fail} failed`);
 process.exit(fail ? 1 : 0);

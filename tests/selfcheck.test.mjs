@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import {
   parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson, shouldAttemptAumidInstall,
-  shouldFallbackToOwnIdentity, shouldReprobePowerShell, shouldRetryProtocolInstall, PROTOCOL_REFUSED_BACKOFF_MS,
+  shouldFallbackToOwnIdentity, shouldReprobePowerShell, shouldReprobeIdentity, shouldRetryProtocolInstall, PROTOCOL_REFUSED_BACKOFF_MS,
 } from '../selfcheck.js'
 import './_test-env.mjs'
 
@@ -243,8 +243,12 @@ test('主按钮文案必须跟 health 的第一个动作一致（绿状态不许
 test('「发送测试通知」不许把"系统静默丢弃"说成已发送', () => {
   const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
   assert.ok(src.includes('const identityOk'), '要判断身份是否真的生效')
-  assert.ok(src.includes('这不算发送成功'), '身份没生效时不能报成功')
-  assert.ok(src.includes('Windows 是否真的显示不在插件的可控范围'), '成功时也要说清能验证到哪一步')
+  // P2-2 改版：note 字面量移入 i18n.js 词表（zh 逐字保留），index.js 按生效语言取词
+  const i18nSrc = readFileSync(resolve(here, '..', 'i18n.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(i18nSrc.includes('这不算发送成功'), '身份没生效时不能报成功')
+  assert.ok(i18nSrc.includes('Windows 是否真的显示不在插件的可控范围'), '成功时也要说清能验证到哪一步')
+  assert.ok(src.includes("'host.test.noteIdentityIneffective'"), '/test 身份未生效分支应取词表模板')
+  assert.ok(src.includes("'host.test.noteSent'"), '/test 成功分支应取词表模板')
 })
 // ── 审查发现的两处真实缺陷（2026-11-29 由独立子代理指出）──────────────────
 test('全局开关的"从没成功过"必须用真实投递证据，不能写死 false', () => {
@@ -451,14 +455,14 @@ test('探针超时要单独标记，且 ensureNotificationReady 不能据此去�
   assert.ok(src.includes('timedOut'), 'probeNotificationState 要把超时带出来')
   assert.ok(src.includes('if (state.timedOut)'), '自检链路要识别超时')
   assert.ok(src.includes('selfcheck aborted: probe timed out'), '超时后要中止自动修复')
-  assert.ok(src.includes("'探针超时（20s 内未跑完）'"), '合成 state 的 error 要说明是超时')
+  assert.ok(src.includes("error: timedOut ? 'probe-timeout' : rawErr"), '合成 state 的 error 用语言中立超时码（显示文案走 i18n 词表 host.selfcheck.errorProbeTimeout，P1 第二批）')
 })
 
 test('config POST 响应带 persisted，且旧字段保持兼容', () => {
   // 这条只测"路由存在 + 返回形状"：写盘目标在测试里是真实的 %LOCALAPPDATA%，
   // 为不污染用户配置，这里只断言 client 侧契约字段在源码里出现（真跑落盘见 config-persist.test.mjs）。
   const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
-  assert.ok(src.includes('const persisted = await persistSettings()'), '必须等落盘结果再响应')
+  assert.ok(src.includes('hasSettingFields ? await persistSettings() : true'), '必须等落盘结果再响应；report-only POST 不落盘（P2-1 改版，见 i18n 任务报告）')
   assert.ok(src.includes('{ ...snapshot(), persisted, warnings }'), '响应必须带上 persisted+warnings，且保留原有快照字段')
   assert.ok(src.includes('config POST keys:'), '保留既有诊断日志（per-session-mute 测试依赖）')
 })
@@ -518,6 +522,34 @@ test('shouldReprobePowerShell: null 首探 / true 不探 / false 超 30s 才重�
   assert.equal(shouldReprobePowerShell({ psOk: false }), true)
 })
 
+test('shouldReprobeIdentity (F2): 探针失败型 none 超 30s 才重探，own/host/成功路径永不重探', () => {
+  const t0 = 5_000_000
+  assert.equal(shouldReprobeIdentity({ mode: 'none', matched: 'probe-failed', resolvedAt: t0, now: t0 + 10_000 }), false,
+    '30s 内不重探（防探针风暴）')
+  assert.equal(shouldReprobeIdentity({ mode: 'none', matched: 'probe-failed', resolvedAt: t0, now: t0 + 30_000 }), false,
+    '边界：正好 30s 不探（须超过 30s）')
+  assert.equal(shouldReprobeIdentity({ mode: 'none', matched: 'probe-failed', resolvedAt: t0, now: t0 + 30_001 }), true,
+    '超过 30s：允许重探')
+  assert.equal(shouldReprobeIdentity({ mode: 'own', matched: 'own', resolvedAt: t0, now: t0 + 999_999 }), false,
+    'mode=own 永不重探')
+  assert.equal(shouldReprobeIdentity({ mode: 'host', matched: 'exec-path', resolvedAt: t0, now: t0 + 999_999 }), false,
+    'mode=host 永不重探')
+  assert.equal(shouldReprobeIdentity({ mode: 'none', matched: 'none', resolvedAt: t0, now: t0 + 999_999 }), false,
+    '探针成功得出的 none（matched=none）不重探，成功路径行为不变')
+  assert.equal(shouldReprobeIdentity({ mode: 'unknown', matched: 'none', resolvedAt: 0, now: t0 }), false,
+    'unknown 初始态不走重探分支（走正常首解析）')
+})
+
+test('F2 接线守卫: ensureIdentity 重探须重置 unknown 并清 identityReady 后走既有解析路径', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes('if (shouldReprobeIdentity({ mode: identity.mode, matched: identity.matched, resolvedAt: identityResolvedAt, now: Date.now() }))'),
+    '重探决策必须走纯函数（假时钟可推进验证）')
+  assert.ok(src.includes("identity = { mode: 'unknown', aumid: OWN_AUMID, source: '', zeroWrites: false, matched: 'none' }"),
+    '重探前须重置为 unknown 初始形态')
+  assert.ok(src.includes('identityReady = null'), '须清掉旧 promise，否则不会真的再跑 resolveIdentity')
+  assert.ok(src.includes("if (!identityReady) identityReady = resolveIdentity('lazy')"), '重置后走既有 lazy 解析路径（含 3s race）')
+})
+
 test('P2-9/P2 候选接线守卫: 成功投递恢复 psOk、自检路径走 30s 限频重探', () => {
   const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
   assert.ok(src.includes('psOk = true; psOkAt = Date.now()'), '投递成功 = PowerShell 可用，必须恢复 psOk')
@@ -545,7 +577,7 @@ test('REFUSED 原因写进 selfState.repair，并由 selfCheckPayload 追加到 
   assert.ok(src.includes('else if (parsed.refused) { protocolRefused ='), '协议 REFUSED 必须留痕，不能只写日志')
   assert.ok(src.includes('protocolRefusedAt = protocolRefused.at'), 'REFUSED 时间要记录，供退避判断')
   assert.ok(src.includes('...(protocolRefused ? { protocolRefused } : {})'), '原因要进 selfState.repair')
-  assert.ok(src.includes("health.hint = String(health.hint || '') + '（原因：'"), 'health.hint 要追加真实原因')
+  assert.ok(src.includes("health.hint = String(health.hint || '') + th(effectiveLanguage, 'host.health.protocolRefusedHint'"), 'health.hint 要追加真实原因（文案走 i18n 词表，P1 第二批）')
   assert.ok(src.includes('...(protocolRefused ? { repair: { protocolRefused } } : {})'),
     '可选新增 repair.protocolRefused（既有字段不变）')
 })
@@ -583,4 +615,32 @@ test('协议 REFUSED 后按退避重试（15 分钟内不重复 spawn）', () =>
   assert.equal(shouldRetryProtocolInstall(now - 60_000, now), false, '1 分钟前失败过：不重试')
   assert.equal(shouldRetryProtocolInstall(now - PROTOCOL_REFUSED_BACKOFF_MS, now), true, '恰好到期可重试')
   assert.equal(shouldRetryProtocolInstall(now - PROTOCOL_REFUSED_BACKOFF_MS - 1, now), true)
+})
+
+// ── P1 第二批：describeSelfCheck 按 locale 取词（缺省 zh 逐字不变） ──────────
+test('en 烟测：describeSelfCheck 各分支不含 CJK；错误码按 locale 显示', () => {
+  const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/
+  const cases = [
+    [{ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledForApplication', protocolOk: true }, { done: [] }],
+    [{ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledForUser', protocolOk: true }, { done: [] }],
+    [{ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledByGroupPolicy', protocolOk: true }, { done: [] }],
+    [{ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledByManifest', protocolOk: true }, { done: [] }],
+    [{ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledByFancyNewPolicy', protocolOk: true }, { done: [] }],
+    [{ shortcut: null, setting: 'Unknown', protocolOk: false, error: 'boom' }, { done: [] }],
+    [{ shortcut: null, setting: 'Unknown', protocolOk: false, error: 'probe-timeout' }, { done: [] }],
+    [{ shortcut: null, setting: 'Enabled', protocolOk: false }, { done: ['aumid'] }],
+    [{ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: false }, { done: ['protocol'] }],
+    [{ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true, protocolTargetExists: false }, { done: [] }],
+    [{ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true, protocolTargetCurrent: false }, { done: [] }],
+    [{ shortcut: 'C:\\x\\DSH.lnk', setting: 'Unknown', protocolOk: true }, { done: ['aumid', 'protocol'] }],
+    [{ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true }, { done: ['aumid', 'protocol'] }],
+  ]
+  for (const [state, repair] of cases) {
+    const d = describeSelfCheck(state, repair, 'en')
+    assert.ok(!CJK_RE.test(d.text + '\n' + d.hint), '英文分支不得残留 CJK：' + d.text + ' / ' + d.hint)
+  }
+  const zhTimeout = describeSelfCheck({ shortcut: null, setting: 'Unknown', protocolOk: false, error: 'probe-timeout' }, { done: [] })
+  assert.equal(zhTimeout.text, '自检没跑通：探针超时（20s 内未跑完）', 'zh 路径错误码文案逐字不变')
+  const enHealthy = describeSelfCheck({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true }, { done: ['aumid', 'protocol'] }, 'en')
+  assert.ok(enHealthy.hint.includes('aumid, protocol'), '英文列表分隔符应为逗号：' + enHealthy.hint)
 })

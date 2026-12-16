@@ -398,6 +398,33 @@ test('watcher: 有效行持续到达时不误判 stale；stop 清理看门狗', 
   assert.equal(ctx.timers.pending(), 0, 'stop 后不得残留看门狗定时器')
 })
 
+test('watcher: 重启退避期间 start() 不会双 spawn（红队 H-4）', () => {
+  const ctx = makeWatcher()
+  ctx.watcher.start()
+  ctx.children[0].emit('exit', 1, null)
+  assert.equal(ctx.timers.pending(), 1, '退出后应排一次重启')
+  ctx.watcher.start()
+  assert.equal(ctx.calls.length, 2, 'start 应立即补一个子进程')
+  ctx.timers.runDue()
+  assert.equal(ctx.calls.length, 2, '旧重启定时器必须已取消，不得再 spawn 第二个')
+  ctx.watcher.stop()
+})
+
+test('watcher: 卡死子进程被 kill 后，迟到的 stdout 不得再被消费（红队 H-5）', () => {
+  let now = 0
+  const ctx = makeWatcher({ staleAfterMs: 3000, nowMs: () => now })
+  ctx.watcher.start()
+  const child = ctx.children[0]
+  now = 4000
+  ctx.timers.runDue() // 看门狗判定卡死 → kill + handleFailure
+  assert.equal(child.killed, true)
+  const activeBefore = ctx.states.filter((s) => s.active === true).length
+  child.stdout.emit('data', VALID_LINE + '\n')
+  assert.equal(ctx.states.filter((s) => s.active === true).length, activeBefore, '迟到行不得改变状态')
+  assert.equal(ctx.watcher.isRunning(), false, '此刻无子进程（重启定时器未跑）')
+  ctx.watcher.stop()
+})
+
 // ── 4. 真机脚本：编码 + -Once + -Watch ─────────────────────────────────────
 const powershellExe = (() => {
   const candidate = join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')

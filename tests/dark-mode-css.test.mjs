@@ -131,15 +131,23 @@ test('dark-mode: 老 DSH 的 color-scheme 兜底规则存在且被作用域收�
   assert.ok(!/body\[data-ds-dark-theme\]\s*\{[^}]*color-scheme/.test(css), 'color-scheme 不能全局覆盖，只能 scoped 到插件根类')
 })
 
-test('dark-mode: 主按钮文字用 label-primary-foreground（深色下不再是白字压浅蓝）', () => {
-  for (const selector of ['.dshnotify-save', '.dshnotify-mini-save']) {
-    const body = ruleBody(css, selector)
-    assert.ok(
-      body.includes('color:var(--dsw-alias-label-primary-foreground,#fff)'),
-      selector + ' 文字色必须用 label-primary-foreground，实际：' + body
-    )
-    assert.ok(!/color:#fff(?=[;}])/.test(body), selector + ' 残留硬编码 color:#fff')
-  }
+test('dark-mode: 主按钮黑白反色令牌（浅黑深白，与 DSH 原生一致）；mini-save 保持前景令牌', () => {
+  const body = ruleBody(css, '.dshnotify-save')
+  assert.ok(
+    body.includes('background:var(--dsw-alias-label-primary,#0f1115)'),
+    '.dshnotify-save 背景必须用 label-primary（浅色黑、深色白），实际：' + body
+  )
+  assert.ok(
+    body.includes('color:var(--dsw-alias-bg-base,#fff)'),
+    '.dshnotify-save 文字必须用 bg-base（与背景反色），实际：' + body
+  )
+  assert.ok(!/color:#fff(?=[;}])/.test(body), '.dshnotify-save 残留硬编码 color:#fff')
+  const mini = ruleBody(css, '.dshnotify-mini-save')
+  assert.ok(
+    mini.includes('color:var(--dsw-alias-label-primary-foreground,#fff)'),
+    '.dshnotify-mini-save 文字色必须用 label-primary-foreground，实际：' + mini
+  )
+  assert.ok(!/color:#fff(?=[;}])/.test(mini), '.dshnotify-mini-save 残留硬编码 color:#fff')
 })
 
 test('dark-mode: surface 入参经 SafeSettingsView 透传到 SettingsView，两个注册点分别传 panel/base', () => {

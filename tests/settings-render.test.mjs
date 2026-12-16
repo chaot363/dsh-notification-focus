@@ -106,6 +106,11 @@ const mod = spec.factory((name) => {
 assert.ok(Array.isArray(mod.inject) && mod.inject.includes('slots'), 'client 必须注入 slots（否则设置页不注册）')
 
 // ── fake ctx：只实现 client.js 实际调用的 effect/get/slots ──
+// G4 用例需要真实会话分组：sessions/workspaces 快照做成可变变量（默认空，与原 get()=undefined 行为一致），
+// 用例内赋值、finally 还原，不影响其它用例。listMuteSessions 走 viewCtx.sessions.list.getSnapshot().byId
+// + viewCtx.get('workspaces').list.getSnapshot()，这里按同一形状提供。
+let fakeSessionsById = {}
+let fakeWorkspacesSnap = { items: [], archivedSessionIds: [], pinnedSessionIds: [] }
 const registered = new Map()
 const effectDisposers = []
 mod.apply({
@@ -113,6 +118,9 @@ mod.apply({
     const dispose = fn()
     if (typeof dispose === 'function') effectDisposers.push(dispose)
     void label
+  },
+  sessions: {
+    list: { getSnapshot: () => ({ byId: fakeSessionsById }) },
   },
   slots: {
     inject(name, cb) { return cb() },
@@ -122,13 +130,16 @@ mod.apply({
     },
     entries() { return [] },
   },
-  get() { return undefined },
+  get(name) {
+    if (name === 'workspaces') return { list: { getSnapshot: () => fakeWorkspacesSnap } }
+    return undefined
+  },
 })
 after(() => {
   for (const dispose of effectDisposers) { try { dispose() } catch { /* ignore */ } }
 })
 const panel = registered.get('settings.section:dsh-notification')
-const bundle = registered.get('plugins.bundle.config:dsh-notification-focus')
+const bundle = registered.get('plugins.bundle.config:@local/dsh-notification')
 assert.ok(panel, 'settings.section 必须注册设置页组件')
 assert.ok(bundle, 'plugins.bundle.config 必须注册插件详情组件')
 
@@ -326,7 +337,8 @@ test('保存成功且 Host 不再返回该字段：提示消失，保存条反�
     const joined = collectText(afterSave).join('\n')
     assert.ok(!joined.includes(BANNER_TITLE), '保存成功 = 配置文件已重建，提示必须消失')
     assert.ok(joined.includes('已保存'), '保存条要反馈成功（实际文案：已保存 总开关 @ …）')
-    const post = calls.find((call) => call.method === 'POST' && call.url.includes('/config'))
+    // GET 完成后 client 会 force 补报一次 {languageEffective}（独立 POST，非保存），定位保存 POST 时须排除它
+    const post = calls.find((call) => call.method === 'POST' && call.url.includes('/config') && !(() => { try { const b = JSON.parse(call.body); return b && typeof b === 'object' && 'languageEffective' in b } catch { return false } })())
     assert.ok(post, '必须真的发出保存请求')
     assert.deepEqual(JSON.parse(post.body), { enabled: false }, '只提交改动字段（总开关关闭）')
   } finally { root.unmount() }
@@ -370,7 +382,8 @@ test('B5 系统免打扰开关：两入口都渲染、默认关、开启后自�
       await delay(650)
       const afterSave = await root.settle()
       assert.ok(collectText(afterSave).join('\n').includes('已保存'), which + '：保存条必须反馈已保存')
-      const post = calls.find((call) => call.method === 'POST' && call.url.includes('/config'))
+      // GET 完成后 client 会 force 补报一次 {languageEffective}（独立 POST，非保存），定位保存 POST 时须排除它
+      const post = calls.find((call) => call.method === 'POST' && call.url.includes('/config') && !(() => { try { const b = JSON.parse(call.body); return b && typeof b === 'object' && 'languageEffective' in b } catch { return false } })())
       assert.ok(post, which + '：开启后必须自动保存')
       assert.deepEqual(JSON.parse(post.body), { respectSystemDnd: true }, which + '：只提交改动字段')
     } finally { root.unmount() }
@@ -395,4 +408,154 @@ test('B10：自定义音效/免打扰保存成功时也清 settingsLoadFailure�
   assert.ok(csStart > 0 && muStart > csStart && histStart > muStart, '找不到保存函数切片边界')
   assert.ok(src.slice(csStart, muStart).includes('settingsLoadFailure'), 'saveCustomSounds 成功路径要清 settingsLoadFailure')
   assert.ok(src.slice(muStart, histStart).includes('settingsLoadFailure'), 'saveMuted 成功路径要清 settingsLoadFailure')
+})
+
+// ── 历史筛选渲染（红队 M26）：chip 过滤必须真的少渲染行，而不只是改计数 ──
+test('历史筛选：点「出错」chip 后只渲染匹配条目', async () => {
+  const items = [
+    { kind: 'success', title: '任务完成 · A', ts: 1700000000000 },
+    { kind: 'error', title: '出错 · B', ts: 1700000001000 },
+    { kind: 'idle', title: '午休结束', ts: 1700000002000 },
+  ]
+  const calls = []
+  const baseFetch = makeFetch({ ...BASE_CONFIG }, calls)
+  globalThis.fetch = async (url, opts) => (String(url).includes('/history') ? response({ items }) : baseFetch(url, opts))
+  const root = createRoot(panel, {})
+  const countRows = (tree) => {
+    let n = 0
+    const walk = (node) => {
+      if (!node || typeof node !== 'object') return
+      if (Array.isArray(node)) { for (const child of node) walk(child); return }
+      if (!node.host) return
+      if (String(node.props && node.props.className).includes('dshnotify-hitem')) n++
+      for (const child of node.children) walk(child)
+    }
+    walk(tree)
+    return n
+  }
+  try {
+    const tree = await root.settle()
+    assert.equal(countRows(tree), 3, '前置条件：未筛选时三条都要渲染')
+    // 红队 G1：idle 必须显示中文「空闲」，不能漏出内部英文 kind
+    assert.ok(collectText(tree).join('\n').includes('空闲 · 午休结束'), 'idle 历史条目应显示「空闲 · …」')
+    assert.equal(collectText(tree).join('\n').includes('idle · '), false, '不得显示英文 idle 前缀')
+    const errorChip = findHost(tree, (host) => host.type === 'button' &&
+      host.props && host.props['aria-pressed'] !== undefined &&
+      Array.isArray(host.children) && host.children.includes('出错'))
+    assert.ok(errorChip, '找不到「出错」筛选 chip')
+    errorChip.props.onClick()
+    const filtered = await root.settle()
+    assert.equal(countRows(filtered), 1, '筛选后必须只渲染匹配的 1 条（只改计数不改列表会被抓住）')
+  } finally {
+    root.unmount()
+  }
+})
+
+// ── 系统免打扰开关保存后状态行跟上（红队 G2）──────────────────────────────
+test('B5：切换「系统免打扰时静音」保存后重拉 /status', async () => {
+  const { root, tree, calls } = await mountSettings('panel')
+  try {
+    const statusBefore = calls.filter((call) => call.method === 'GET' && call.url.includes('/status')).length
+    const toggle = findHost(tree, (host) => host.type === 'input' && host.props &&
+      host.props['aria-label'] === '系统免打扰时静音语音/自定义提示音')
+    assert.ok(toggle, '缺少系统免打扰静音开关')
+    toggle.props.onChange()
+    await root.settle()
+    await delay(650) // 自动保存 debounce 400ms
+    await root.settle()
+    const statusAfter = calls.filter((call) => call.method === 'GET' && call.url.includes('/status')).length
+    assert.ok(statusAfter > statusBefore, '保存 respectSystemDnd 后必须重拉 /status（前 ' + statusBefore + ' 后 ' + statusAfter + '）')
+  } finally {
+    root.unmount()
+  }
+})
+
+// ── G4 单条静默清 muteNotice（红队第三轮 G 路 R3）：整组满额提示出现后行内解除应清提示 ──
+test('G4：整组静默满额提示出现后，行内解除一条会话应清掉 muteNotice', async () => {
+  const FULL_NOTICE = '静音列表已满'
+  const prevFetch = globalThis.fetch
+  const warnTexts = (node, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (Array.isArray(node)) { for (const child of node) warnTexts(child, out); return out }
+    if (node.host && String(node.props && node.props.className).includes('dshnotify-inline-warn')) {
+      out.push(collectText(node).join(''))
+    }
+    if (node.host) for (const child of node.children) warnTexts(child, out)
+    return out
+  }
+  const countHosts = (node, predicate) => {
+    let n = 0
+    const walk = (cur) => {
+      if (!cur || typeof cur !== 'object') return
+      if (Array.isArray(cur)) { for (const child of cur) walk(child); return }
+      if (!cur.host) return
+      if (predicate(cur)) n++
+      for (const child of cur.children) walk(child)
+    }
+    walk(node)
+    return n
+  }
+  const isMutedInlineBtn = (host) => host.type === 'button' && host.props &&
+    host.props['aria-pressed'] === 'true' && collectText(host).join('').includes('免打扰中')
+  // 假会话快照：满额组（x/y 均未静音）触发 200 上限提示；待解除组（a 已静音、b 未静音）供行内解除。
+  fakeSessionsById = {
+    'sess-x': { title: '满额组会话甲', updatedAt: 3000 },
+    'sess-y': { title: '满额组会话乙', updatedAt: 2000 },
+    'sess-a': { title: '被静音会话', updatedAt: 4000 },
+    'sess-b': { title: '普通会话', updatedAt: 1000 },
+  }
+  fakeWorkspacesSnap = {
+    items: [
+      { workspaceId: 'ws-full', title: '满额组', sessionIds: ['sess-x', 'sess-y'] },
+      { workspaceId: 'ws-muted', title: '待解除组', sessionIds: ['sess-a', 'sess-b'] },
+    ],
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+  }
+  let root = null
+  try {
+    const filler = Array.from({ length: 199 }, (_, i) => 'filler-' + i)
+    const mounted = await mountSettings('panel', { mutedSessions: ['sess-a', ...filler] })
+    root = mounted.root
+    const { tree, calls } = mounted
+    assert.ok(collectText(tree).join('\n').includes('满额组'), '前置：满额组标题应渲染（假 sessions/workspaces 快照生效）')
+    assert.ok(collectText(tree).join('\n').includes('待解除组'), '前置：待解除组标题应渲染')
+    assert.ok(!warnTexts(tree).some((txt) => txt.includes(FULL_NOTICE)), '前置：挂载时不应有满额提示')
+    // ① 点满额组的整组静默（200 已满、本组全未静音）→ muteNotice 出现
+    const groupBtn = findHost(tree, (host) => host.type === 'button' && host.props &&
+      host.props['aria-label'] === '本组全部静默：满额组')
+    assert.ok(groupBtn, '找不到「本组全部静默：满额组」按钮')
+    groupBtn.props.onClick({ stopPropagation() { } })
+    const warned = await root.settle()
+    assert.ok(warnTexts(warned).some((txt) => txt.includes(FULL_NOTICE)),
+      '前置：整组静默满额后 muteNotice 应渲染为 inline-warn（否则后文断言无意义）')
+    // ② 展开待解除组，行内按钮应显示 sess-a 已静音
+    const header = findHost(warned, (host) => host.type === 'div' && host.props && host.props.role === 'button' &&
+      String(host.props.className).includes('dshnotify-wsgroup') &&
+      collectText(host).join('\n').includes('待解除组'))
+    assert.ok(header, '找不到「待解除组」组标题行（展开入口）')
+    header.props.onClick()
+    const expanded = await root.settle()
+    assert.equal(countHosts(expanded, isMutedInlineBtn), 1, '前置：展开后应恰有一条已静音行内按钮（sess-a）')
+    const inlineMutedBtn = findHost(expanded, isMutedInlineBtn)
+    assert.ok(inlineMutedBtn, '展开后找不到已静音会话的行内按钮（🔕 免打扰中）')
+    // ③ 行内解除这一条（走真实 onClick → updater → saveMuted）
+    inlineMutedBtn.props.onClick()
+    const after = await root.settle()
+    // 证明点的是解除路径：sess-a 已不再静音、且已发出 mutedRemove
+    assert.equal(countHosts(after, isMutedInlineBtn), 0, '行内点击后 sess-a 应解除静音（不再有 🔕 免打扰中行内按钮）')
+    assert.ok(calls.some((call) => call.method === 'POST' && call.url.includes('/config') &&
+      (() => { try { return (JSON.parse(call.body).mutedRemove || []).includes('sess-a') } catch { return false } })()),
+    '行内解除应经 saveMuted 发出 mutedRemove=sess-a')
+    // G4 本体：旧的整组满额提示必须被清掉（删掉行内 updater 的 muteNotice: '' 后此处应失败）
+    assert.ok(!warnTexts(after).some((txt) => txt.includes(FULL_NOTICE)),
+      'G4：行内解除静默后旧的整组满额提示必须被清掉（muteNotice 已清空）')
+    assert.ok(!collectText(after).join('\n').includes(FULL_NOTICE), 'G4：满额提示文本不应再出现在页面上')
+  } finally {
+    fakeSessionsById = {}
+    fakeWorkspacesSnap = { items: [], archivedSessionIds: [], pinnedSessionIds: [] }
+    try { window.localStorage.removeItem('dsh-notification.mute-expanded.v2') } catch { /* ignore */ }
+    globalThis.fetch = prevFetch
+    if (root) root.unmount()
+  }
 })

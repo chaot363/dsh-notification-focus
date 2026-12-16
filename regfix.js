@@ -83,17 +83,19 @@ export function shouldAutoFix(probe, { enabled = true } = {}) {
   return false
 }
 
-/** 修复结果的用户可见说明（写进设置页那一行） */
-export function describeRegFix(mode, result) {
+import { th } from './i18n.js'
+
+/** 修复结果的用户可见说明（写进设置页那一行）。locale 缺省 zh 保既有调用签名。 */
+export function describeRegFix(mode, result, locale = 'zh') {
   const okCount = Array.isArray(result?.ok) ? result.ok.length : 0
   const failCount = Array.isArray(result?.failed) ? result.failed.length : 0
   if (okCount === 0 && failCount === 0) return ''
   if (failCount === 0) {
-    if (mode === 'global') return '已打开系统通知总开关'
-    if (mode === 'banner') return '已打开本应用的通知横幅'
-    return '已打开被关掉的本应用通知开关'
+    if (mode === 'global') return th(locale, 'host.regfix.globalOk')
+    if (mode === 'banner') return th(locale, 'host.regfix.bannerOk')
+    return th(locale, 'host.regfix.appOk')
   }
-  return '有 ' + failCount + ' 项改不动（可能需要管理员权限）'
+  return th(locale, 'host.regfix.failed', { n: failCount })
 }
 /**
  * 装的时候要不要连"全局通知总开关"一起打开？

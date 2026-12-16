@@ -99,7 +99,11 @@ test('action watcher is synced when settings flags change', () => {
 test('persistence is the single source of truth for enable/snooze writes', () => {
   const calls = (src.match(/persistSettings\(\)/g) || []).length
   assert.ok(calls >= 4, 'expected config/snooze/quiet/pause-write hooks, got ' + calls)
-  assert.ok(src.includes('if (settingsGeneration !== 0) return'))
+  // F4：原来的整体早退守卫改为字段级合并门控；enable/snooze 必须仍走该门控
+  assert.ok(src.includes('const mergeMode = settingsGeneration !== 0 || dirtySettingFields.size > 0'), 'F4 merge mode gate')
+  assert.ok(src.includes('const useDisk = (field) => !mergeMode || !dirtySettingFields.has(field)'), 'F4 per-field gate')
+  assert.ok(src.includes("if (useDisk('enabled')) enabled = s.enabled"), 'enabled goes through merge gate')
+  assert.ok(src.includes("if (useDisk('snoozeUntil')) snoozeUntil = s.snoozeUntil"), 'snoozeUntil goes through merge gate')
 })
 
 // 2026-11-29：health 一直会给 'open-settings' 动作，但界面从来没渲染过它 ——

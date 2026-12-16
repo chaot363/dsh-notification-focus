@@ -24,18 +24,1338 @@ function cdiag(msg) {
   if (!CLIENT_DIAG) return
   try { void fetch(DIAG_ROUTE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ msg: String(msg) }) }).catch(() => {}) } catch { /* ignore */ }
 }
+// === I18N STRINGS BEGIN ===
+// 界面词表（P1：zh/en 两份；键前缀 ui.*）。宿主侧 i18n.js 用 host.* 前缀，键集互不要求相同。
+// zh 值须与改造前源码字面量逐字一致（现有测试按字面量断言）；带参数句子用 {name} 占位，禁止拼接译文。
+const STRINGS_UI = {
+  zh: {
+    'ui.loading': '加载中…',
+    'ui.kind.success': '任务完成', 'ui.kind.approval': '需要批准', 'ui.kind.needsInput': '等你回答', 'ui.kind.error': '出错', 'ui.kind.idle': '空闲',
+    'ui.field.enabled': '总开关', 'ui.field.types': '提醒类型', 'ui.field.sounds': '提示音', 'ui.field.quiet': '静音时段', 'ui.field.idleEnabled': '空闲提醒',
+    'ui.field.idleMs': '空闲时长', 'ui.field.approvalGraceMs': '审批等待', 'ui.field.alwaysNotify': '在场也提醒', 'ui.field.clickEnabled': '点通知回 DSH',
+    'ui.field.approvalButtons': '审批按钮', 'ui.field.approveEnabled': '允许批准一次', 'ui.field.ttsEnabled': '语音播报', 'ui.field.ttsVoice': '播报音色',
+    'ui.field.customSounds': '自定义音效', 'ui.field.historyEnabled': '通知历史', 'ui.field.mutedSessions': '会话免打扰', 'ui.field.snoozeUntil': '临时静音',
+    'ui.field.respectSystemDnd': '系统免打扰静音', 'ui.field.language': '界面语言',
+    'ui.sound.default': '默认', 'ui.sound.im': '消息', 'ui.sound.mail': '邮件', 'ui.sound.reminder': '提醒',
+    'ui.sound.loopingCall': '循环来电', 'ui.sound.loopingAlarm': '循环闹钟', 'ui.sound.loopingAlarm2': '循环闹钟2', 'ui.sound.loopingCall2': '循环来电2', 'ui.sound.none': '静音',
+    'ui.install.zeroWrites': '用 DSH 自带的身份（没有注册新身份）', 'ui.install.aumid': '已注册通知身份', 'ui.install.shortcut': '已建开始菜单快捷方式',
+    'ui.install.protocol': '已注册点击协议', 'ui.install.osapp': '已打开本应用的通知开关', 'ui.install.banner': '已打开通知横幅',
+    'ui.install.globalOn': '已自动打开系统通知总开关', 'ui.install.tested': '已尝试真发一条测试通知（系统是否显示无法确认）', 'ui.install.nothing': '本次没有需要改动的地方',
+    'ui.install.doneTitle': '✅ 安装自检已完成', 'ui.install.failTitle': '⚠️ 安装自检没通过，但下面这些已经动过了', 'ui.install.dismiss': '知道了',
+    'ui.sysnote.globalOff': '⚠  Windows 的全局通知开关是关的：任何应用都不会弹', 'ui.sysnote.appBannerOff': '⚠  本应用的通知横幅被关掉了：通知只会进通知中心，不会在屏幕上弹出',
+    'ui.sysnote.quietTime': '💤  系统当前处于免打扰（专注助手）：通知只会进通知中心', 'ui.sysnote.notPresent': '🔒  屏幕锁着或会话无人，通知可能不显示',
+    'ui.sysnote.quietActive': '静音时段：生效中',
+    'ui.delivery.bannerOn': '横幅：开', 'ui.delivery.bannerOff': '横幅：关', 'ui.delivery.bannerUnknown': '横幅：未知', 'ui.delivery.globalOff': '全局通知：关',
+    'ui.delivery.dndOn': '系统免打扰：开', 'ui.delivery.dndOff': '系统免打扰：关', 'ui.delivery.dndUnknown': '系统免打扰：未知', 'ui.delivery.dndGateOff': '系统免打扰门控：关',
+    'ui.delivery.lastOk': '已投递', 'ui.delivery.lastTimeout': '超时失败', 'ui.delivery.lastSuppressed': '被系统拒绝', 'ui.delivery.lastFailed': '发送失败', 'ui.delivery.lastNever': '还没发过',
+    'ui.delivery.last': '上条：{what}', 'ui.delivery.lastAt': '上条：{what}（{time}）',
+    'ui.primary.global': '打开系统通知', 'ui.primary.repair': '自动修复', 'ui.primary.test': '发送测试通知', 'ui.primary.check': '重新检查',
+    'ui.ctrl.busySending': '发送中…', 'ui.ctrl.busyChecking': '检查中…', 'ui.ctrl.busyRepairing': '修复中…',
+    'ui.ctrl.send': '发送', 'ui.ctrl.export': '导出诊断', 'ui.ctrl.exportBusy': '导出中…', 'ui.ctrl.report': '报告问题', 'ui.ctrl.reportBusy': '准备中…',
+    'ui.grace.empty': '未填写数字，已按 0 秒保存（0 表示立即弹通知）', 'ui.grace.over': '0 表示关闭；最多 {max} 秒，已按 {max} 秒保存', 'ui.grace.negative': '不能为负数，已按 0 秒保存',
+    'ui.banner.title': '通知提醒', 'ui.banner.closeTitle': '关闭（同类问题不再打扰）', 'ui.banner.openSettings': '打开 Windows 通知设置',
+    'ui.banner.openedSettings': '已打开系统通知设置页', 'ui.banner.openFailed': '没能自动打开，请手动打开：设置 → 系统 → 通知', 'ui.banner.openSystem': '打开系统通知',
+    'ui.diag.copied': '诊断已复制到剪贴板，直接粘给作者即可', 'ui.diag.reportOpened': '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）',
+    'ui.diag.generated': '诊断已生成（复制失败，请到 %TEMP% 找 dsh-notification-delivery.log）',
+    'ui.savebar.default': '设置改动会自动保存', 'ui.savebar.saved': '已保存 {fields} @ {at}', 'ui.savebar.retry': '重试保存',
+    'ui.save.fieldsSep': '、', 'ui.save.warnSep': '；',
+    'ui.err.save': '保存失败，请重试', 'ui.err.saveStatusFailed': '保存失败', 'ui.err.savePersist': '设置没能写入磁盘（权限或空间不足），重启后可能丢失',
+    'ui.err.customPersist': '自定义音效没能写入磁盘（权限或空间不足），重启后可能丢失', 'ui.err.custom': '自定义音效保存失败，请重试',
+    'ui.err.mutedPersist': '免打扰设置没能写入磁盘（权限或空间不足），重启后可能丢失', 'ui.err.muted': '免打扰设置保存失败，请重试',
+    'ui.err.configUnavailable': '设置接口不可用（Host 未加载或 DSH 接口不兼容），请完全重启 DSH 后重试',
+    'ui.err.selfcheck': '自检失败', 'ui.err.test': '测试通知发送失败', 'ui.err.export': '导出诊断失败', 'ui.err.report': '生成报告链接失败', 'ui.err.clear': '清空失败，请重试',
+    'ui.timeout.op': '操作超时，请重试', 'ui.timeout.selfcheck': '自检超时，请完全退出 DSH 后重试', 'ui.timeout.export': '导出诊断超时，请重试',
+    'ui.status.title': '通知状态', 'ui.status.checking': '正在检查…', 'ui.status.rechecked': '已重新检查', 'ui.status.recheckFailed': '重新检查失败，请重试', 'ui.status.enabledOff': '通知已关闭',
+    'ui.row.enabled': '启用通知提醒',
+    'ui.loadFailure.title': '设置文件读取失败', 'ui.loadFailure.desc': '设置文件损坏或无法读取，已按默认值加载；保存会重建配置文件',
+    'ui.loadFailure.applyFailed': '设置应用失败，已按默认值补全；保存设置会重建配置文件', 'ui.firstRunWriteFailed': '首次启动标记写入失败，重启后可能会再次弹出首启通知',
+    'ui.test.title': '示例提醒', 'ui.test.desc': '立刻弹一条示例提醒，只用于确认通知链路；测试通知会绕过静音时段',
+    'ui.test.sent': '已发送', 'ui.test.notSent': '没有发出', 'ui.test.status': '测试通知：{note}', 'ui.test.statusAt': '测试通知：{note} @ {at}',
+    'ui.sec.typesSounds': '提醒类型与提示音', 'ui.sec.typesSoundsNote': '四类都关 = 这四类都不提醒（不会退化成「全开」）；要连空闲提醒等一起关，请用上面的总开关',
+    'ui.sec.timing': '提醒时机', 'ui.sec.idle': '空闲提醒', 'ui.sec.tts': '语音与自定义音', 'ui.sec.history': '通知历史', 'ui.sec.more': '更多设置',
+    'ui.row.quietTitle': '静音时段', 'ui.row.quietDesc': '两边都填才生效（HH:mm，如 08:30），留空表示不静音；起止填成同一个时间等于不静音；这段时间内不通知，结束后不补发',
+    'ui.time.start': '静音开始时间', 'ui.time.end': '静音结束时间', 'ui.time.to': '至', 'ui.time.invalid': '「{raw}」不是有效的时间，请填写 HH:mm（如 08:30）',
+    'ui.snooze.title': '临时静音生效中', 'ui.snooze.desc': '已静默至 {time}；重启后仍有效，到期自动结束',
+    'ui.row.graceTitle': '审批等待（秒）', 'ui.row.graceDesc': '请求审批后等几秒；0–60 秒，0 表示立即弹；期间你已处理就不弹通知',
+    'ui.row.alwaysTitle': '在场也提醒', 'ui.row.alwaysDesc': '你正看着会话时也弹系统通知；静音时段仍优先',
+    'ui.row.idleEnabledTitle': '启用空闲提醒', 'ui.row.idleEnabledDesc': '一轮结束后一直没回来时提醒一次',
+    'ui.row.idleWaitTitle': '等待时间（秒）', 'ui.row.idleWaitDesc': '1–86400 秒（最长一天），超出自动限制', 'ui.row.idleWaitAria': '空闲提醒等待时间（秒）',
+    'ui.sec.mute': '🔔 会话免打扰', 'ui.mute.note': '免打扰的会话不弹系统通知、不写历史、不播音效；应用内审批卡片不受影响',
+    'ui.mute.risk': '点「✎ 命名」可编辑当前会话名，点保存才会写回 DSH（最长 80 字节，约 26 个汉字）；这会覆盖原名字、DSH 不再自动改名，且无法撤销。不点不会改任何数据。',
+    'ui.mute.searchPlaceholder': '搜索工作区或会话名…', 'ui.mute.searchAria': '搜索工作区或会话名', 'ui.mute.collapseAll': '收起全部对话',
+    'ui.mute.noMatch': '没有匹配的工作区或会话；清空搜索框可看全部', 'ui.mute.noSessions': '暂未获取到会话',
+    'ui.mute.groupCount': '共 {n} 个对话', 'ui.mute.groupMute': '本组全部静默：{workspace}', 'ui.mute.groupRestore': '恢复本组提醒：{workspace}',
+    'ui.mute.untitled': '未命名对话', 'ui.mute.defaultWs': '默认工作区', 'ui.mute.wsFallback': '工作区', 'ui.mute.ungrouped': '未分组',
+    'ui.mute.btnMuted': '🔕 免打扰中', 'ui.mute.btnOn': '🔔 提醒中',
+    'ui.mute.fullRestore': '静音列表已满（最多 200 个会话），已改为恢复本组', 'ui.mute.fullBlock': '静音列表已满（最多 200 个会话），请先恢复其他会话',
+    'ui.mute.fullPartial': '静音列表已满（最多 200 个会话），本组只静默了 {n} 个',
+    'ui.rename.aria': '会话名称', 'ui.rename.save': '保存', 'ui.rename.cancel': '取消', 'ui.rename.trigger': '✎ 命名',
+    'ui.rename.bytes': '已用 {bytes}/80{over}', 'ui.rename.willTruncate': '（将截断）',
+    'ui.rename.empty': '名字不能为空，未修改 DSH', 'ui.rename.same': '和当前名字相同，未写入 DSH', 'ui.rename.saved': '已保存为 DSH 会话名',
+    'ui.rename.truncated': 'DSH 已按 80 字节截断，实际保存为：{title}', 'ui.rename.failed': '保存失败，未修改 DSH 会话名',
+    'ui.row.clickTitle': '点通知回到 DSH', 'ui.row.clickDesc': '点击通知正文时把 DSH 窗口放到前面',
+    'ui.row.approvalBtnsTitle': '审批通知显示操作按钮', 'ui.row.approvalBtnsDesc': '开启后显示「拒绝 / 去 DSH 确认」；默认不含批准按钮',
+    'ui.row.approveTitle': '允许通知内「批准一次」（高级）', 'ui.row.approveDesc': '默认关闭；开启后，能看到实际命令的通知才会出现批准按钮',
+    'ui.row.approveRisk': '风险须知：批准令牌保存在系统通知记录中，同一账号下的其他程序可能读取并伪造点击；仅在你信任本机环境时开启。', 'ui.row.approveAria': '允许通知内批准一次',
+    'ui.tts.note': '注意：上面下拉里的「循环来电2」「循环闹钟2」等是内置系统音效；要用自己的音频文件，请在下面对应类型的「本地音频文件」框里填完整路径。同时开启语音播报与自定义音时，只播放语音播报，自定义音被忽略（避免两种声音叠在一起）',
+    'ui.tts.title': '语音播报', 'ui.tts.desc': '通知时用中文读出摘要；开启后系统提示音不重复播放',
+    'ui.voice.title': '朗读语音', 'ui.voice.desc': '留空使用系统默认中文语音', 'ui.voice.systemDefault': '系统默认',
+    'ui.voice.saved': '已保存播报音色：{voice}', 'ui.voice.disabledHint': '先开启「语音播报」，这里的选择才会生效',
+    'ui.dnd.title': '系统免打扰时静音语音/自定义提示音', 'ui.dnd.desc': '仅影响语音播报与自定义音，不影响通知本身；读取失败时不静音',
+    'ui.custom.rowTitle': '{kind}·本地音频文件', 'ui.custom.desc': '填自己的 .wav/.mp3 完整路径（可含中文），例如 C:\\音效\\提示.wav；留空则用上面下拉里的内置音效，失焦即保存；开启语音播报时此项不生效',
+    'ui.custom.placeholder': '留空=系统音', 'ui.custom.aria': '{kind}本地音频文件路径', 'ui.custom.invalid': '路径无效：需为本地绝对路径且以 .wav/.mp3/.m4a/.wma/.aac/.flac 结尾',
+    'ui.history.recordTitle': '记录通知', 'ui.history.recordDesc': '只记录提醒摘要，不记录会话正文；最多保留 200 条 / 7 天',
+    'ui.history.searchPlaceholder': '搜索标题或会话…', 'ui.history.searchAria': '搜索历史记录', 'ui.history.all': '全部',
+    'ui.history.countFiltered': '筛选后共 {total} 条，这里显示最近 {shown} 条（全部共 {all} 条），最多保留 200 条 / 7 天',
+    'ui.history.countAll': '这里显示最近 {shown} 条（共 {total} 条），最多保留 200 条 / 7 天',
+    'ui.history.moreHint': '；点「显示更多」可看更早的记录', 'ui.history.empty': '还没有通知记录。发生通知后会在这里看到最近 20 条；本机最多保留 200 条、7 天。',
+    'ui.history.noMatch': '没有符合筛选的记录；清空搜索或选「全部」可看全部。', 'ui.history.open': '打开',
+    'ui.history.showMore': '显示更多（还有 {n} 条）', 'ui.history.clear': '清空历史', 'ui.history.clearConfirm': '再点一次确认清空',
+    'ui.history.readFailedNotice': '通知历史读取失败，之前的记录可能无法显示', 'ui.history.clearFailed': '清空历史失败，记录仍保留',
+    'ui.select.defaultLabel': '选择', 'ui.preview.muted': '已选「静音」：该类通知不发声', 'ui.preview.listened': '已试听：{label}',
+    'ui.render.failed': '设置页渲染失败：{msg}', 'ui.slot.label': '通知提醒',
+    'ui.lang.title': '界面语言', 'ui.lang.auto': '跟随 DSH 全局', 'ui.lang.descAuto': '跟随 DSH 全局语言，当前生效：{name}', 'ui.lang.descManual': '当前生效：{name}',
+    'ui.lang.name.zh': '简体中文', 'ui.lang.name.en': 'English', 'ui.lang.name.zhHant': '繁體中文', 'ui.lang.name.ja': '日本語', 'ui.lang.name.ru': 'Русский', 'ui.lang.name.ko': '한국어',
+  },
+  en: {
+    'ui.loading': 'Loading…',
+    'ui.kind.success': 'Task completed', 'ui.kind.approval': 'Approval needed', 'ui.kind.needsInput': 'Answer needed', 'ui.kind.error': 'Error', 'ui.kind.idle': 'Idle',
+    'ui.field.enabled': 'Master switch', 'ui.field.types': 'Notification types', 'ui.field.sounds': 'Sounds', 'ui.field.quiet': 'Quiet hours', 'ui.field.idleEnabled': 'Idle reminders',
+    'ui.field.idleMs': 'Idle duration', 'ui.field.approvalGraceMs': 'Approval wait', 'ui.field.alwaysNotify': 'Notify while present', 'ui.field.clickEnabled': 'Click to return to DSH',
+    'ui.field.approvalButtons': 'Approval buttons', 'ui.field.approveEnabled': 'Allow approve once', 'ui.field.ttsEnabled': 'Voice announcements', 'ui.field.ttsVoice': 'Voice',
+    'ui.field.customSounds': 'Custom sounds', 'ui.field.historyEnabled': 'Notification history', 'ui.field.mutedSessions': 'Muted sessions', 'ui.field.snoozeUntil': 'Temporary mute',
+    'ui.field.respectSystemDnd': 'Respect system Do Not Disturb', 'ui.field.language': 'Display language',
+    'ui.sound.default': 'Default', 'ui.sound.im': 'Message', 'ui.sound.mail': 'Mail', 'ui.sound.reminder': 'Reminder',
+    'ui.sound.loopingCall': 'Looping call', 'ui.sound.loopingAlarm': 'Looping alarm', 'ui.sound.loopingAlarm2': 'Looping alarm 2', 'ui.sound.loopingCall2': 'Looping call 2', 'ui.sound.none': 'Silent',
+    'ui.install.zeroWrites': 'Using the identity that ships with DSH (no new identity registered)', 'ui.install.aumid': 'Notification identity registered', 'ui.install.shortcut': 'Start menu shortcut created',
+    'ui.install.protocol': 'Click protocol registered', 'ui.install.osapp': 'This app notification switch turned on', 'ui.install.banner': 'Notification banners turned on',
+    'ui.install.globalOn': 'System notification master switch turned on automatically', 'ui.install.tested': 'A test notification was attempted (whether Windows displayed it cannot be confirmed)', 'ui.install.nothing': 'Nothing needed changing this time',
+    'ui.install.doneTitle': '✅ Install self-check complete', 'ui.install.failTitle': '⚠️ Install self-check did not pass, but the following already took effect', 'ui.install.dismiss': 'Got it',
+    'ui.sysnote.globalOff': '⚠  The Windows global notification switch is off: no app will show notifications', 'ui.sysnote.appBannerOff': '⚠  Notification banners for this app are off: notifications only reach the notification center',
+    'ui.sysnote.quietTime': '💤  Do Not Disturb (Focus) is on: notifications only reach the notification center', 'ui.sysnote.notPresent': '🔒  The screen is locked or nobody is present; notifications may not appear',
+    'ui.sysnote.quietActive': 'Quiet hours: in effect',
+    'ui.delivery.bannerOn': 'Banners: on', 'ui.delivery.bannerOff': 'Banners: off', 'ui.delivery.bannerUnknown': 'Banners: unknown', 'ui.delivery.globalOff': 'System notifications: off',
+    'ui.delivery.dndOn': 'System Do Not Disturb: on', 'ui.delivery.dndOff': 'System Do Not Disturb: off', 'ui.delivery.dndUnknown': 'System Do Not Disturb: unknown', 'ui.delivery.dndGateOff': 'System DND gating: off',
+    'ui.delivery.lastOk': 'delivered', 'ui.delivery.lastTimeout': 'timed out', 'ui.delivery.lastSuppressed': 'rejected by the system', 'ui.delivery.lastFailed': 'sending failed', 'ui.delivery.lastNever': 'not sent yet',
+    'ui.delivery.last': 'Last: {what}', 'ui.delivery.lastAt': 'Last: {what} ({time})',
+    'ui.primary.global': 'Open system notifications', 'ui.primary.repair': 'Auto-fix', 'ui.primary.test': 'Send test notification', 'ui.primary.check': 'Re-check',
+    'ui.ctrl.busySending': 'Sending…', 'ui.ctrl.busyChecking': 'Checking…', 'ui.ctrl.busyRepairing': 'Fixing…',
+    'ui.ctrl.send': 'Send', 'ui.ctrl.export': 'Export diagnostics', 'ui.ctrl.exportBusy': 'Exporting…', 'ui.ctrl.report': 'Report an issue', 'ui.ctrl.reportBusy': 'Preparing…',
+    'ui.grace.empty': 'No number entered; saved as 0 seconds (0 means notify immediately)', 'ui.grace.over': '0 disables the wait; maximum {max} seconds, saved as {max} seconds', 'ui.grace.negative': 'Negative values are not allowed; saved as 0 seconds',
+    'ui.banner.title': 'Notifications', 'ui.banner.closeTitle': 'Close (do not show this problem again)', 'ui.banner.openSettings': 'Open Windows notification settings',
+    'ui.banner.openedSettings': 'System notification settings opened', 'ui.banner.openFailed': 'Could not open them automatically; open Settings → System → Notifications manually', 'ui.banner.openSystem': 'Open system notifications',
+    'ui.diag.copied': 'Diagnostics copied to the clipboard; paste it to the author directly', 'ui.diag.reportOpened': 'GitHub new-issue page opened (body pre-filled; submit to confirm)',
+    'ui.diag.generated': 'Diagnostics generated (copy failed; look for dsh-notification-delivery.log in %TEMP%)',
+    'ui.savebar.default': 'Changes are saved automatically', 'ui.savebar.saved': 'Saved {fields} @ {at}', 'ui.savebar.retry': 'Retry save',
+    'ui.save.fieldsSep': ', ', 'ui.save.warnSep': '; ',
+    'ui.err.save': 'Saving failed, please retry', 'ui.err.saveStatusFailed': 'Saving failed', 'ui.err.savePersist': 'Settings could not be written to disk (permission or space issue); they may be lost after a restart',
+    'ui.err.customPersist': 'Custom sounds could not be written to disk (permission or space issue); they may be lost after a restart', 'ui.err.custom': 'Saving custom sounds failed, please retry',
+    'ui.err.mutedPersist': 'Mute settings could not be written to disk (permission or space issue); they may be lost after a restart', 'ui.err.muted': 'Saving mute settings failed, please retry',
+    'ui.err.configUnavailable': 'Settings API unavailable (the plugin host did not load or the DSH API is incompatible); fully restart DSH and retry',
+    'ui.err.selfcheck': 'Self-check failed', 'ui.err.test': 'Sending the test notification failed', 'ui.err.export': 'Exporting diagnostics failed', 'ui.err.report': 'Creating the report link failed', 'ui.err.clear': 'Clearing failed, please retry',
+    'ui.timeout.op': 'Timed out, please retry', 'ui.timeout.selfcheck': 'Self-check timed out; fully exit DSH and retry', 'ui.timeout.export': 'Exporting diagnostics timed out, please retry',
+    'ui.status.title': 'Notification status', 'ui.status.checking': 'Checking…', 'ui.status.rechecked': 'Re-checked', 'ui.status.recheckFailed': 'Re-check failed, please retry', 'ui.status.enabledOff': 'Notifications are off',
+    'ui.row.enabled': 'Enable notification reminders',
+    'ui.loadFailure.title': 'Settings file could not be read', 'ui.loadFailure.desc': 'The settings file is corrupt or unreadable and defaults were loaded; saving rebuilds the settings file',
+    'ui.loadFailure.applyFailed': 'Settings could not be applied and were filled in with defaults; saving settings rebuilds the settings file', 'ui.firstRunWriteFailed': 'The first-run marker could not be written; the first-run notice may appear again after a restart',
+    'ui.test.title': 'Sample reminder', 'ui.test.desc': 'Immediately show a sample reminder to confirm the notification path; test notifications bypass quiet hours',
+    'ui.test.sent': 'sent', 'ui.test.notSent': 'not sent', 'ui.test.status': 'Test notification: {note}', 'ui.test.statusAt': 'Test notification: {note} @ {at}',
+    'ui.sec.typesSounds': 'Notification types and sounds', 'ui.sec.typesSoundsNote': 'All four off = none of these types notify (it does not fall back to all on); to also turn off idle reminders, use the master switch above',
+    'ui.sec.timing': 'Timing', 'ui.sec.idle': 'Idle reminders', 'ui.sec.tts': 'Voice and custom sounds', 'ui.sec.history': 'Notification history', 'ui.sec.more': 'More settings',
+    'ui.row.quietTitle': 'Quiet hours', 'ui.row.quietDesc': 'Takes effect only when both are set (HH:mm, e.g. 08:30); blank means no quiet hours; the same start and end time means no quiet hours; nothing is notified during this period and nothing is replayed afterwards',
+    'ui.time.start': 'Quiet hours start', 'ui.time.end': 'Quiet hours end', 'ui.time.to': 'to', 'ui.time.invalid': '"{raw}" is not a valid time; use HH:mm (e.g. 08:30)',
+    'ui.snooze.title': 'Temporarily muted', 'ui.snooze.desc': 'Muted until {time}; still applies after a restart and ends automatically when it expires',
+    'ui.row.graceTitle': 'Approval wait (seconds)', 'ui.row.graceDesc': 'Wait this many seconds after an approval request; 0–60 seconds, 0 means notify immediately; nothing is shown if you already handled it',
+    'ui.row.alwaysTitle': 'Notify while present', 'ui.row.alwaysDesc': 'Also show system notifications while you are looking at the session; quiet hours still take priority',
+    'ui.row.idleEnabledTitle': 'Enable idle reminders', 'ui.row.idleEnabledDesc': 'Remind once when you have not come back after a turn ends',
+    'ui.row.idleWaitTitle': 'Wait time (seconds)', 'ui.row.idleWaitDesc': '1–86400 seconds (up to one day); values outside are clamped automatically', 'ui.row.idleWaitAria': 'Idle reminder wait time (seconds)',
+    'ui.sec.mute': '🔔 Muted sessions', 'ui.mute.note': 'Muted sessions get no system notifications, no history entries and no sounds; in-app approval cards are unaffected',
+    'ui.mute.risk': 'Tap "✎ Name" to edit the current session name; it is written back to DSH only when you save (up to 80 bytes, about 26 Chinese characters); this overwrites the original name, DSH no longer renames it automatically, and it cannot be undone. Nothing is changed unless you tap save.',
+    'ui.mute.searchPlaceholder': 'Search workspaces or session names…', 'ui.mute.searchAria': 'Search workspaces or session names', 'ui.mute.collapseAll': 'Collapse all conversations',
+    'ui.mute.noMatch': 'No matching workspaces or sessions; clear the search box to see everything', 'ui.mute.noSessions': 'No sessions available yet',
+    'ui.mute.groupCount': '{n} conversations in total', 'ui.mute.groupMute': 'Mute this whole group: {workspace}', 'ui.mute.groupRestore': 'Restore reminders for this group: {workspace}',
+    'ui.mute.untitled': 'Untitled conversation', 'ui.mute.defaultWs': 'Default workspace', 'ui.mute.wsFallback': 'Workspace', 'ui.mute.ungrouped': 'Ungrouped',
+    'ui.mute.btnMuted': '🔕 Muted', 'ui.mute.btnOn': '🔔 Reminding',
+    'ui.mute.fullRestore': 'The mute list is full (at most 200 sessions); this group was restored instead', 'ui.mute.fullBlock': 'The mute list is full (at most 200 sessions); restore other sessions first',
+    'ui.mute.fullPartial': 'The mute list is full (at most 200 sessions); only {n} sessions in this group were muted',
+    'ui.rename.aria': 'Session name', 'ui.rename.save': 'Save', 'ui.rename.cancel': 'Cancel', 'ui.rename.trigger': '✎ Name',
+    'ui.rename.bytes': '{bytes}/80 used{over}', 'ui.rename.willTruncate': ' (will be truncated)',
+    'ui.rename.empty': 'The name cannot be empty; DSH was not changed', 'ui.rename.same': 'Same as the current name; nothing was written to DSH', 'ui.rename.saved': 'Saved as the DSH session name',
+    'ui.rename.truncated': 'DSH truncated it to 80 bytes; actually saved as: {title}', 'ui.rename.failed': 'Saving failed; the DSH session name was not changed',
+    'ui.row.clickTitle': 'Click a notification to return to DSH', 'ui.row.clickDesc': 'Bring the DSH window to the front when the notification body is clicked',
+    'ui.row.approvalBtnsTitle': 'Show action buttons on approval notifications', 'ui.row.approvalBtnsDesc': 'Shows Reject / Open DSH to confirm when enabled; no approve button by default',
+    'ui.row.approveTitle': 'Allow "Approve once" in notifications (advanced)', 'ui.row.approveDesc': 'Off by default; when enabled, the approve button only appears on notifications that show the actual command',
+    'ui.row.approveRisk': 'Risk notice: the approval token is stored in the system notification record and other programs under the same account may read and forge clicks; only enable this if you trust this machine. ', 'ui.row.approveAria': 'Allow approve once in notifications',
+    'ui.tts.note': 'Note: items such as "Looping call 2" above are built-in system sounds; to use your own audio file, enter its full path in the local audio file box for that type below. When voice announcements and custom sounds are both on, only voice announcements play and custom sounds are ignored (so the two do not overlap)',
+    'ui.tts.title': 'Voice announcements', 'ui.tts.desc': 'Read a summary aloud when a notification arrives; system sounds are not played again when this is on',
+    'ui.voice.title': 'Spoken voice', 'ui.voice.desc': 'Blank uses the system default voice', 'ui.voice.systemDefault': 'System default',
+    'ui.voice.saved': 'Voice saved: {voice}', 'ui.voice.disabledHint': 'Turn on "Voice announcements" first for this to take effect',
+    'ui.dnd.title': 'Mute voice/custom sounds during system Do Not Disturb', 'ui.dnd.desc': 'Only affects voice announcements and custom sounds, not notifications themselves; sounds play normally if the system state cannot be read',
+    'ui.custom.rowTitle': '{kind} local audio file', 'ui.custom.desc': 'Enter the full path of your own .wav or .mp3 file (Chinese paths are fine), e.g. C:\\Sounds\\alert.wav; blank uses the built-in sound from the dropdown above; saving happens on blur; this is ignored while voice announcements are on',
+    'ui.custom.placeholder': 'Blank = system sound', 'ui.custom.aria': '{kind} local audio file path', 'ui.custom.invalid': 'Invalid path: must be a local absolute path ending in .wav, .mp3, .m4a, .wma, .aac or .flac',
+    'ui.history.recordTitle': 'Record notifications', 'ui.history.recordDesc': 'Only records reminder summaries, never session content; keeps at most 200 entries for 7 days',
+    'ui.history.searchPlaceholder': 'Search titles or sessions…', 'ui.history.searchAria': 'Search history', 'ui.history.all': 'All',
+    'ui.history.countFiltered': '{total} entries after filtering; showing the latest {shown} here ({all} entries in total), at most 200 entries kept for 7 days',
+    'ui.history.countAll': 'Showing the latest {shown} here ({total} entries in total), at most 200 entries kept for 7 days',
+    'ui.history.moreHint': '; tap "Show more" for older entries', 'ui.history.empty': 'No notifications recorded yet. They will appear here after notifications happen; at most 200 entries are kept locally for 7 days.',
+    'ui.history.noMatch': 'No entries match the filters; clear the search or pick "All" to see everything.', 'ui.history.open': 'Open',
+    'ui.history.showMore': 'Show more ({n} more)', 'ui.history.clear': 'Clear history', 'ui.history.clearConfirm': 'Tap again to confirm clearing',
+    'ui.history.readFailedNotice': 'Notification history could not be read; earlier entries may not be shown', 'ui.history.clearFailed': 'Clearing history failed; the entries were kept',
+    'ui.select.defaultLabel': 'Select', 'ui.preview.muted': 'Silent selected: this type makes no sound', 'ui.preview.listened': 'Preview: {label}',
+    'ui.render.failed': 'Settings page failed to render: {msg}', 'ui.slot.label': 'Notifications',
+    'ui.lang.title': 'Display language', 'ui.lang.auto': 'Follow DSH global', 'ui.lang.descAuto': 'Follows the DSH global language. Currently in effect: {name}', 'ui.lang.descManual': 'Currently in effect: {name}',
+    'ui.lang.name.zh': 'Simplified Chinese', 'ui.lang.name.en': 'English', 'ui.lang.name.zhHant': 'Traditional Chinese', 'ui.lang.name.ja': '日本語', 'ui.lang.name.ru': 'Русский', 'ui.lang.name.ko': '한국어',
+  },
+}
+// P2 四语语言包（client 键）：键集与 zh/en 全等，th/tUi 链自然命中，先于下方解析代码生效。
+Object.assign(STRINGS_UI, {
+  "zh-Hant": {
+    "ui.loading": "載入中…",
+    "ui.kind.success": "任務完成",
+    "ui.kind.approval": "需要核准",
+    "ui.kind.needsInput": "等你回答",
+    "ui.kind.error": "出錯",
+    "ui.kind.idle": "閒置",
+    "ui.field.enabled": "總開關",
+    "ui.field.types": "提醒類型",
+    "ui.field.sounds": "通知音效",
+    "ui.field.quiet": "靜音時段",
+    "ui.field.idleEnabled": "閒置提醒",
+    "ui.field.idleMs": "閒置時間",
+    "ui.field.approvalGraceMs": "核准等待",
+    "ui.field.alwaysNotify": "在場也提醒",
+    "ui.field.clickEnabled": "點通知回 DSH",
+    "ui.field.approvalButtons": "核准按鈕",
+    "ui.field.approveEnabled": "允許核准一次",
+    "ui.field.ttsEnabled": "語音播報",
+    "ui.field.ttsVoice": "播報音色",
+    "ui.field.customSounds": "自訂音效",
+    "ui.field.historyEnabled": "通知記錄",
+    "ui.field.mutedSessions": "會話勿擾模式",
+    "ui.field.snoozeUntil": "暫時靜音",
+    "ui.field.respectSystemDnd": "系統請勿打擾模式時靜音",
+    "ui.field.language": "介面語言",
+    "ui.sound.default": "預設",
+    "ui.sound.im": "訊息",
+    "ui.sound.mail": "郵件",
+    "ui.sound.reminder": "提醒",
+    "ui.sound.loopingCall": "迴圈來電",
+    "ui.sound.loopingAlarm": "迴圈鬧鐘",
+    "ui.sound.loopingAlarm2": "迴圈鬧鐘2",
+    "ui.sound.loopingCall2": "迴圈來電2",
+    "ui.sound.none": "無聲音",
+    "ui.install.zeroWrites": "使用 DSH 內建的身分（沒有註冊新身分）",
+    "ui.install.aumid": "已註冊通知身分",
+    "ui.install.shortcut": "已建立開始選單捷徑",
+    "ui.install.protocol": "已註冊點按通訊協定",
+    "ui.install.osapp": "已開啟本應用程式的通知開關",
+    "ui.install.banner": "已開啟通知橫幅",
+    "ui.install.globalOn": "已自動開啟系統通知總開關",
+    "ui.install.tested": "已嘗試真的傳送一則測試通知（系統是否顯示無法確認）",
+    "ui.install.nothing": "這次沒有需要變更的地方",
+    "ui.install.doneTitle": "✅ 安裝自我檢測已完成",
+    "ui.install.failTitle": "⚠️ 安裝自我檢測沒通過，但下面這些已經變更過了",
+    "ui.install.dismiss": "知道了",
+    "ui.sysnote.globalOff": "⚠  Windows 的全域通知開關是關閉的：任何應用程式都不會跳出",
+    "ui.sysnote.appBannerOff": "⚠  本應用程式的通知橫幅被關閉了：通知只會進入通知中心，不會在螢幕上跳出",
+    "ui.sysnote.quietTime": "💤  系統目前處於請勿打擾模式（專注輔助）：通知只會進入通知中心",
+    "ui.sysnote.notPresent": "🔒  螢幕鎖定或會話無人，通知可能不會顯示",
+    "ui.sysnote.quietActive": "靜音時段：生效中",
+    "ui.delivery.bannerOn": "橫幅：開",
+    "ui.delivery.bannerOff": "橫幅：關",
+    "ui.delivery.bannerUnknown": "橫幅：未知",
+    "ui.delivery.globalOff": "全域通知：關",
+    "ui.delivery.dndOn": "系統請勿打擾模式：開",
+    "ui.delivery.dndOff": "系統請勿打擾模式：關",
+    "ui.delivery.dndUnknown": "系統請勿打擾模式：未知",
+    "ui.delivery.dndGateOff": "系統請勿打擾模式門控：關",
+    "ui.delivery.lastOk": "已投遞",
+    "ui.delivery.lastTimeout": "逾時失敗",
+    "ui.delivery.lastSuppressed": "被系統拒絕",
+    "ui.delivery.lastFailed": "傳送失敗",
+    "ui.delivery.lastNever": "還沒傳送過",
+    "ui.delivery.last": "上一則：{what}",
+    "ui.delivery.lastAt": "上一則：{what}（{time}）",
+    "ui.primary.global": "開啟系統通知",
+    "ui.primary.repair": "自動修復",
+    "ui.primary.test": "傳送測試通知",
+    "ui.primary.check": "重新檢查",
+    "ui.ctrl.busySending": "傳送中…",
+    "ui.ctrl.busyChecking": "檢查中…",
+    "ui.ctrl.busyRepairing": "修復中…",
+    "ui.ctrl.send": "傳送",
+    "ui.ctrl.export": "匯出診斷",
+    "ui.ctrl.exportBusy": "匯出中…",
+    "ui.ctrl.report": "回報問題",
+    "ui.ctrl.reportBusy": "準備中…",
+    "ui.grace.empty": "未填寫數字，已按 0 秒儲存（0 表示立即跳出通知）",
+    "ui.grace.over": "0 表示關閉；最多 {max} 秒，已按 {max} 秒儲存",
+    "ui.grace.negative": "不能為負數，已按 0 秒儲存",
+    "ui.banner.title": "通知提醒",
+    "ui.banner.closeTitle": "關閉（同類問題不再打擾）",
+    "ui.banner.openSettings": "開啟 Windows 通知設定",
+    "ui.banner.openedSettings": "已開啟系統通知設定頁",
+    "ui.banner.openFailed": "無法自動開啟，請手動開啟：設定 → 系統 → 通知",
+    "ui.banner.openSystem": "開啟系統通知",
+    "ui.diag.copied": "診斷已複製到剪貼簿，直接貼給作者即可",
+    "ui.diag.reportOpened": "已開啟 GitHub 新增 issue（內容已預填，確認後提交即可）",
+    "ui.diag.generated": "診斷已產生（複製失敗，請至 %TEMP% 找 dsh-notification-delivery.log）",
+    "ui.savebar.default": "設定變更會自動儲存",
+    "ui.savebar.saved": "已儲存 {fields} @ {at}",
+    "ui.savebar.retry": "重試儲存",
+    "ui.save.fieldsSep": "、",
+    "ui.save.warnSep": "；",
+    "ui.err.save": "儲存失敗，請重試",
+    "ui.err.saveStatusFailed": "儲存失敗",
+    "ui.err.savePersist": "設定無法寫入磁碟（權限或空間不足），重新啟動後可能遺失",
+    "ui.err.customPersist": "自訂音效無法寫入磁碟（權限或空間不足），重新啟動後可能遺失",
+    "ui.err.custom": "自訂音效儲存失敗，請重試",
+    "ui.err.mutedPersist": "勿擾模式設定無法寫入磁碟（權限或空間不足），重新啟動後可能遺失",
+    "ui.err.muted": "勿擾模式設定儲存失敗，請重試",
+    "ui.err.configUnavailable": "設定介面無法使用（Host 未載入或 DSH 介面不相容），請完全重新啟動 DSH 後重試",
+    "ui.err.selfcheck": "自我檢測失敗",
+    "ui.err.test": "測試通知傳送失敗",
+    "ui.err.export": "匯出診斷失敗",
+    "ui.err.report": "產生報告連結失敗",
+    "ui.err.clear": "清除失敗，請重試",
+    "ui.timeout.op": "操作逾時，請重試",
+    "ui.timeout.selfcheck": "自我檢測逾時，請完全結束 DSH 後重試",
+    "ui.timeout.export": "匯出診斷逾時，請重試",
+    "ui.status.title": "通知狀態",
+    "ui.status.checking": "正在檢查…",
+    "ui.status.rechecked": "已重新檢查",
+    "ui.status.recheckFailed": "重新檢查失敗，請重試",
+    "ui.status.enabledOff": "通知已關閉",
+    "ui.row.enabled": "啟用通知提醒",
+    "ui.loadFailure.title": "設定檔讀取失敗",
+    "ui.loadFailure.desc": "設定檔損壞或無法讀取，已按預設值載入；儲存會重新建立設定檔",
+    "ui.loadFailure.applyFailed": "設定無法套用，已按預設值補齊；儲存設定會重新建立設定檔",
+    "ui.firstRunWriteFailed": "首次啟動標記寫入失敗，重新啟動後可能會再次跳出首啟通知",
+    "ui.test.title": "範例提醒",
+    "ui.test.desc": "立刻跳出一則範例提醒，只用於確認通知路徑；測試通知會繞過靜音時段",
+    "ui.test.sent": "已傳送",
+    "ui.test.notSent": "沒有傳出",
+    "ui.test.status": "測試通知：{note}",
+    "ui.test.statusAt": "測試通知：{note} @ {at}",
+    "ui.sec.typesSounds": "提醒類型與通知音效",
+    "ui.sec.typesSoundsNote": "四類都關 = 這四類都不提醒（不會退化成「全開」）；若要連閒置提醒等一起關閉，請使用上方的總開關",
+    "ui.sec.timing": "提醒時機",
+    "ui.sec.idle": "閒置提醒",
+    "ui.sec.tts": "語音與自訂音效",
+    "ui.sec.history": "通知記錄",
+    "ui.sec.more": "更多設定",
+    "ui.row.quietTitle": "靜音時段",
+    "ui.row.quietDesc": "兩邊都填寫才會生效（HH:mm，如 08:30），留空表示不靜音；起訖填成同一個時間等於不靜音；這段時間內不通知，結束後不會補發",
+    "ui.time.start": "靜音開始時間",
+    "ui.time.end": "靜音結束時間",
+    "ui.time.to": "至",
+    "ui.time.invalid": "「{raw}」不是有效的時間，請填寫 HH:mm（如 08:30）",
+    "ui.snooze.title": "暫時靜音生效中",
+    "ui.snooze.desc": "已靜默至 {time}；重新啟動後仍有效，到期自動結束",
+    "ui.row.graceTitle": "核准等待（秒）",
+    "ui.row.graceDesc": "請求核准後等待幾秒；0–60 秒，0 表示立即跳出；期間若你已處理就不會跳出通知",
+    "ui.row.alwaysTitle": "在場也提醒",
+    "ui.row.alwaysDesc": "你正看著會話時也會跳出系統通知；靜音時段仍優先",
+    "ui.row.idleEnabledTitle": "啟用閒置提醒",
+    "ui.row.idleEnabledDesc": "一輪結束後一直沒有回來時提醒一次",
+    "ui.row.idleWaitTitle": "等待時間（秒）",
+    "ui.row.idleWaitDesc": "1–86400 秒（最長一天），超出會自動限制",
+    "ui.row.idleWaitAria": "閒置提醒等待時間（秒）",
+    "ui.sec.mute": "🔔 會話勿擾模式",
+    "ui.mute.note": "勿擾模式的會話不會跳出系統通知、不寫入記錄、不播放音效；應用程式內核准卡片不受影響",
+    "ui.mute.risk": "點「✎ 重新命名」可編輯目前會話名稱，點儲存才會寫回 DSH（最長 80 位元組，約 26 個漢字）；這會覆寫原名稱、DSH 不再自動改名，且無法復原。不點就不會變更任何資料",
+    "ui.mute.searchPlaceholder": "搜尋工作區或會話名稱…",
+    "ui.mute.searchAria": "搜尋工作區或會話名稱",
+    "ui.mute.collapseAll": "收合全部會話",
+    "ui.mute.noMatch": "沒有相符的工作區或會話；清除搜尋框可查看全部",
+    "ui.mute.noSessions": "尚未取得會話",
+    "ui.mute.groupCount": "共 {n} 個會話",
+    "ui.mute.groupMute": "本組全部靜默：{workspace}",
+    "ui.mute.groupRestore": "恢復本組提醒：{workspace}",
+    "ui.mute.untitled": "未命名會話",
+    "ui.mute.defaultWs": "預設工作區",
+    "ui.mute.wsFallback": "工作區",
+    "ui.mute.ungrouped": "未分組",
+    "ui.mute.btnMuted": "🔕 勿擾模式中",
+    "ui.mute.btnOn": "🔔 提醒中",
+    "ui.mute.fullRestore": "靜音清單已滿（最多 200 個會話），已改為恢復本組",
+    "ui.mute.fullBlock": "靜音清單已滿（最多 200 個會話），請先恢復其他會話",
+    "ui.mute.fullPartial": "靜音清單已滿（最多 200 個會話），本組只靜默了 {n} 個",
+    "ui.rename.aria": "會話名稱",
+    "ui.rename.save": "儲存",
+    "ui.rename.cancel": "取消",
+    "ui.rename.trigger": "✎ 重新命名",
+    "ui.rename.bytes": "已使用 {bytes}/80{over}",
+    "ui.rename.willTruncate": "（將截斷）",
+    "ui.rename.empty": "名稱不能為空，未變更 DSH",
+    "ui.rename.same": "與目前名稱相同，未寫入 DSH",
+    "ui.rename.saved": "已儲存為 DSH 會話名稱",
+    "ui.rename.truncated": "DSH 已按 80 位元組截斷，實際儲存為：{title}",
+    "ui.rename.failed": "儲存失敗，未變更 DSH 會話名稱",
+    "ui.row.clickTitle": "點通知回到 DSH",
+    "ui.row.clickDesc": "點按通知內文時，將 DSH 視窗移到最前面",
+    "ui.row.approvalBtnsTitle": "核准通知顯示操作按鈕",
+    "ui.row.approvalBtnsDesc": "開啟後顯示「拒絕 / 前往 DSH 確認」；預設不含核准按鈕",
+    "ui.row.approveTitle": "允許通知內「核准一次」（進階）",
+    "ui.row.approveDesc": "預設關閉；開啟後，只有能看到實際命令的通知才會出現核准按鈕",
+    "ui.row.approveRisk": "風險須知：核准權杖儲存在系統通知記錄中，同一帳號下的其他程式可能讀取並偽造點按；僅在你信任本機環境時開啟",
+    "ui.row.approveAria": "允許通知內核准一次",
+    "ui.tts.note": "注意：上方下拉式選單中的「迴圈來電2」「迴圈鬧鐘2」等是內建系統音效；若要使用自己的音訊檔案，請在下方對應類型的「本機音訊檔案」輸入框中填寫完整路徑。同時開啟語音播報與自訂音效時，只播放語音播報，自訂音效會被忽略（避免兩種聲音疊在一起）",
+    "ui.tts.title": "語音播報",
+    "ui.tts.desc": "通知時以中文朗讀摘要；開啟後系統提示音不會重複播放",
+    "ui.voice.title": "朗讀語音",
+    "ui.voice.desc": "留空則使用系統預設中文語音",
+    "ui.voice.systemDefault": "系統預設",
+    "ui.voice.saved": "已儲存播報音色：{voice}",
+    "ui.voice.disabledHint": "先開啟「語音播報」，這裡的選擇才會生效",
+    "ui.dnd.title": "系統請勿打擾模式時靜音語音/自訂提示音",
+    "ui.dnd.desc": "僅影響語音播報與自訂音效，不影響通知本身；讀取失敗時不會靜音",
+    "ui.custom.rowTitle": "{kind}·本機音訊檔案",
+    "ui.custom.desc": "填寫自己的 .wav/.mp3 完整路徑（可含中文），例如 C:\\音效\\提示.wav；留空則使用上方下拉式選單內的內建音效，失去焦點時即儲存；開啟語音播報時此項不會生效",
+    "ui.custom.placeholder": "留空=系統音",
+    "ui.custom.aria": "{kind}本機音訊檔案路徑",
+    "ui.custom.invalid": "路徑無效：必須為本機絕對路徑，且以 .wav/.mp3/.m4a/.wma/.aac/.flac 結尾",
+    "ui.history.recordTitle": "記錄通知",
+    "ui.history.recordDesc": "只記錄提醒摘要，不記錄會話內文；最多保留 200 筆、7 天",
+    "ui.history.searchPlaceholder": "搜尋標題或會話…",
+    "ui.history.searchAria": "搜尋歷程記錄",
+    "ui.history.all": "全部",
+    "ui.history.countFiltered": "篩選後共 {total} 筆，這裡顯示最近 {shown} 筆（全部共 {all} 筆），最多保留 200 筆、7 天",
+    "ui.history.countAll": "這裡顯示最近 {shown} 筆（共 {total} 筆），最多保留 200 筆、7 天",
+    "ui.history.moreHint": "；點「顯示更多」可查看較早的記錄",
+    "ui.history.empty": "還沒有通知記錄。發生通知後，會在這裡看到最近 20 筆；本機最多保留 200 筆、7 天",
+    "ui.history.noMatch": "沒有符合篩選的記錄；清除搜尋或選擇「全部」可查看全部",
+    "ui.history.open": "開啟",
+    "ui.history.showMore": "顯示更多（還有 {n} 筆）",
+    "ui.history.clear": "清除記錄",
+    "ui.history.clearConfirm": "再點一次確認清除",
+    "ui.history.readFailedNotice": "通知記錄讀取失敗，先前的記錄可能無法顯示",
+    "ui.history.clearFailed": "清除記錄失敗，記錄仍保留",
+    "ui.select.defaultLabel": "選擇",
+    "ui.preview.muted": "已選擇「靜音」：該類通知不發聲",
+    "ui.preview.listened": "已試聽：{label}",
+    "ui.render.failed": "設定頁渲染失敗：{msg}",
+    "ui.slot.label": "通知提醒",
+    "ui.lang.title": "介面語言",
+    "ui.lang.auto": "跟隨 DSH 全域",
+    "ui.lang.descAuto": "跟隨 DSH 全域語言，目前生效：{name}",
+    "ui.lang.descManual": "目前生效：{name}",
+    "ui.lang.name.zh": "簡體中文",
+    "ui.lang.name.en": "English",
+    "ui.lang.name.zhHant": "繁體中文",
+    "ui.lang.name.ja": "日本語",
+    "ui.lang.name.ru": "Русский",
+    "ui.lang.name.ko": "한국어",
+  },
+  "ja": {
+    "ui.loading": "読み込み中…",
+    "ui.kind.success": "タスク完了",
+    "ui.kind.approval": "承認が必要",
+    "ui.kind.needsInput": "回答待ち",
+    "ui.kind.error": "エラー",
+    "ui.kind.idle": "アイドル",
+    "ui.field.enabled": "メインスイッチ",
+    "ui.field.types": "通知タイプ",
+    "ui.field.sounds": "通知音",
+    "ui.field.quiet": "ミュート時間帯",
+    "ui.field.idleEnabled": "アイドルリマインダー",
+    "ui.field.idleMs": "アイドル時間",
+    "ui.field.approvalGraceMs": "承認待ち",
+    "ui.field.alwaysNotify": "在席中も通知",
+    "ui.field.clickEnabled": "通知クリックで DSH に戻る",
+    "ui.field.approvalButtons": "承認ボタン",
+    "ui.field.approveEnabled": "一度だけ承認を許可",
+    "ui.field.ttsEnabled": "音声読み上げ",
+    "ui.field.ttsVoice": "読み上げ音声",
+    "ui.field.customSounds": "カスタムサウンド",
+    "ui.field.historyEnabled": "通知履歴",
+    "ui.field.mutedSessions": "ミュート中のセッション",
+    "ui.field.snoozeUntil": "一時ミュート",
+    "ui.field.respectSystemDnd": "応答不可に合わせてミュート",
+    "ui.field.language": "表示言語",
+    "ui.sound.default": "既定",
+    "ui.sound.im": "メッセージ",
+    "ui.sound.mail": "メール",
+    "ui.sound.reminder": "リマインダー",
+    "ui.sound.loopingCall": "ループ着信音",
+    "ui.sound.loopingAlarm": "ループ目覚まし音",
+    "ui.sound.loopingAlarm2": "ループ目覚まし音 2",
+    "ui.sound.loopingCall2": "ループ着信音 2",
+    "ui.sound.none": "サウンドなし",
+    "ui.install.zeroWrites": "DSH 標準の通知 ID を使用しています（新しい ID は登録していません）",
+    "ui.install.aumid": "通知 ID を登録済みです",
+    "ui.install.shortcut": "スタートメニューのショートカットを作成済みです",
+    "ui.install.protocol": "クリック用プロトコルを登録済みです",
+    "ui.install.osapp": "このアプリの通知スイッチをオンにしました",
+    "ui.install.banner": "通知バナーをオンにしました",
+    "ui.install.globalOn": "システム通知のメインスイッチを自動でオンにしました",
+    "ui.install.tested": "テスト通知の送信を試行しました（Windows が表示したかどうかは確認できません）",
+    "ui.install.nothing": "今回変更が必要な項目はありませんでした",
+    "ui.install.doneTitle": "✅ インストールセルフチェックが完了しました",
+    "ui.install.failTitle": "⚠️ インストールセルフチェックは成功しませんでしたが、次の項目は変更済みです",
+    "ui.install.dismiss": "了解",
+    "ui.sysnote.globalOff": "⚠  Windows のグローバル通知スイッチがオフになっています：どのアプリも通知を表示できません",
+    "ui.sysnote.appBannerOff": "⚠  このアプリの通知バナーがオフになっています：通知は通知センターにのみ表示され、画面にポップアップ表示されません",
+    "ui.sysnote.quietTime": "💤  現在、システムは応答不可になっています：通知は通知センターにのみ表示されます",
+    "ui.sysnote.notPresent": "🔒  画面がロックされているか、セッションが不在のため、通知が表示されない場合があります",
+    "ui.sysnote.quietActive": "ミュート時間帯：有効中",
+    "ui.delivery.bannerOn": "バナー：オン",
+    "ui.delivery.bannerOff": "バナー：オフ",
+    "ui.delivery.bannerUnknown": "バナー：不明",
+    "ui.delivery.globalOff": "グローバル通知：オフ",
+    "ui.delivery.dndOn": "システムの応答不可：オン",
+    "ui.delivery.dndOff": "システムの応答不可：オフ",
+    "ui.delivery.dndUnknown": "システムの応答不可：不明",
+    "ui.delivery.dndGateOff": "システムの応答不可への連動：オフ",
+    "ui.delivery.lastOk": "配信済み",
+    "ui.delivery.lastTimeout": "タイムアウトで失敗",
+    "ui.delivery.lastSuppressed": "システムに拒否済み",
+    "ui.delivery.lastFailed": "送信失敗",
+    "ui.delivery.lastNever": "未送信",
+    "ui.delivery.last": "前回：{what}",
+    "ui.delivery.lastAt": "前回：{what}（{time}）",
+    "ui.primary.global": "システム通知を開く",
+    "ui.primary.repair": "自動修復",
+    "ui.primary.test": "テスト通知を送信",
+    "ui.primary.check": "再確認",
+    "ui.ctrl.busySending": "送信中…",
+    "ui.ctrl.busyChecking": "確認中…",
+    "ui.ctrl.busyRepairing": "修復中…",
+    "ui.ctrl.send": "送信",
+    "ui.ctrl.export": "診断をエクスポート",
+    "ui.ctrl.exportBusy": "エクスポート中…",
+    "ui.ctrl.report": "問題を報告",
+    "ui.ctrl.reportBusy": "準備中…",
+    "ui.grace.empty": "数字が入力されなかったため、0 秒として保存しました（0 は「すぐに通知を表示」を意味します）",
+    "ui.grace.over": "0 秒は待機なしを意味します。上限の {max} 秒を超えたため、{max} 秒として保存しました",
+    "ui.grace.negative": "負の値は使用できません；0 秒として保存しました",
+    "ui.banner.title": "通知リマインダー",
+    "ui.banner.closeTitle": "閉じる（同類の問題を再び表示しません）",
+    "ui.banner.openSettings": "Windows 通知設定を開く",
+    "ui.banner.openedSettings": "システム通知設定を開きました",
+    "ui.banner.openFailed": "自動で開けませんでした。手動で開いてください：設定 → システム → 通知",
+    "ui.banner.openSystem": "システム通知を開く",
+    "ui.diag.copied": "診断情報をクリップボードにコピーしました。作者にそのまま貼り付けてください",
+    "ui.diag.reportOpened": "GitHub の新規 Issue ページを開きました（本文は入力済みです。確認して提出してください）",
+    "ui.diag.generated": "診断情報を生成しました（コピーに失敗しました。%TEMP% 内の dsh-notification-delivery.log を確認してください）",
+    "ui.savebar.default": "設定の変更は自動で保存されます",
+    "ui.savebar.saved": "{fields} を {at} に保存しました",
+    "ui.savebar.retry": "保存を再試行",
+    "ui.save.fieldsSep": "、",
+    "ui.save.warnSep": "；",
+    "ui.err.save": "保存に失敗しました。再試行してください",
+    "ui.err.saveStatusFailed": "保存に失敗しました",
+    "ui.err.savePersist": "設定をディスクに書き込めませんでした（権限不足または空き容量不足です）。再起動後に失われる場合があります",
+    "ui.err.customPersist": "カスタムサウンドをディスクに書き込めませんでした（権限不足または空き容量不足です）。再起動後に失われる場合があります",
+    "ui.err.custom": "カスタムサウンドの保存に失敗しました。再試行してください",
+    "ui.err.mutedPersist": "ミュート設定をディスクに書き込めませんでした（権限不足または空き容量不足です）。再起動後に失われる場合があります",
+    "ui.err.muted": "ミュート設定の保存に失敗しました。再試行してください",
+    "ui.err.configUnavailable": "設定 API を使用できません（Host が読み込まれていないか、DSH API と互換性がありません）。DSH を完全に再起動して再試行してください",
+    "ui.err.selfcheck": "セルフチェックに失敗しました",
+    "ui.err.test": "テスト通知の送信に失敗しました",
+    "ui.err.export": "診断のエクスポートに失敗しました",
+    "ui.err.report": "報告リンクの生成に失敗しました",
+    "ui.err.clear": "履歴のクリアに失敗しました。再試行してください",
+    "ui.timeout.op": "操作がタイムアウトしました。再試行してください",
+    "ui.timeout.selfcheck": "セルフチェックがタイムアウトしました。DSH を完全に終了して再試行してください",
+    "ui.timeout.export": "診断のエクスポートがタイムアウトしました。再試行してください",
+    "ui.status.title": "通知ステータス",
+    "ui.status.checking": "確認中…",
+    "ui.status.rechecked": "再確認しました",
+    "ui.status.recheckFailed": "再確認に失敗しました。再試行してください",
+    "ui.status.enabledOff": "通知はオフになっています",
+    "ui.row.enabled": "通知リマインダーを有効にする",
+    "ui.loadFailure.title": "設定ファイルを読み込めませんでした",
+    "ui.loadFailure.desc": "設定ファイルが破損しているか、読み込めないため、既定値で読み込みました。保存すると設定ファイルが再作成されます",
+    "ui.loadFailure.applyFailed": "設定を適用できませんでした。既定値で補完しました。設定を保存すると設定ファイルが再作成されます",
+    "ui.firstRunWriteFailed": "初回起動マーカーを書き込めませんでした。再起動後に初回起動通知が再び表示される場合があります",
+    "ui.test.title": "サンプル通知",
+    "ui.test.desc": "通知経路を確認するため、サンプル通知をすぐに表示します。テスト通知はミュート時間帯を無視します",
+    "ui.test.sent": "送信済み",
+    "ui.test.notSent": "未送信",
+    "ui.test.status": "テスト通知：{note}",
+    "ui.test.statusAt": "テスト通知：{note}（{at}）",
+    "ui.sec.typesSounds": "通知タイプと通知音",
+    "ui.sec.typesSoundsNote": "4 種類すべてオフにすると、その 4 種類は通知されません（すべてオンに戻ることはありません）。アイドルリマインダーも含めてオフにする場合は、上のメインスイッチを使用してください",
+    "ui.sec.timing": "通知タイミング",
+    "ui.sec.idle": "アイドルリマインダー",
+    "ui.sec.tts": "音声読み上げとカスタムサウンド",
+    "ui.sec.history": "通知履歴",
+    "ui.sec.more": "その他の設定",
+    "ui.row.quietTitle": "ミュート時間帯",
+    "ui.row.quietDesc": "両方とも入力した場合のみ有効です（HH:mm、例：08:30）。空欄の場合はミュートしません。開始と終了に同じ時刻を入力した場合もミュートしません。この時間帯は通知されず、終了後も再送されません",
+    "ui.time.start": "ミュート開始時刻",
+    "ui.time.end": "ミュート終了時刻",
+    "ui.time.to": "～",
+    "ui.time.invalid": "「{raw}」は有効な時刻ではありません。HH:mm（例：08:30）で入力してください",
+    "ui.snooze.title": "一時ミュート中",
+    "ui.snooze.desc": "{time} までミュートされています。再起動後も有効で、期限が切れると自動で終了します",
+    "ui.row.graceTitle": "承認待ち時間（秒）",
+    "ui.row.graceDesc": "承認要求後に待機する秒数です。0〜60 秒で、0 は「すぐに通知を表示」を意味します。その間に処理済みの場合は通知を表示しません",
+    "ui.row.alwaysTitle": "在席中も通知",
+    "ui.row.alwaysDesc": "セッションを確認中でもシステム通知を表示します。ミュート時間帯が優先されます",
+    "ui.row.idleEnabledTitle": "アイドルリマインダーを有効にする",
+    "ui.row.idleEnabledDesc": "ターン終了後に長時間戻らない場合、1 回だけリマインドします",
+    "ui.row.idleWaitTitle": "待機時間（秒）",
+    "ui.row.idleWaitDesc": "1〜86400 秒（最長で 1 日）です。範囲外の値は自動で調整されます",
+    "ui.row.idleWaitAria": "アイドルリマインダーの待機時間（秒）",
+    "ui.sec.mute": "🔔 ミュート中のセッション",
+    "ui.mute.note": "ミュート中のセッションについては、システム通知を表示せず、履歴にも記録せず、通知音も再生しません。アプリ内の承認カードには影響しません",
+    "ui.mute.risk": "「✎ 名前を変更」をクリックすると現在のセッション名を編集できます。保存した場合のみ DSH に書き戻されます（最長 80 バイト、中国語の漢字で約 26 字です）。元の名前は上書きされ、DSH が自動で名前を変更することはなくなり、元に戻すことはできません。保存をクリックしなければ、データは変更されません",
+    "ui.mute.searchPlaceholder": "ワークスペース名またはセッション名を検索…",
+    "ui.mute.searchAria": "ワークスペース名またはセッション名を検索",
+    "ui.mute.collapseAll": "すべてのセッションを折りたたむ",
+    "ui.mute.noMatch": "一致するワークスペースまたはセッションがありません。検索ボックスをクリアするとすべて表示されます",
+    "ui.mute.noSessions": "セッションはまだ取得できていません",
+    "ui.mute.groupCount": "セッションは合計 {n} 件です",
+    "ui.mute.groupMute": "このグループ全体をミュート：{workspace}",
+    "ui.mute.groupRestore": "このグループのリマインダーを復元：{workspace}",
+    "ui.mute.untitled": "名前のないセッション",
+    "ui.mute.defaultWs": "既定のワークスペース",
+    "ui.mute.wsFallback": "ワークスペース",
+    "ui.mute.ungrouped": "未グループ化",
+    "ui.mute.btnMuted": "🔕 ミュート中",
+    "ui.mute.btnOn": "🔔 リマインダー有効中",
+    "ui.mute.fullRestore": "ミュートリストがいっぱいです（セッションは最大 200 件）。代わりにこのグループのリマインダーを復元しました",
+    "ui.mute.fullBlock": "ミュートリストがいっぱいです（セッションは最大 200 件）。先に他のセッションのリマインダーを復元してください",
+    "ui.mute.fullPartial": "ミュートリストがいっぱいです（セッションは最大 200 件）。このグループでは {n} 件のセッションのみミュートしました",
+    "ui.rename.aria": "セッション名",
+    "ui.rename.save": "保存",
+    "ui.rename.cancel": "キャンセル",
+    "ui.rename.trigger": "✎ 名前を変更",
+    "ui.rename.bytes": "{bytes}/80 使用中{over}",
+    "ui.rename.willTruncate": "（切り捨てられます）",
+    "ui.rename.empty": "名前は空にできません。DSH は変更されていません",
+    "ui.rename.same": "現在の名前と同じです。DSH に書き込まれていません",
+    "ui.rename.saved": "DSH のセッション名として保存しました",
+    "ui.rename.truncated": "DSH が 80 バイトで切り捨てました。実際に保存された名前：{title}",
+    "ui.rename.failed": "保存に失敗しました。DSH のセッション名は変更されていません",
+    "ui.row.clickTitle": "通知をクリックして DSH に戻る",
+    "ui.row.clickDesc": "通知本文をクリックしたときに、DSH ウィンドウを前面に表示します",
+    "ui.row.approvalBtnsTitle": "承認通知に操作ボタンを表示",
+    "ui.row.approvalBtnsDesc": "有効にすると「拒否 / DSH で確認」を表示します。既定では承認ボタンは含まれません",
+    "ui.row.approveTitle": "通知内で「一度だけ承認」を許可（詳細設定）",
+    "ui.row.approveDesc": "既定ではオフです。有効にすると、実際の命令を確認できる通知にのみ承認ボタンが表示されます",
+    "ui.row.approveRisk": "リスクに関する注意：承認トークンはシステム通知の記録に保存されます。同じアカウントの他のプログラムがそれを読み取ってクリックを偽装する可能性があります。信頼できる環境でのみ有効にしてください",
+    "ui.row.approveAria": "通知内での一度だけ承認を許可",
+    "ui.tts.note": "注意：上のドロップダウンにある「ループ着信音 2」「ループ目覚まし音 2」などは組み込みのシステムサウンドです。独自のオーディオファイルを使用する場合は、下の該当タイプの「ローカルオーディオファイル」ボックスに完全なパスを入力してください。音声読み上げとカスタムサウンドの両方が有効な場合は、音声読み上げのみが再生され、カスタムサウンドは無視されます（2 つの音声が重ならないようにするためです）",
+    "ui.tts.title": "音声読み上げ",
+    "ui.tts.desc": "通知時に要約を読み上げます。有効にするとシステム通知音は再再生されません",
+    "ui.voice.title": "読み上げ音声",
+    "ui.voice.desc": "空欄の場合はシステム既定の音声を使用します",
+    "ui.voice.systemDefault": "システム既定",
+    "ui.voice.saved": "読み上げ音声を保存しました：{voice}",
+    "ui.voice.disabledHint": "先に「音声読み上げ」を有効にしないと、ここでの選択は有効になりません",
+    "ui.dnd.title": "システムが応答不可のときに音声読み上げとカスタムサウンドをミュートする",
+    "ui.dnd.desc": "音声読み上げとカスタムサウンドにのみ影響し、通知自体には影響しません。状態を読み取れない場合はミュートしません",
+    "ui.custom.rowTitle": "{kind}・ローカルオーディオファイル",
+    "ui.custom.desc": "独自の .wav／.mp3 ファイルの完全なパスを入力してください（日本語パスも使用できます）。例：C:\\Sounds\\alert.wav。空欄の場合は上のドロップダウンの組み込みサウンドを使用します。フォーカスを外れた時点で保存されます。音声読み上げが有効な場合は、この設定は有効になりません",
+    "ui.custom.placeholder": "空欄の場合はシステムサウンド",
+    "ui.custom.aria": "{kind} のローカルオーディオファイルパス",
+    "ui.custom.invalid": "パスが無効です：ローカルの絶対パスで、.wav、.mp3、.m4a、.wma、.aac、.flac のいずれかで終わる必要があります",
+    "ui.history.recordTitle": "通知を記録する",
+    "ui.history.recordDesc": "リマインダーの要約のみを記録し、セッション本文は記録しません。最大 200 件／7 日間保持します",
+    "ui.history.searchPlaceholder": "タイトルまたはセッションを検索…",
+    "ui.history.searchAria": "履歴を検索",
+    "ui.history.all": "すべて",
+    "ui.history.countFiltered": "絞り込み後は合計 {total} 件で、ここには直近 {shown} 件を表示しています（全体では {all} 件）。最大 200 件／7 日間保持します",
+    "ui.history.countAll": "ここには直近 {shown} 件を表示しています（合計 {total} 件）。最大 200 件／7 日間保持します",
+    "ui.history.moreHint": "；「さらに表示」をクリックすると古い履歴を確認できます",
+    "ui.history.empty": "通知履歴はまだありません。通知が発生すると、ここに直近 20 件が表示されます。本機では最大 200 件を 7 日間保持します",
+    "ui.history.noMatch": "絞り込み条件に一致する履歴がありません。検索をクリアするか「すべて」を選択するとすべて表示されます",
+    "ui.history.open": "開く",
+    "ui.history.showMore": "さらに表示（あと {n} 件）",
+    "ui.history.clear": "履歴をクリア",
+    "ui.history.clearConfirm": "もう一度クリックしてクリアを確認してください",
+    "ui.history.readFailedNotice": "通知履歴を読み込めませんでした。以前の記録が表示されない場合があります",
+    "ui.history.clearFailed": "履歴のクリアに失敗しました。記録は保持されています",
+    "ui.select.defaultLabel": "選択",
+    "ui.preview.muted": "「ミュート」が選択されています：このタイプの通知では音声は再生されません",
+    "ui.preview.listened": "試聴済み：{label}",
+    "ui.render.failed": "設定ページのレンダリングに失敗しました：{msg}",
+    "ui.slot.label": "通知リマインダー",
+    "ui.lang.title": "表示言語",
+    "ui.lang.auto": "DSH のグローバル設定に従う",
+    "ui.lang.descAuto": "DSH のグローバル言語に従います。現在の適用言語：{name}",
+    "ui.lang.descManual": "現在の適用言語：{name}",
+    "ui.lang.name.zh": "簡体字中国語",
+    "ui.lang.name.en": "English",
+    "ui.lang.name.zhHant": "繁体字中国語",
+    "ui.lang.name.ja": "日本語",
+    "ui.lang.name.ru": "Русский",
+    "ui.lang.name.ko": "한국어",
+  },
+  "ru": {
+    "ui.loading": "Загрузка…",
+    "ui.kind.success": "Задача выполнена",
+    "ui.kind.approval": "Требуется одобрение",
+    "ui.kind.needsInput": "Требуется ваш ответ",
+    "ui.kind.error": "Ошибка",
+    "ui.kind.idle": "Простой",
+    "ui.field.enabled": "Главный переключатель",
+    "ui.field.types": "Типы уведомлений",
+    "ui.field.sounds": "Звук уведомления",
+    "ui.field.quiet": "Период без звука",
+    "ui.field.idleEnabled": "Напоминание о простое",
+    "ui.field.idleMs": "Длительность простоя",
+    "ui.field.approvalGraceMs": "Ожидание одобрения",
+    "ui.field.alwaysNotify": "Уведомлять в вашем присутствии",
+    "ui.field.clickEnabled": "Переход в DSH при щелчке уведомления",
+    "ui.field.approvalButtons": "Кнопки одобрения",
+    "ui.field.approveEnabled": "Разрешить «Одобрить один раз»",
+    "ui.field.ttsEnabled": "Голосовое оповещение",
+    "ui.field.ttsVoice": "Голос озвучки",
+    "ui.field.customSounds": "Пользовательский звук",
+    "ui.field.historyEnabled": "История уведомлений",
+    "ui.field.mutedSessions": "Сеансы без уведомлений",
+    "ui.field.snoozeUntil": "Временное отключение звука",
+    "ui.field.respectSystemDnd": "Учитывать системный режим «Не беспокоить»",
+    "ui.field.language": "Язык интерфейса",
+    "ui.sound.default": "По умолчанию",
+    "ui.sound.im": "Сообщение",
+    "ui.sound.mail": "Почта",
+    "ui.sound.reminder": "Напоминание",
+    "ui.sound.loopingCall": "Циклический звонок",
+    "ui.sound.loopingAlarm": "Циклический будильник",
+    "ui.sound.loopingAlarm2": "Циклический будильник 2",
+    "ui.sound.loopingCall2": "Циклический звонок 2",
+    "ui.sound.none": "Без звука",
+    "ui.install.zeroWrites": "Используется идентификатор уведомлений из комплекта DSH (новый идентификатор не зарегистрирован)",
+    "ui.install.aumid": "Идентификатор уведомлений зарегистрирован",
+    "ui.install.shortcut": "Создан ярлык в меню «Пуск»",
+    "ui.install.protocol": "Протокол щелчка зарегистрирован",
+    "ui.install.osapp": "Переключатель уведомлений этого приложения включён",
+    "ui.install.banner": "Включены баннеры уведомлений",
+    "ui.install.globalOn": "Главный переключатель системных уведомлений включён автоматически",
+    "ui.install.tested": "Выполнена попытка отправить настоящее тестовое уведомление (нельзя подтвердить, показал ли его Windows)",
+    "ui.install.nothing": "В этот раз ничего менять не требуется",
+    "ui.install.doneTitle": "✅ Самопроверка установки завершена",
+    "ui.install.failTitle": "⚠️ Самопроверка установки не пройдена, но перечисленное ниже уже применено",
+    "ui.install.dismiss": "Понятно",
+    "ui.sysnote.globalOff": "⚠  Главный переключатель уведомлений Windows выключен: ни одно приложение не сможет показать уведомления",
+    "ui.sysnote.appBannerOff": "⚠  Баннеры уведомлений этого приложения выключены: уведомления попадут только в центр уведомлений и не всплывут на экране",
+    "ui.sysnote.quietTime": "💤  Сейчас включён режим «Не беспокоить» (фокус): уведомления попадут только в центр уведомлений",
+    "ui.sysnote.notPresent": "🔒  Экран заблокирован или сеанс никем не используется: уведомления могут не отображаться",
+    "ui.sysnote.quietActive": "Период без звука: действует",
+    "ui.delivery.bannerOn": "Баннеры: вкл.",
+    "ui.delivery.bannerOff": "Баннеры: выкл.",
+    "ui.delivery.bannerUnknown": "Баннеры: неизвестно",
+    "ui.delivery.globalOff": "Системные уведомления: выкл.",
+    "ui.delivery.dndOn": "Системный режим «Не беспокоить»: вкл.",
+    "ui.delivery.dndOff": "Системный режим «Не беспокоить»: выкл.",
+    "ui.delivery.dndUnknown": "Системный режим «Не беспокоить»: неизвестно",
+    "ui.delivery.dndGateOff": "Учёт системного режима «Не беспокоить»: выкл.",
+    "ui.delivery.lastOk": "Доставлено",
+    "ui.delivery.lastTimeout": "Не отправлено: тайм-аут",
+    "ui.delivery.lastSuppressed": "Отклонено системой",
+    "ui.delivery.lastFailed": "Ошибка отправки",
+    "ui.delivery.lastNever": "Ещё не отправлялось",
+    "ui.delivery.last": "Предыдущее: {what}",
+    "ui.delivery.lastAt": "Предыдущее: {what} ({time})",
+    "ui.primary.global": "Открыть системные уведомления",
+    "ui.primary.repair": "Автоматически исправить",
+    "ui.primary.test": "Отправить тестовое уведомление",
+    "ui.primary.check": "Проверить снова",
+    "ui.ctrl.busySending": "Отправка…",
+    "ui.ctrl.busyChecking": "Проверка…",
+    "ui.ctrl.busyRepairing": "Исправление…",
+    "ui.ctrl.send": "Отправить",
+    "ui.ctrl.export": "Экспортировать диагностику",
+    "ui.ctrl.exportBusy": "Экспорт…",
+    "ui.ctrl.report": "Сообщить о проблеме",
+    "ui.ctrl.reportBusy": "Подготовка…",
+    "ui.grace.empty": "Число не указано; сохранено как 0 секунд (0 — уведомлять сразу)",
+    "ui.grace.over": "0 отключает ожидание; максимум — {max} с, сохранено как {max} с",
+    "ui.grace.negative": "Отрицательные значения недопустимы; сохранено как 0 секунд",
+    "ui.banner.title": "Уведомления",
+    "ui.banner.closeTitle": "Закрыть (не показывать эту проблему снова)",
+    "ui.banner.openSettings": "Открыть параметры уведомлений Windows",
+    "ui.banner.openedSettings": "Страница параметров системных уведомлений открыта",
+    "ui.banner.openFailed": "Не удалось открыть автоматически; открыть вручную: Параметры → Система → Уведомления",
+    "ui.banner.openSystem": "Открыть системные уведомления",
+    "ui.diag.copied": "Диагностика скопирована в буфер обмена: можно сразу вставить и отправить автору",
+    "ui.diag.reportOpened": "Открыта страница создания новой задачи на GitHub (текст предзаполнен; после подтверждения отправить её)",
+    "ui.diag.generated": "Диагностика создана (не удалось скопировать; найти файл dsh-notification-delivery.log в %TEMP%)",
+    "ui.savebar.default": "Изменения параметров сохраняются автоматически",
+    "ui.savebar.saved": "Сохранено: {fields} @ {at}",
+    "ui.savebar.retry": "Повторить сохранение",
+    "ui.save.fieldsSep": ", ",
+    "ui.save.warnSep": "; ",
+    "ui.err.save": "Сохранение не удалось; повторите попытку",
+    "ui.err.saveStatusFailed": "Сохранение не удалось",
+    "ui.err.savePersist": "Не удалось записать настройки на диск (нет прав или не хватает места); после перезапуска изменения могут пропасть",
+    "ui.err.customPersist": "Не удалось записать свой звук на диск (нет прав или не хватает места); после перезапуска изменения могут пропасть",
+    "ui.err.custom": "Не удалось сохранить свой звук; повторите попытку",
+    "ui.err.mutedPersist": "Не удалось записать настройки сеансов без уведомлений на диск (нет прав или не хватает места); после перезапуска изменения могут пропасть",
+    "ui.err.muted": "Не удалось сохранить настройки сеансов без уведомлений; повторите попытку",
+    "ui.err.configUnavailable": "Интерфейс параметров недоступен (хост плагина не загрузился или API DSH несовместим); полностью перезапустите DSH и повторите попытку",
+    "ui.err.selfcheck": "Самопроверка не удалась",
+    "ui.err.test": "Не удалось отправить тестовое уведомление",
+    "ui.err.export": "Не удалось экспортировать диагностику",
+    "ui.err.report": "Не удалось создать ссылку на отчёт",
+    "ui.err.clear": "Очистить не удалось; повторите попытку",
+    "ui.timeout.op": "Время операции истекло; повторите попытку",
+    "ui.timeout.selfcheck": "Время самопроверки истекло; полностью закройте DSH и повторите попытку",
+    "ui.timeout.export": "Время экспорта диагностики истекло; повторите попытку",
+    "ui.status.title": "Состояние уведомлений",
+    "ui.status.checking": "Проверка…",
+    "ui.status.rechecked": "Повторно проверено",
+    "ui.status.recheckFailed": "Не удалось выполнить повторную проверку; повторите попытку",
+    "ui.status.enabledOff": "Уведомления выключены",
+    "ui.row.enabled": "Включить уведомления",
+    "ui.loadFailure.title": "Не удалось прочитать файл параметров",
+    "ui.loadFailure.desc": "Файл параметров повреждён или не читается, поэтому загружены значения по умолчанию; сохранение создаст файл параметров заново",
+    "ui.loadFailure.applyFailed": "Не удалось применить параметры; недостающее заполнено значениями по умолчанию; сохранение параметров создаст файл параметров заново",
+    "ui.firstRunWriteFailed": "Не удалось записать метку первого запуска; после перезапуска уведомление о первом запуске может появиться снова",
+    "ui.test.title": "Пример уведомления",
+    "ui.test.desc": "Сразу показать пример уведомления — только для проверки цепочки уведомлений; тестовые уведомления обходят период без звука",
+    "ui.test.sent": "Отправлено",
+    "ui.test.notSent": "Не отправлено",
+    "ui.test.status": "Тестовое уведомление: {note}",
+    "ui.test.statusAt": "Тестовое уведомление: {note} @ {at}",
+    "ui.sec.typesSounds": "Типы уведомлений и звуки",
+    "ui.sec.typesSoundsNote": "Если все четыре типа выключены, ни один из них не уведомляет (этот режим не превращается в режим «все включены»); чтобы выключить и напоминание о простое, используйте главный переключатель выше",
+    "ui.sec.timing": "Момент уведомления",
+    "ui.sec.idle": "Напоминание о простое",
+    "ui.sec.tts": "Голос и свой звук",
+    "ui.sec.history": "История уведомлений",
+    "ui.sec.more": "Дополнительные параметры",
+    "ui.row.quietTitle": "Период без звука",
+    "ui.row.quietDesc": "Действует только если заполнены оба поля (HH:mm, например 08:30); пустые поля означают отсутствие периода без звука; если время начала и время окончания совпадают — периода без звука тоже нет; в этот период уведомления не отправляются, а после его окончания не досылаются",
+    "ui.time.start": "Начало периода без звука",
+    "ui.time.end": "Конец периода без звука",
+    "ui.time.to": "до",
+    "ui.time.invalid": "Значение «{raw}» не является допустимым временем; укажите HH:mm (например 08:30)",
+    "ui.snooze.title": "Включено временное отключение звука",
+    "ui.snooze.desc": "Отключение звука действует до {time}; после перезапуска оно сохраняется и завершится автоматически по истечении срока",
+    "ui.row.graceTitle": "Ожидание одобрения (секунды)",
+    "ui.row.graceDesc": "Подождать несколько секунд после запроса одобрения; от 0 до 60 с, 0 — уведомлять сразу; если за это время вы уже выполнили действие, уведомление не показывается",
+    "ui.row.alwaysTitle": "Уведомлять и когда вы рядом",
+    "ui.row.alwaysDesc": "Также показывать системные уведомления, пока вы смотрите сеанс; период без звука имеет приоритет",
+    "ui.row.idleEnabledTitle": "Включить напоминание о простое",
+    "ui.row.idleEnabledDesc": "Напоминать один раз, если после завершения цикла работы вы так и не вернулись",
+    "ui.row.idleWaitTitle": "Время ожидания (секунды)",
+    "ui.row.idleWaitDesc": "От 1 до 86 400 с (не более суток); значения вне диапазона ограничиваются автоматически",
+    "ui.row.idleWaitAria": "Время ожидания напоминания о простое (секунды)",
+    "ui.sec.mute": "🔔 Сеансы без уведомлений",
+    "ui.mute.note": "Сеансы без уведомлений не получают системных уведомлений, не записываются в историю и не воспроизводят звуки; карточки одобрения в приложении не затрагиваются",
+    "ui.mute.risk": "Нажмите «✎ Переименовать», чтобы изменить название текущего сеанса; оно запишется обратно в DSH только при сохранении (не более 80 байт, около 26 китайских иероглифов); это перезапишет прежнее название, DSH больше не будет переименовывать его автоматически, и действие нельзя отменить. Если не сохранять, данные не изменятся.",
+    "ui.mute.searchPlaceholder": "Поиск рабочей области или названия сеанса…",
+    "ui.mute.searchAria": "Поиск рабочей области или названия сеанса",
+    "ui.mute.collapseAll": "Свернуть все сеансы",
+    "ui.mute.noMatch": "Нет подходящих рабочих областей или сеансов; очистите поле поиска, чтобы увидеть всё",
+    "ui.mute.noSessions": "Сеансы пока недоступны",
+    "ui.mute.groupCount": "Всего сеансов: {n}",
+    "ui.mute.groupMute": "Отключить звук всей группе: {workspace}",
+    "ui.mute.groupRestore": "Восстановить уведомления для группы: {workspace}",
+    "ui.mute.untitled": "Сеанс без названия",
+    "ui.mute.defaultWs": "Рабочая область по умолчанию",
+    "ui.mute.wsFallback": "Рабочая область",
+    "ui.mute.ungrouped": "Без группы",
+    "ui.mute.btnMuted": "🔕 Уведомления выключены",
+    "ui.mute.btnOn": "🔔 Уведомления включены",
+    "ui.mute.fullRestore": "Список сеансов без уведомлений заполнен (не более 200 сеансов); вместо этого уведомления для группы восстановлены",
+    "ui.mute.fullBlock": "Список сеансов без уведомлений заполнен (не более 200 сеансов); сначала восстановите уведомления для других сеансов",
+    "ui.mute.fullPartial": "Список сеансов без уведомлений заполнен (не более 200 сеансов); в этой группе звук отключён только для сеансов: {n}",
+    "ui.rename.aria": "Название сеанса",
+    "ui.rename.save": "Сохранить",
+    "ui.rename.cancel": "Отменить",
+    "ui.rename.trigger": "✎ Переименовать",
+    "ui.rename.bytes": "Использовано {bytes}/80{over}",
+    "ui.rename.willTruncate": " (будет обрезано)",
+    "ui.rename.empty": "Название не должно быть пустым; DSH не изменён",
+    "ui.rename.same": "Название совпадает с текущим; в DSH ничего не записано",
+    "ui.rename.saved": "Сохранено как название сеанса в DSH",
+    "ui.rename.truncated": "DSH обрезал название до 80 байт; фактически сохранено: {title}",
+    "ui.rename.failed": "Не удалось сохранить; название сеанса в DSH не изменено",
+    "ui.row.clickTitle": "Переход в DSH при щелчке уведомления",
+    "ui.row.clickDesc": "Выводить окно DSH на передний план при щелчке по тексту уведомления",
+    "ui.row.approvalBtnsTitle": "Показывать кнопки действий в уведомлениях об одобрении",
+    "ui.row.approvalBtnsDesc": "После включения показываются кнопки «Отклонить» / «Подтвердить в DSH»; по умолчанию кнопки «Одобрить один раз» нет",
+    "ui.row.approveTitle": "Разрешить «Одобрить один раз» в уведомлениях (расширенный режим)",
+    "ui.row.approveDesc": "По умолчанию выключено; после включения кнопка «Одобрить один раз» появляется только в уведомлениях, где видно фактическую команду",
+    "ui.row.approveRisk": "Уведомление о риске: токен для действия «Одобрить один раз» хранится в записи системного уведомления, и другие программы под той же учётной записью могут прочитать его и подделать щелчок; включайте только если доверяете окружению на этом компьютере.",
+    "ui.row.approveAria": "Разрешить «Одобрить один раз» в уведомлениях",
+    "ui.tts.note": "Примечание: элементы «Циклический звонок 2» и «Циклический будильник 2» выше — встроенные системные звуки; чтобы использовать собственный аудиофайл, укажите его полный путь в поле «Локальный аудиофайл» для соответствующего типа ниже. Если одновременно включены голосовое оповещение и свой звук, воспроизводится только голосовое оповещение, а свой звук игнорируется (чтобы два звука не перекрывались)",
+    "ui.tts.title": "Голосовое оповещение",
+    "ui.tts.desc": "При уведомлении вслух зачитывать сводку; при включении системный звук не воспроизводится повторно",
+    "ui.voice.title": "Голос озвучки",
+    "ui.voice.desc": "Оставить пустым — использовать голос системы по умолчанию",
+    "ui.voice.systemDefault": "Системный по умолчанию",
+    "ui.voice.saved": "Голос озвучки сохранён: {voice}",
+    "ui.voice.disabledHint": "Сначала включите «Голосовое оповещение», иначе этот выбор не действует",
+    "ui.dnd.title": "Отключение голосового оповещения и своего звука при системном режиме «Не беспокоить»",
+    "ui.dnd.desc": "Влияет только на голосовые оповещения и собственные звуки, а не на сами уведомления; при ошибке чтения состояния звуки не отключаются",
+    "ui.custom.rowTitle": "{kind}: локальный аудиофайл",
+    "ui.custom.desc": "Укажите полный путь к собственному файлу .wav/.mp3 (пути с китайскими символами допустимы), например C:\\Звуки\\оповещение.wav; пустое значение означает встроенный звук из раскрывающегося списка выше; сохранение происходит при потере фокуса; при включённом голосовом оповещении этот параметр не действует",
+    "ui.custom.placeholder": "Пусто = системный звук",
+    "ui.custom.aria": "{kind}: путь к локальному аудиофайлу",
+    "ui.custom.invalid": "Недопустимый путь: требуется локальный абсолютный путь, заканчивающийся на .wav, .mp3, .m4a, .wma, .aac или .flac",
+    "ui.history.recordTitle": "Запись уведомлений",
+    "ui.history.recordDesc": "Записываются только сводки уведомлений, а не содержимое сеансов; хранится не более 200 записей за 7 дней",
+    "ui.history.searchPlaceholder": "Поиск по заголовку или сеансу…",
+    "ui.history.searchAria": "Поиск в истории",
+    "ui.history.all": "Все",
+    "ui.history.countFiltered": "После фильтра — всего: {total}; здесь показано: {shown} (всего в истории: {all}); хранится не более 200 записей за 7 дней",
+    "ui.history.countAll": "Здесь показано: {shown} (всего записей: {total}); хранится не более 200 записей за 7 дней",
+    "ui.history.moreHint": "; нажмите «Показать ещё», чтобы увидеть более ранние записи",
+    "ui.history.empty": "Записей уведомлений пока нет. После уведомлений здесь появятся последние 20 записей; локально хранится не более 200 записей за 7 дней.",
+    "ui.history.noMatch": "Нет записей, соответствующих фильтру; очистите поиск или выберите «Все», чтобы увидеть всё.",
+    "ui.history.open": "Открыть",
+    "ui.history.showMore": "Показать ещё (осталось: {n})",
+    "ui.history.clear": "Очистить историю",
+    "ui.history.clearConfirm": "Повторное нажатие подтвердит очистку",
+    "ui.history.readFailedNotice": "Не удалось прочитать историю уведомлений; более ранние записи могут не отображаться",
+    "ui.history.clearFailed": "Не удалось очистить историю; записи сохранены",
+    "ui.select.defaultLabel": "Выбрать",
+    "ui.preview.muted": "Выбран вариант «Без звука»: уведомления этого типа воспроизводятся без звука",
+    "ui.preview.listened": "Прослушано: {label}",
+    "ui.render.failed": "Не удалось отобразить страницу параметров: {msg}",
+    "ui.slot.label": "Уведомления",
+    "ui.lang.title": "Язык интерфейса",
+    "ui.lang.auto": "Следовать глобальному языку DSH",
+    "ui.lang.descAuto": "Следует глобальной настройке языка DSH; сейчас действует: {name}",
+    "ui.lang.descManual": "Сейчас действует: {name}",
+    "ui.lang.name.zh": "Китайский (упрощённый)",
+    "ui.lang.name.en": "English",
+    "ui.lang.name.zhHant": "Китайский (традиционный)",
+    "ui.lang.name.ja": "日本語",
+    "ui.lang.name.ru": "Русский",
+    "ui.lang.name.ko": "한국어",
+  },
+  "ko": {
+    "ui.loading": "로딩 중…",
+    "ui.kind.success": "작업 완료",
+    "ui.kind.approval": "승인 필요",
+    "ui.kind.needsInput": "답변 대기 중",
+    "ui.kind.error": "오류",
+    "ui.kind.idle": "유휴",
+    "ui.field.enabled": "메인 스위치",
+    "ui.field.types": "알림 유형",
+    "ui.field.sounds": "알림 소리",
+    "ui.field.quiet": "음소거 시간대",
+    "ui.field.idleEnabled": "유휴 알림",
+    "ui.field.idleMs": "유휴 시간",
+    "ui.field.approvalGraceMs": "승인 대기",
+    "ui.field.alwaysNotify": "자리에 있어도 알림",
+    "ui.field.clickEnabled": "알림 클릭 시 DSH로 이동",
+    "ui.field.approvalButtons": "승인 버튼",
+    "ui.field.approveEnabled": "한 번 승인 허용",
+    "ui.field.ttsEnabled": "음성 안내",
+    "ui.field.ttsVoice": "안내 음성",
+    "ui.field.customSounds": "사용자 지정 소리",
+    "ui.field.historyEnabled": "알림 기록",
+    "ui.field.mutedSessions": "세션 음소거",
+    "ui.field.snoozeUntil": "임시 음소거",
+    "ui.field.respectSystemDnd": "시스템 방해 금지 모드 시 음소거",
+    "ui.field.language": "인터페이스 언어",
+    "ui.sound.default": "기본값",
+    "ui.sound.im": "메시지",
+    "ui.sound.mail": "메일",
+    "ui.sound.reminder": "알림음",
+    "ui.sound.loopingCall": "반복 전화벨",
+    "ui.sound.loopingAlarm": "반복 알람",
+    "ui.sound.loopingAlarm2": "반복 알람 2",
+    "ui.sound.loopingCall2": "반복 전화벨 2",
+    "ui.sound.none": "소리 없음",
+    "ui.install.zeroWrites": "DSH에 기본으로 포함된 알림 ID를 사용해요 (새 ID는 등록하지 않았어요)",
+    "ui.install.aumid": "알림 ID를 등록했어요",
+    "ui.install.shortcut": "시작 메뉴 바로 가기를 만들었어요",
+    "ui.install.protocol": "클릭 프로토콜을 등록했어요",
+    "ui.install.osapp": "이 앱의 알림 스위치를 켰어요",
+    "ui.install.banner": "알림 배너를 켰어요",
+    "ui.install.globalOn": "시스템 알림 메인 스위치를 자동으로 켰어요",
+    "ui.install.tested": "테스트 알림을 실제로 보내 보려고 했어요 (Windows에 표시됐는지는 확인할 수 없어요)",
+    "ui.install.nothing": "이번에는 바꿀 곳이 없어요",
+    "ui.install.doneTitle": "✅ 설치 자체 점검을 마쳤어요",
+    "ui.install.failTitle": "⚠️ 설치 자체 점검을 통과하지 못했지만, 아래 항목은 이미 적용됐어요",
+    "ui.install.dismiss": "확인",
+    "ui.sysnote.globalOff": "⚠  Windows 전체 알림 스위치가 꺼져 있어요: 어떤 앱도 알림을 띄우지 못해요",
+    "ui.sysnote.appBannerOff": "⚠  이 앱의 알림 배너가 꺼져 있어요: 알림은 알림 센터에만 들어가고 화면에는 나타나지 않아요",
+    "ui.sysnote.quietTime": "💤  지금 시스템이 방해 금지 모드(포커스) 상태예요: 알림은 알림 센터에만 들어가요",
+    "ui.sysnote.notPresent": "🔒  화면이 잠겨 있거나 아무도 없어서 알림이 나타나지 않을 수 있어요",
+    "ui.sysnote.quietActive": "음소거 시간대: 적용 중",
+    "ui.delivery.bannerOn": "배너: 켜짐",
+    "ui.delivery.bannerOff": "배너: 꺼짐",
+    "ui.delivery.bannerUnknown": "배너: 알 수 없음",
+    "ui.delivery.globalOff": "전체 알림: 꺼짐",
+    "ui.delivery.dndOn": "시스템 방해 금지 모드: 켜짐",
+    "ui.delivery.dndOff": "시스템 방해 금지 모드: 꺼짐",
+    "ui.delivery.dndUnknown": "시스템 방해 금지 모드: 알 수 없음",
+    "ui.delivery.dndGateOff": "시스템 방해 금지 연동: 꺼짐",
+    "ui.delivery.lastOk": "전송됨",
+    "ui.delivery.lastTimeout": "시간 초과로 실패",
+    "ui.delivery.lastSuppressed": "시스템에서 거부됨",
+    "ui.delivery.lastFailed": "전송 실패",
+    "ui.delivery.lastNever": "아직 보낸 적 없음",
+    "ui.delivery.last": "마지막: {what}",
+    "ui.delivery.lastAt": "마지막: {what} ({time})",
+    "ui.primary.global": "시스템 알림 열기",
+    "ui.primary.repair": "자동 복구",
+    "ui.primary.test": "테스트 알림 보내기",
+    "ui.primary.check": "다시 확인",
+    "ui.ctrl.busySending": "보내는 중…",
+    "ui.ctrl.busyChecking": "확인 중…",
+    "ui.ctrl.busyRepairing": "복구 중…",
+    "ui.ctrl.send": "보내기",
+    "ui.ctrl.export": "진단 내보내기",
+    "ui.ctrl.exportBusy": "내보내는 중…",
+    "ui.ctrl.report": "문제 보고",
+    "ui.ctrl.reportBusy": "준비 중…",
+    "ui.grace.empty": "숫자를 입력하지 않아서 0초로 저장했어요 (0이면 알림을 바로 띄워요)",
+    "ui.grace.over": "0이면 대기를 끄고, 최대 {max}초예요. {max}초로 저장했어요",
+    "ui.grace.negative": "음수는 입력할 수 없어서 0초로 저장했어요",
+    "ui.banner.title": "알림",
+    "ui.banner.closeTitle": "닫기 (같은 문제는 다시 방해하지 않아요)",
+    "ui.banner.openSettings": "Windows 알림 설정 열기",
+    "ui.banner.openedSettings": "시스템 알림 설정 페이지를 열었어요",
+    "ui.banner.openFailed": "자동으로 열지 못했어요. 설정 → 시스템 → 알림을 직접 열어 주세요",
+    "ui.banner.openSystem": "시스템 알림 열기",
+    "ui.diag.copied": "진단을 클립보드에 복사했어요. 작성자에게 바로 붙여넣어 주세요",
+    "ui.diag.reportOpened": "GitHub 새 이슈 페이지를 열었어요 (내용을 미리 채웠으니 확인 후 제출해 주세요)",
+    "ui.diag.generated": "진단을 만들었어요 (복사에 실패했으니 %TEMP%에서 dsh-notification-delivery.log를 찾아 주세요)",
+    "ui.savebar.default": "설정 변경은 자동으로 저장돼요",
+    "ui.savebar.saved": "{fields} 저장됨 @ {at}",
+    "ui.savebar.retry": "저장 다시 시도",
+    "ui.save.fieldsSep": ", ",
+    "ui.save.warnSep": "; ",
+    "ui.err.save": "저장에 실패했어요. 다시 시도해 주세요",
+    "ui.err.saveStatusFailed": "저장에 실패했어요",
+    "ui.err.savePersist": "설정을 디스크에 쓰지 못했어요 (권한이나 공간이 부족할 수 있어요). 다시 시작한 뒤에는 사라질 수 있어요",
+    "ui.err.customPersist": "사용자 지정 소리를 디스크에 쓰지 못했어요 (권한이나 공간이 부족할 수 있어요). 다시 시작한 뒤에는 사라질 수 있어요",
+    "ui.err.custom": "사용자 지정 소리 저장에 실패했어요. 다시 시도해 주세요",
+    "ui.err.mutedPersist": "음소거 설정을 디스크에 쓰지 못했어요 (권한이나 공간이 부족할 수 있어요). 다시 시작한 뒤에는 사라질 수 있어요",
+    "ui.err.muted": "음소거 설정 저장에 실패했어요. 다시 시도해 주세요",
+    "ui.err.configUnavailable": "설정 인터페이스를 사용할 수 없어요 (Host가 로드되지 않았거나 DSH 인터페이스가 호환되지 않아요). DSH를 완전히 다시 시작한 뒤 다시 시도해 주세요",
+    "ui.err.selfcheck": "자체 점검에 실패했어요",
+    "ui.err.test": "테스트 알림 보내기에 실패했어요",
+    "ui.err.export": "진단 내보내기에 실패했어요",
+    "ui.err.report": "보고 링크 만들기에 실패했어요",
+    "ui.err.clear": "지우기에 실패했어요. 다시 시도해 주세요",
+    "ui.timeout.op": "작업 시간이 초과됐어요. 다시 시도해 주세요",
+    "ui.timeout.selfcheck": "자체 점검 시간이 초과됐어요. DSH를 완전히 종료한 뒤 다시 시도해 주세요",
+    "ui.timeout.export": "진단 내보내기 시간이 초과됐어요. 다시 시도해 주세요",
+    "ui.status.title": "알림 상태",
+    "ui.status.checking": "확인 중…",
+    "ui.status.rechecked": "다시 확인했어요",
+    "ui.status.recheckFailed": "다시 확인에 실패했어요. 다시 시도해 주세요",
+    "ui.status.enabledOff": "알림이 꺼져 있어요",
+    "ui.row.enabled": "알림 켜기",
+    "ui.loadFailure.title": "설정 파일을 읽지 못했어요",
+    "ui.loadFailure.desc": "설정 파일이 손상됐거나 읽을 수 없어서 기본값으로 불러왔어요. 저장하면 설정 파일이 다시 만들어져요",
+    "ui.loadFailure.applyFailed": "설정을 적용하지 못해서 기본값으로 채웠어요. 설정을 저장하면 설정 파일이 다시 만들어져요",
+    "ui.firstRunWriteFailed": "첫 실행 표시를 쓰지 못했어요. 다시 시작한 뒤 첫 실행 알림이 다시 나타날 수 있어요",
+    "ui.test.title": "예제 알림",
+    "ui.test.desc": "알림 경로를 확인하려고 예제 알림을 바로 띄워요. 테스트 알림은 음소거 시간대를 건너뛰어요",
+    "ui.test.sent": "보냈어요",
+    "ui.test.notSent": "보내지 않았어요",
+    "ui.test.status": "테스트 알림: {note}",
+    "ui.test.statusAt": "테스트 알림: {note} @ {at}",
+    "ui.sec.typesSounds": "알림 유형과 알림 소리",
+    "ui.sec.typesSoundsNote": "네 가지를 모두 끄면 이 네 유형은 알림을 보내지 않아요 (전부 켜진 상태로 돌아가지는 않아요). 유휴 알림까지 끄려면 위의 메인 스위치를 사용해 주세요",
+    "ui.sec.timing": "알림 시점",
+    "ui.sec.idle": "유휴 알림",
+    "ui.sec.tts": "음성과 사용자 지정 소리",
+    "ui.sec.history": "알림 기록",
+    "ui.sec.more": "추가 설정",
+    "ui.row.quietTitle": "음소거 시간대",
+    "ui.row.quietDesc": "양쪽에 모두 입력해야 적용돼요 (HH:mm, 예: 08:30). 비어 있으면 음소거하지 않아요. 시작과 종료를 같은 시간으로 하면 음소거하지 않는 거예요. 이 시간대에는 알림을 보내지 않고, 끝난 뒤에도 다시 보내지 않아요",
+    "ui.time.start": "음소거 시작 시간",
+    "ui.time.end": "음소거 종료 시간",
+    "ui.time.to": "~",
+    "ui.time.invalid": "\"{raw}\"는 올바른 시간이 아니에요. HH:mm으로 입력해 주세요 (예: 08:30)",
+    "ui.snooze.title": "임시 음소거 중",
+    "ui.snooze.desc": "{time}까지 음소거했어요. 다시 시작해도 그대로 적용되고, 만료되면 자동으로 끝나요",
+    "ui.row.graceTitle": "승인 대기 (초)",
+    "ui.row.graceDesc": "승인을 요청한 뒤 몇 초 기다려요. 0–60초, 0이면 바로 알림을 띄워요. 그동안 처리했다면 알림을 띄우지 않아요",
+    "ui.row.alwaysTitle": "자리에 있어도 알림",
+    "ui.row.alwaysDesc": "세션을 보고 있을 때도 시스템 알림을 띄워요. 음소거 시간대가 여전히 우선해요",
+    "ui.row.idleEnabledTitle": "유휴 알림 켜기",
+    "ui.row.idleEnabledDesc": "한 턴이 끝난 뒤 계속 돌아오지 않을 때 한 번 알려줘요",
+    "ui.row.idleWaitTitle": "대기 시간 (초)",
+    "ui.row.idleWaitDesc": "1–86400초(최대 하루), 범위를 벗어나면 자동으로 제한해요",
+    "ui.row.idleWaitAria": "유휴 알림 대기 시간 (초)",
+    "ui.sec.mute": "🔔 세션 음소거",
+    "ui.mute.note": "음소거를 켠 세션은 시스템 알림을 띄우지 않고, 기록을 남기지 않고, 소리도 재생하지 않아요. 앱 안의 승인 카드는 영향을 받지 않아요",
+    "ui.mute.risk": "\"✎ 이름 바꾸기\"를 누르면 현재 세션 이름을 편집할 수 있어요. 저장을 눌러야 DSH에 다시 써요 (최대 80바이트, 중국어 글자로 약 26자예요). 원래 이름을 덮어쓰고, DSH가 자동으로 이름을 바꾸지 않으며, 되돌릴 수 없어요. 누르지 않으면 아무 데이터도 바뀌지 않아요",
+    "ui.mute.searchPlaceholder": "작업 영역이나 세션 이름 검색…",
+    "ui.mute.searchAria": "작업 영역이나 세션 이름 검색",
+    "ui.mute.collapseAll": "모든 세션 축소",
+    "ui.mute.noMatch": "일치하는 작업 영역이나 세션이 없어요. 검색 칸을 지우면 전체를 볼 수 있어요",
+    "ui.mute.noSessions": "아직 가져온 세션이 없어요",
+    "ui.mute.groupCount": "세션 {n}개",
+    "ui.mute.groupMute": "이 그룹 전체 음소거: {workspace}",
+    "ui.mute.groupRestore": "이 그룹 알림 복원: {workspace}",
+    "ui.mute.untitled": "제목 없는 세션",
+    "ui.mute.defaultWs": "기본 작업 영역",
+    "ui.mute.wsFallback": "작업 영역",
+    "ui.mute.ungrouped": "그룹 없음",
+    "ui.mute.btnMuted": "🔕 음소거 중",
+    "ui.mute.btnOn": "🔔 알림 켜짐",
+    "ui.mute.fullRestore": "음소거 목록이 가득 찼어요 (세션 최대 200개). 대신 이 그룹을 복원했어요",
+    "ui.mute.fullBlock": "음소거 목록이 가득 찼어요 (세션 최대 200개). 먼저 다른 세션을 복원해 주세요",
+    "ui.mute.fullPartial": "음소거 목록이 가득 찼어요 (세션 최대 200개). 이 그룹에서는 {n}개만 음소거했어요",
+    "ui.rename.aria": "세션 이름",
+    "ui.rename.save": "저장",
+    "ui.rename.cancel": "취소",
+    "ui.rename.trigger": "✎ 이름 바꾸기",
+    "ui.rename.bytes": "{bytes}/80 사용 중{over}",
+    "ui.rename.willTruncate": " (잘릴 예정이에요)",
+    "ui.rename.empty": "이름은 비워 둘 수 없어서 DSH를 변경하지 않았어요",
+    "ui.rename.same": "현재 이름과 같아서 DSH에 쓰지 않았어요",
+    "ui.rename.saved": "DSH 세션 이름으로 저장했어요",
+    "ui.rename.truncated": "DSH가 80바이트로 잘랐어요. 실제로 저장된 이름: {title}",
+    "ui.rename.failed": "저장에 실패해서 DSH 세션 이름을 바꾸지 않았어요",
+    "ui.row.clickTitle": "알림을 누르면 DSH로 돌아가요",
+    "ui.row.clickDesc": "알림 본문을 누르면 DSH 창을 앞으로 가져와요",
+    "ui.row.approvalBtnsTitle": "승인 알림에 작업 버튼 표시",
+    "ui.row.approvalBtnsDesc": "켜면 \"거부 / DSH에서 확인\"을 표시해요. 기본값에는 승인 버튼이 없어요",
+    "ui.row.approveTitle": "알림 안에서 \"한 번 승인\" 허용 (고급)",
+    "ui.row.approveDesc": "기본값은 꺼져 있어요. 켜면 실제 명령을 볼 수 있는 알림에만 승인 버튼이 나타나요",
+    "ui.row.approveRisk": "위험 안내: 승인 토큰은 시스템 알림 기록에 저장돼요. 같은 계정의 다른 프로그램이 읽어서 클릭을 위조할 수 있어요. 이 컴퓨터 환경을 신뢰할 때만 켜 주세요",
+    "ui.row.approveAria": "알림 안에서 한 번 승인 허용",
+    "ui.tts.note": "주의: 위 드롭다운의 \"반복 전화벨 2\", \"반복 알람 2\" 등은 내장 시스템 소리예요. 내 오디오 파일을 쓰려면 아래 해당 유형의 \"로컬 오디오 파일\" 칸에 전체 경로를 입력해 주세요. 음성 안내와 사용자 지정 소리를 함께 켜면 음성 안내만 재생되고 사용자 지정 소리는 무시돼요 (두 소리가 겹치는 걸 막기 위해서예요)",
+    "ui.tts.title": "음성 안내",
+    "ui.tts.desc": "알림이 올 때 요약을 읽어 줘요. 켜면 시스템 알림 소리를 다시 재생하지 않아요",
+    "ui.voice.title": "읽어 줄 음성",
+    "ui.voice.desc": "비워 두면 시스템 기본 음성을 사용해요",
+    "ui.voice.systemDefault": "시스템 기본값",
+    "ui.voice.saved": "안내 음성을 저장했어요: {voice}",
+    "ui.voice.disabledHint": "먼저 \"음성 안내\"를 켜야 여기서 선택한 내용이 적용돼요",
+    "ui.dnd.title": "시스템 방해 금지 모드일 때 음성/사용자 지정 알림 소리 음소거",
+    "ui.dnd.desc": "음성 안내와 사용자 지정 소리에만 영향을 주고 알림 자체에는 영향을 주지 않아요. 상태를 읽지 못할 때는 음소거하지 않아요",
+    "ui.custom.rowTitle": "{kind}·로컬 오디오 파일",
+    "ui.custom.desc": "내 .wav/.mp3 파일의 전체 경로를 입력해 주세요 (중국어 경로도 가능해요), 예: C:\\소리\\알림.wav. 비워 두면 위 드롭다운의 내장 소리를 사용해요. 포커스를 잃으면 저장돼요. 음성 안내가 켜져 있을 때는 이 설정이 적용되지 않아요",
+    "ui.custom.placeholder": "비우면 = 시스템 소리",
+    "ui.custom.aria": "{kind} 로컬 오디오 파일 경로",
+    "ui.custom.invalid": "경로가 올바르지 않아요. 로컬 절대 경로여야 하고 .wav/.mp3/.m4a/.wma/.aac/.flac으로 끝나야 해요",
+    "ui.history.recordTitle": "알림 기록하기",
+    "ui.history.recordDesc": "알림 요약만 기록하고 세션 본문은 기록하지 않아요. 최대 200개, 7일 동안 보관해요",
+    "ui.history.searchPlaceholder": "제목이나 세션 검색…",
+    "ui.history.searchAria": "기록 검색",
+    "ui.history.all": "전체",
+    "ui.history.countFiltered": "필터 적용 후 {total}개예요. 여기에는 최근 {shown}개를 표시해요 (전체 {all}개), 최대 200개, 7일 동안 보관해요",
+    "ui.history.countAll": "여기에는 최근 {shown}개를 표시해요 (총 {total}개), 최대 200개, 7일 동안 보관해요",
+    "ui.history.moreHint": "; \"더 보기\"를 누르면 더 오래된 기록을 볼 수 있어요",
+    "ui.history.empty": "아직 알림 기록이 없어요. 알림이 생기면 여기에 최근 20개를 볼 수 있어요. 이 컴퓨터에는 최대 200개, 7일 동안 보관해요",
+    "ui.history.noMatch": "필터에 맞는 기록이 없어요. 검색을 지우거나 \"전체\"를 선택하면 전체를 볼 수 있어요",
+    "ui.history.open": "열기",
+    "ui.history.showMore": "더 보기 ({n}개 더 있음)",
+    "ui.history.clear": "기록 지우기",
+    "ui.history.clearConfirm": "지우려면 한 번 더 눌러 주세요",
+    "ui.history.readFailedNotice": "알림 기록을 읽지 못했어요. 이전 기록이 표시되지 않을 수 있어요",
+    "ui.history.clearFailed": "기록 지우기에 실패했어요. 기록은 그대로 남아 있어요",
+    "ui.select.defaultLabel": "선택",
+    "ui.preview.muted": "\"음소거\"를 선택했어요. 이 유형의 알림은 소리를 내지 않아요",
+    "ui.preview.listened": "미리 들어 봤어요: {label}",
+    "ui.render.failed": "설정 페이지 렌더링에 실패했어요: {msg}",
+    "ui.slot.label": "알림",
+    "ui.lang.title": "인터페이스 언어",
+    "ui.lang.auto": "DSH 전체 설정 따르기",
+    "ui.lang.descAuto": "DSH 전체 언어를 따라요. 현재 적용 중: {name}",
+    "ui.lang.descManual": "현재 적용 중: {name}",
+    "ui.lang.name.zh": "简体中文",
+    "ui.lang.name.en": "English",
+    "ui.lang.name.zhHant": "繁體中文",
+    "ui.lang.name.ja": "日本語",
+    "ui.lang.name.ru": "Русский",
+    "ui.lang.name.ko": "한국어",
+  },
+})
+const I18N_PACK_LANGS = [
+  { id: 'zh-Hant', label: '繁體中文', fallback: 'zh' },
+  { id: 'ja', label: '日本語', fallback: 'en' },
+  { id: 'ru', label: 'Русский', fallback: 'en' },
+  { id: 'ko', label: '한국어', fallback: 'en' },
+]
+// === I18N STRINGS END ===
+
+// ── 生效语言解析与翻译（模块级状态；惰性 locale 服务见 apply 内）────────────────────
+const UI_SUPPORTED_LOCALES = ['zh', 'en', 'zh-Hant', 'ja', 'ru', 'ko']
+let uiEffectiveLocale = 'zh' // 缺省：改造前行为（中文）；apply 后按解析结果更新
+let uiManualLanguage = 'auto' // 设置里的 language 字段镜像（SettingsView 加载/变更时同步）
+let uiDshActive = null // DSH 全局生效语言（无服务时 null，走 navigator）
+let uiLastReportedLocale = ''
+let uiReportTimer = null
+let uiReportInFlight = ''
+const uiLocaleListeners = new Set()
+function normalizeUiLanguage(v) {
+  if (typeof v !== 'string') return 'auto'
+  const lower = v.trim().toLowerCase()
+  for (const id of UI_SUPPORTED_LOCALES) if (id.toLowerCase() === lower) return id
+  return 'auto'
+}
+function mapLocaleCandidate(c) {
+  if (typeof c !== 'string' || !c.trim()) return null
+  const lower = c.trim().toLowerCase().replace(/_/g, '-')
+  for (const id of UI_SUPPORTED_LOCALES) if (id.toLowerCase() === lower) return id
+  const parts = lower.split('-').filter(Boolean)
+  if (!parts.length) return null
+  if (parts[0] === 'zh') {
+    if (parts.indexOf('hant') >= 0) return 'zh-Hant'
+    if (parts.indexOf('tw') >= 0 || parts.indexOf('hk') >= 0 || parts.indexOf('mo') >= 0) return 'zh-Hant'
+    return 'zh'
+  }
+  for (const id of UI_SUPPORTED_LOCALES) if (id.toLowerCase() === parts[0]) return id
+  return null
+}
+function resolveEffectiveLocale(manual, dshActive, navLangs) {
+  const m = normalizeUiLanguage(manual)
+  if (manual !== 'auto' && m !== 'auto' && typeof manual === 'string' && manual.trim() !== '') return m
+  const hadCandidate = (typeof dshActive === 'string' && dshActive.trim() !== '')
+    || (Array.isArray(navLangs) && navLangs.some((x) => typeof x === 'string' && x.trim() !== ''))
+  const candidates = []
+  if (typeof dshActive === 'string' && dshActive.trim()) candidates.push(dshActive)
+  if (Array.isArray(navLangs)) for (const x of navLangs) candidates.push(x)
+  for (const c of candidates) { const mapped = mapLocaleCandidate(c); if (mapped) return mapped }
+  // 全部空输入（无任何候选）：终点按缺省路径定为 zh（保持改造前行为）；
+  // 有候选但都映射不到（如 fr-FR）：终点回退 en（合同口径）。
+  return hadCandidate ? 'en' : 'zh'
+}
+function fmtUiStr(s, params) {
+  if (!params || typeof s !== 'string') return s
+  let out = s
+  for (const k of Object.keys(params)) {
+    const v = params[k]
+    if (v === undefined || v === null) continue
+    out = out.split('{' + k + '}').join(String(v))
+  }
+  return out
+}
+function tUi(key, params) {
+  const chain = [uiEffectiveLocale]
+  if (uiEffectiveLocale === 'zh-Hant') chain.push('zh')
+  chain.push('en')
+  for (const loc of chain) {
+    const dict = STRINGS_UI[loc]
+    if (dict && typeof dict[key] === 'string') return fmtUiStr(dict[key], params)
+  }
+  return key
+}
+function fmtUiTime(d, opts) {
+  let loc
+  try { loc = (typeof uiEffectiveLocale === 'string' && uiEffectiveLocale) ? uiEffectiveLocale : undefined } catch { loc = undefined }
+  try { return d.toLocaleTimeString(loc, opts) } catch { try { return d.toLocaleTimeString(undefined, opts) } catch { return '' } }
+}
+function fmtUiDateTime(d) {
+  let loc
+  try { loc = (typeof uiEffectiveLocale === 'string' && uiEffectiveLocale) ? uiEffectiveLocale : undefined } catch { loc = undefined }
+  try { return d.toLocaleString(loc) } catch { try { return d.toLocaleString() } catch { return '' } }
+}
+function uiLangNameKey(loc) {
+  if (loc === 'zh') return 'ui.lang.name.zh'
+  if (loc === 'zh-Hant') return 'ui.lang.name.zhHant'
+  if (loc === 'ja') return 'ui.lang.name.ja'
+  if (loc === 'ru') return 'ui.lang.name.ru'
+  if (loc === 'ko') return 'ui.lang.name.ko'
+  return 'ui.lang.name.en'
+}
+function uiNavigatorLangs() {
+  try {
+    if (typeof navigator !== 'undefined' && navigator && Array.isArray(navigator.languages)) return navigator.languages
+  } catch { /* ignore */ }
+  return []
+}
+function clearUiReportRetry() {
+  if (uiReportTimer !== null) {
+    try { clearTimeout(uiReportTimer) } catch { /* ignore */ }
+    uiReportTimer = null
+  }
+}
+function scheduleUiReportRetry(locale, retryNo) {
+  // retryNo = 已用重试次数（首次失败为 0）；至多再重试 3 次，间隔 1.5s
+  if (retryNo >= 3) return
+  clearUiReportRetry()
+  try {
+    uiReportTimer = setTimeout(() => {
+      uiReportTimer = null
+      if (uiEffectiveLocale !== locale) return
+      if (uiLastReportedLocale === locale) return
+      attemptUiReport(locale, retryNo + 1)
+    }, 1500)
+  } catch { uiReportTimer = null }
+}
+function attemptUiReport(locale, retryNo) {
+  if (uiReportInFlight === locale) return
+  uiReportInFlight = locale
+  const fail = () => {
+    if (uiReportInFlight === locale) uiReportInFlight = ''
+    if (uiLastReportedLocale === locale) uiLastReportedLocale = ''
+    scheduleUiReportRetry(locale, retryNo)
+  }
+  let p
+  try {
+    p = fetch(CONFIG_ROUTE, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ languageEffective: locale }),
+    })
+  } catch { fail(); return }
+  Promise.resolve(p).then((r) => {
+    if (r && r.ok) {
+      if (uiReportInFlight === locale) uiReportInFlight = ''
+      uiLastReportedLocale = locale
+      clearUiReportRetry()
+      return
+    }
+    fail()
+  }).catch(() => fail())
+}
+function reportLanguageEffective(force) {
+  const locale = uiEffectiveLocale
+  if (!force && uiLastReportedLocale === locale) return
+  if (!force && uiReportInFlight === locale) return
+  clearUiReportRetry()
+  attemptUiReport(locale, 0)
+}
+function refreshUiEffectiveLocale(opts) {
+  const o = opts && typeof opts === 'object' ? opts : {}
+  const next = resolveEffectiveLocale(uiManualLanguage, uiDshActive, uiNavigatorLangs())
+  const changed = next !== uiEffectiveLocale
+  uiEffectiveLocale = next
+  reportLanguageEffective(o.forceReport === true)
+  if (changed) {
+    for (const fn of [...uiLocaleListeners]) { try { fn() } catch { /* ignore */ } }
+  }
+  return uiEffectiveLocale
+}
+
 const IDLE_DEFAULT_MS = 3 * 60 * 1000
 const IDLE_STORAGE_KEY = 'dsh-notification.idleMs'
 const ACTIVITY_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']
 const ALL_KINDS = ['success', 'approval', 'needs-input', 'error']
-const KIND_LABELS = { success: '任务完成', approval: '需要批准', 'needs-input': '等你回答', error: '出错' }
+// 标签表用 getter 取词：调用点 KIND_LABELS[k] 形状不变，但值随生效语言实时变化。
+const KIND_LABELS = {
+  get success() { return tUi('ui.kind.success') },
+  get approval() { return tUi('ui.kind.approval') },
+  get 'needs-input'() { return tUi('ui.kind.needsInput') },
+  get error() { return tUi('ui.kind.error') },
+  get idle() { return tUi('ui.kind.idle') },
+}
 // 保存提示里显示中文名，别把内部字段名（sounds / quietStart …）直接抛给用户
 const FIELD_LABELS = {
-  enabled: '总开关', types: '提醒类型', typesMode: '提醒类型', sounds: '提示音', quiet: '静音时段', idleEnabled: '空闲提醒',
-  idleMs: '空闲时长', approvalGraceMs: '审批等待', alwaysNotify: '在场也提醒', clickEnabled: '点通知回 DSH',
-  approvalButtons: '审批按钮', approveEnabled: '允许批准一次', ttsEnabled: '语音播报', ttsVoice: '播报音色',
-  customSounds: '自定义音效', historyEnabled: '通知历史', mutedSessions: '会话免打扰', mutedAdd: '会话免打扰', mutedRemove: '会话免打扰', typesDelta: '提醒类型', snoozeUntil: '临时静音',
-  respectSystemDnd: '系统免打扰静音',
+  get enabled() { return tUi('ui.field.enabled') },
+  get types() { return tUi('ui.field.types') },
+  get typesMode() { return tUi('ui.field.types') },
+  get sounds() { return tUi('ui.field.sounds') },
+  get quiet() { return tUi('ui.field.quiet') },
+  get idleEnabled() { return tUi('ui.field.idleEnabled') },
+  get idleMs() { return tUi('ui.field.idleMs') },
+  get approvalGraceMs() { return tUi('ui.field.approvalGraceMs') },
+  get alwaysNotify() { return tUi('ui.field.alwaysNotify') },
+  get clickEnabled() { return tUi('ui.field.clickEnabled') },
+  get approvalButtons() { return tUi('ui.field.approvalButtons') },
+  get approveEnabled() { return tUi('ui.field.approveEnabled') },
+  get ttsEnabled() { return tUi('ui.field.ttsEnabled') },
+  get ttsVoice() { return tUi('ui.field.ttsVoice') },
+  get customSounds() { return tUi('ui.field.customSounds') },
+  get historyEnabled() { return tUi('ui.field.historyEnabled') },
+  get mutedSessions() { return tUi('ui.field.mutedSessions') },
+  get mutedAdd() { return tUi('ui.field.mutedSessions') },
+  get mutedRemove() { return tUi('ui.field.mutedSessions') },
+  get typesDelta() { return tUi('ui.field.types') },
+  get snoozeUntil() { return tUi('ui.field.snoozeUntil') },
+  get respectSystemDnd() { return tUi('ui.field.respectSystemDnd') },
+  get language() { return tUi('ui.field.language') },
 }
 
 // 修复模式：需要动"全局通知总开关"时（health.actions 含 fix-os），要明确告诉后端改全局
@@ -48,18 +1368,18 @@ function installSummary(install) {
   //   ② 这一次到底**写了什么**（协议 / 应用开关 / 横幅 / 全局开关）
   // 独立复核 P0：旧写法会出现"没有改动系统设置"和"已注册点击协议"同时成立的矛盾。
   const bits = []
-  if (install.zeroWrites) bits.push('用 DSH 自带的身份（没有注册新身份）')
-  else if (did.indexOf('aumid') >= 0 || install.shortcut) bits.push('已注册通知身份')
-  if (did.indexOf('aumid') >= 0 && !install.zeroWrites) bits.push('已建开始菜单快捷方式')
-  if (did.indexOf('protocol') >= 0) bits.push('已注册点击协议')
-  if (did.indexOf('osapp') >= 0) bits.push('已打开本应用的通知开关')
-  if (did.indexOf('banner') >= 0) bits.push('已打开通知横幅')
-  if (did.indexOf('global-on') >= 0) bits.push('已自动打开系统通知总开关')
+  if (install.zeroWrites) bits.push(tUi('ui.install.zeroWrites'))
+  else if (did.indexOf('aumid') >= 0 || install.shortcut) bits.push(tUi('ui.install.aumid'))
+  if (did.indexOf('aumid') >= 0 && !install.zeroWrites) bits.push(tUi('ui.install.shortcut'))
+  if (did.indexOf('protocol') >= 0) bits.push(tUi('ui.install.protocol'))
+  if (did.indexOf('osapp') >= 0) bits.push(tUi('ui.install.osapp'))
+  if (did.indexOf('banner') >= 0) bits.push(tUi('ui.install.banner'))
+  if (did.indexOf('global-on') >= 0) bits.push(tUi('ui.install.globalOn'))
   // 2026-11-30 复核 V8：install.ok 的语义已降级为"投递脚本退出码 0"（Windows 是否真的显示无法确认），
   // 措辞必须与 health 的证据面一致，不能再说成"真发了一条"。
-  if (install.ok) bits.push('已尝试真发一条测试通知（系统是否显示无法确认）')
-  if (!bits.length) return '本次没有需要改动的地方'
-  return bits.join('、')
+  if (install.ok) bits.push(tUi('ui.install.tested'))
+  if (!bits.length) return tUi('ui.install.nothing')
+  return bits.join(tUi('ui.save.fieldsSep'))
 }
 
 // 系统侧"静默抑制"的一句话说明（横幅开关 / 全局开关 / 专注免打扰）。
@@ -67,44 +1387,129 @@ function installSummary(install) {
 function systemStateNote(sc) {
   const ss = sc && sc.systemState
   if (!ss) return ''
-  if (ss.globalToasts === false) return '⚠  Windows 的全局通知开关是关的：任何应用都不会弹'
-  if (ss.appBanner === false) return '⚠  本应用的通知横幅被关掉了：通知只会进通知中心，不会在屏幕上弹出'
-  if (ss.qunsName === 'QUIET_TIME') return '💤  系统当前处于免打扰（专注助手）：通知只会进通知中心'
-  if (ss.qunsName === 'NOT_PRESENT') return '🔒  屏幕锁着或会话无人，通知可能不显示'
+  if (ss.globalToasts === false) return tUi('ui.sysnote.globalOff')
+  if (ss.appBanner === false) return tUi('ui.sysnote.appBannerOff')
+  if (ss.qunsName === 'QUIET_TIME') return tUi('ui.sysnote.quietTime')
+  if (ss.qunsName === 'NOT_PRESENT') return tUi('ui.sysnote.notPresent')
   return ''
+}
+
+// Tier-1 状态行常驻去向（2026-12-13）：横幅/系统免打扰/上条投递结果一行说清。
+// 横幅项无注册表值时按 Windows 默认（开）标注"开（默认）"，其余未知项省略；上条用"已投递"而非"已弹出"——exit 0
+// 只证明脚本跑完，Windows 是否真显示插件无从确认（与 /test 的诚实口径一致）。
+function deliveryStateLine(sc, tFn) {
+  const _zh = {
+    'ui.delivery.bannerOn': '横幅：开', 'ui.delivery.bannerOff': '横幅：关', 'ui.delivery.bannerUnknown': '横幅：未知', 'ui.delivery.globalOff': '全局通知：关',
+    'ui.delivery.dndOn': '系统免打扰：开', 'ui.delivery.dndOff': '系统免打扰：关', 'ui.delivery.dndUnknown': '系统免打扰：未知', 'ui.delivery.dndGateOff': '系统免打扰门控：关',
+    'ui.delivery.lastOk': '已投递', 'ui.delivery.lastTimeout': '超时失败', 'ui.delivery.lastSuppressed': '被系统拒绝', 'ui.delivery.lastFailed': '发送失败', 'ui.delivery.lastNever': '还没发过',
+    'ui.delivery.last': '上条：{what}', 'ui.delivery.lastAt': '上条：{what}（{time}）',
+    'ui.sysnote.quietActive': '静音时段：生效中',
+  }
+  const _tr = (key, params) => {
+    if (typeof tFn === 'function') return tFn(key, params)
+    if (typeof tUi === 'function') return tUi(key, params)
+    let s = _zh[key] || key
+    if (params) { for (const pk of Object.keys(params)) { const pv = params[pk]; if (pv !== undefined && pv !== null) s = s.split('{' + pk + '}').join(String(pv)) } }
+    return s
+  }
+  if (!sc) return ''
+  const ss = sc.systemState || {}
+  const ld = sc.lastDelivery || (sc.evidence && sc.evidence.lastDelivery) || null
+  const segs = []
+  if (ss.appBanner === false) segs.push(_tr('ui.delivery.bannerOff'))
+  else if (ss.appBanner === true) segs.push(_tr('ui.delivery.bannerOn'))
+  // 未知就是未知（红队 B9）：注册表值缺失与探针失败无法区分，不能声称「开（默认）」。
+  else segs.push(_tr('ui.delivery.bannerUnknown'))
+  if (ss.globalToasts === false) segs.push(_tr('ui.delivery.globalOff'))
+  const dnd = sc.dnd
+  if (dnd) segs.push(dnd.active === true ? _tr('ui.delivery.dndOn') : dnd.active === false ? _tr('ui.delivery.dndOff') : _tr('ui.delivery.dndUnknown'))
+  else segs.push(_tr('ui.delivery.dndGateOff'))
+  if (sc.quietNow === true) segs.push(_tr('ui.sysnote.quietActive'))
+  if (ld) {
+    const what = ld.ok ? _tr('ui.delivery.lastOk') : ld.timeout ? _tr('ui.delivery.lastTimeout') : ld.suppressed ? _tr('ui.delivery.lastSuppressed') : _tr('ui.delivery.lastFailed')
+    let time = ''
+    if (ld.at) {
+      try {
+        const _loc = (typeof uiEffectiveLocale === 'string' && uiEffectiveLocale) ? uiEffectiveLocale : undefined
+        time = new Date(ld.at).toLocaleTimeString(_loc, { hour: '2-digit', minute: '2-digit' })
+      } catch {
+        try { time = new Date(ld.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) } catch { time = '' }
+      }
+    }
+    segs.push(time ? _tr('ui.delivery.lastAt', { what, time }) : _tr('ui.delivery.last', { what }))
+  } else {
+    segs.push(_tr('ui.delivery.last', { what: _tr('ui.delivery.lastNever') }))
+  }
+  return segs.length ? segs.join(' · ') : ''
+}
+
+// Tier-1 历史筛选（纯函数）：类型 chips + 标题/副标题/会话名关键词，大小写不敏感。
+function filterHistoryItems(items, kindFilter, query) {
+  const list = Array.isArray(items) ? items : []
+  const q = String(query || '').trim().toLowerCase()
+  return list.filter((it) => {
+    if (!it) return false
+    if (kindFilter && kindFilter !== 'all' && it.kind !== kindFilter) return false
+    if (q) {
+      const hay = (String(it.title || '') + ' ' + String(it.subtitle || '') + ' ' + String(it.sessionId || '')).toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
 }
 
 // 主按钮跟随 health 的**第一个动作**（2026-11-30 用户截图发现：绿色"安装时已验证通过"状态下
 // 右侧仍显示「自动修复」）。根因是旧判定把 `test` 也算"需要修"，于是渲染修复按钮并命名成
 // 「自动修复」——点下去只是重跑自检，标签在骗人。现在四种语义各走对应接口：
 //   fix-os → 打开系统通知（改全局开关）  repair → 自动修复（重跑自检）
-//   test   → 发送测试通知（/test，回显真实结果）  check → 重新检查（/status）
-function selfCheckPrimary(sc) {
+//   test   → 发送测试通知（/test，回显真实结果）  check → 重新检查（/repair 强制自检后拉 /status）
+function selfCheckPrimary(sc, tFn) {
+  const _zh = { 'ui.primary.global': '打开系统通知', 'ui.primary.repair': '自动修复', 'ui.primary.test': '发送测试通知', 'ui.primary.check': '重新检查' }
+  const _tr = (key, params) => {
+    if (typeof tFn === 'function') return tFn(key, params)
+    if (typeof tUi === 'function') return tUi(key, params)
+    return _zh[key] || key
+  }
   const h = sc && sc.health
   const acts = h && Array.isArray(h.actions) ? h.actions : []
-  if (acts.indexOf('fix-os') >= 0) return { kind: 'global', label: '打开系统通知' }
-  if (acts.indexOf('repair') >= 0) return { kind: 'repair', label: '自动修复' }
-  if (acts.indexOf('test') >= 0) return { kind: 'test', label: '发送测试通知' }
-  return { kind: 'check', label: '重新检查' }
+  if (acts.indexOf('fix-os') >= 0) return { kind: 'global', label: _tr('ui.primary.global') }
+  if (acts.indexOf('repair') >= 0) return { kind: 'repair', label: _tr('ui.primary.repair') }
+  if (acts.indexOf('test') >= 0) return { kind: 'test', label: _tr('ui.primary.test') }
+  return { kind: 'check', label: _tr('ui.primary.check') }
 }
 
 // 每个控件只为自己的点击显示"进行中"（0.5.8 修）：0.5.7 及以前所有按钮共用一个 `checking`
 // 布尔，点底部「发送」会让顶栏主按钮显示成「修复中…」——用户截图里"点发送会自动修复"就是这么来的。
 // busy ∈ '' | 'primary' | 'test' | 'export' | 'report'；哪个控件在飞，只由它自己设的值决定。
-function busyLabelFor(kind) {
-  return kind === 'test' ? '发送中…' : kind === 'check' ? '检查中…' : '修复中…'
+function busyLabelFor(kind, tFn) {
+  const _zh = { 'ui.ctrl.busySending': '发送中…', 'ui.ctrl.busyChecking': '检查中…', 'ui.ctrl.busyRepairing': '修复中…' }
+  const _tr = (key, params) => {
+    if (typeof tFn === 'function') return tFn(key, params)
+    if (typeof tUi === 'function') return tUi(key, params)
+    return _zh[key] || key
+  }
+  return kind === 'test' ? _tr('ui.ctrl.busySending') : kind === 'check' ? _tr('ui.ctrl.busyChecking') : _tr('ui.ctrl.busyRepairing')
 }
 
 // 控件标签的唯一真相来源：渲染处一律调它，不要再散落三元表达式。
 // which ∈ 'primary' | 'test' | 'export' | 'report'；primary = { kind, label }（可选，仅主按钮用）。
-function controlLabel(which, busy, primary) {
+function controlLabel(which, busy, primary, tFn) {
+  const _zh = {
+    'ui.ctrl.busySending': '发送中…', 'ui.ctrl.busyChecking': '检查中…', 'ui.ctrl.busyRepairing': '修复中…', 'ui.ctrl.send': '发送',
+    'ui.ctrl.export': '导出诊断', 'ui.ctrl.exportBusy': '导出中…', 'ui.ctrl.report': '报告问题', 'ui.ctrl.reportBusy': '准备中…',
+  }
+  const _tr = (key, params) => {
+    if (typeof tFn === 'function') return tFn(key, params)
+    if (typeof tUi === 'function') return tUi(key, params)
+    return _zh[key] || key
+  }
   if (which === 'primary') {
-    if (busy === 'primary') return busyLabelFor(primary && primary.kind)
+    if (busy === 'primary') return busyLabelFor(primary && primary.kind, _tr)
     return (primary && primary.label) || ''
   }
-  if (which === 'test') return busy === 'test' ? '发送中…' : '发送'
-  if (which === 'export') return busy === 'export' ? '导出中…' : '导出诊断'
-  if (which === 'report') return busy === 'report' ? '准备中…' : '报告问题'
+  if (which === 'test') return busy === 'test' ? _tr('ui.ctrl.busySending') : _tr('ui.ctrl.send')
+  if (which === 'export') return busy === 'export' ? _tr('ui.ctrl.exportBusy') : _tr('ui.ctrl.export')
+  if (which === 'report') return busy === 'report' ? _tr('ui.ctrl.reportBusy') : _tr('ui.ctrl.report')
   return ''
 }
 
@@ -232,16 +1637,28 @@ function withoutInflight(inflight, kind) {
 // ── 审批等待秒数（2026-11-30 P2）───────────────────────────────────────────
 // 上限 60s 是 Host（0..60000ms）与 120s 审批令牌语义的有意设计，不放宽；但超界不能静默改值。
 // 返回 { value, notice }：超过 60 时钳到 60，并给出"已按 60 秒保存"的行内提示。
-function clampGrace(raw, maxSec = 60) {
+function clampGrace(raw, maxSec = 60, tFn) {
+  const _zh = {
+    'ui.grace.empty': '未填写数字，已按 0 秒保存（0 表示立即弹通知）',
+    'ui.grace.over': '0 表示关闭；最多 {max} 秒，已按 {max} 秒保存',
+    'ui.grace.negative': '不能为负数，已按 0 秒保存',
+  }
+  const _tr = (key, params) => {
+    if (typeof tFn === 'function') return tFn(key, params)
+    if (typeof tUi === 'function') return tUi(key, params)
+    let s = _zh[key] || key
+    if (params) { for (const pk of Object.keys(params)) { const pv = params[pk]; if (pv !== undefined && pv !== null) s = s.split('{' + pk + '}').join(String(pv)) } }
+    return s
+  }
   const max = Number.isFinite(Number(maxSec)) ? Number(maxSec) : 60
   const n = Number(raw)
   // 非数字/留空不能静默变 0（2026-12-11 体验官 P3：0=立即弹，与"留空"直觉相反，必须提示）
   // 注意 Number('')===0 是有限数，空串必须显式先判。
-  if (String(raw ?? '').trim() === '' || !Number.isFinite(n)) return { value: 0, notice: '未填写数字，已按 0 秒保存（0 表示立即弹通知）' }
+  if (String(raw ?? '').trim() === '' || !Number.isFinite(n)) return { value: 0, notice: _tr('ui.grace.empty') }
   const value = Math.max(0, Math.min(max, Math.round(n)))
   // 文案要与"0 表示关闭/不等待"的语义一致，不能只说"允许 2–60"（与 0 合法相矛盾）。
-  const notice = n > max ? '0 表示关闭；最多 ' + max + ' 秒，已按 ' + max + ' 秒保存'
-    : n < 0 ? '不能为负数，已按 0 秒保存' : ''
+  const notice = n > max ? _tr('ui.grace.over', { max })
+    : n < 0 ? _tr('ui.grace.negative') : ''
   return { value, notice }
 }
 
@@ -326,13 +1743,28 @@ function copyText(text) {
 // 右下角一条窄卡片，带「自动修复」「导出诊断」「关闭」。
 // 纯 DOM + 内联样式：不依赖 React、不依赖 CSS 变量、不碰 DSH 的 React 树（append 到 body）。
 // 只在 health.level === 'error' 时出现；同一个错误码被关掉后不再重复打扰。
-function mountHealthBanner() {
+function mountHealthBanner(tFn) {
+  const _zh = {
+    'ui.banner.title': '通知提醒', 'ui.banner.closeTitle': '关闭（同类问题不再打扰）', 'ui.banner.openSettings': '打开 Windows 通知设置',
+    'ui.banner.openedSettings': '已打开系统通知设置页', 'ui.banner.openFailed': '没能自动打开，请手动打开：设置 → 系统 → 通知',
+    'ui.primary.global': '打开系统通知', 'ui.primary.repair': '自动修复', 'ui.ctrl.export': '导出诊断', 'ui.ctrl.report': '报告问题',
+    'ui.diag.copied': '诊断已复制到剪贴板，直接粘给作者即可', 'ui.diag.reportOpened': '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）',
+  }
+  const _tr = (key, params) => {
+    if (typeof tFn === 'function') return tFn(key, params)
+    if (typeof tUi === 'function') return tUi(key, params)
+    let s = _zh[key] || key
+    if (params) { for (const pk of Object.keys(params)) { const pv = params[pk]; if (pv !== undefined && pv !== null) s = s.split('{' + pk + '}').join(String(pv)) } }
+    return s
+  }
   if (typeof document === 'undefined' || !document.body) return () => {}
   const DISMISS_KEY = 'dsh-notification.banner.dismissed'
   const POLL_MS = 20000
   let box = null
   let timer = null
   let busy = false
+  let lastHealth = null
+  let lastPayload = null
 
   function el(tag, style, text) {
     const n = document.createElement(tag)
@@ -350,15 +1782,21 @@ function mountHealthBanner() {
     return r.json()
   }
 
-  function render(health) {
+  function render(health, payload) {
+    lastHealth = health
+    lastPayload = payload
     if (!health || health.level !== 'error') { remove(); return }
     const code = String(health.code || 'error')
     if (code === readDismissed()) { remove(); return }
+    // 安全调用：mountHealthBanner 被测试按函数抽取时 deliveryStateLine 不在作用域内，绝不能让它吞掉挂载
+    const deliveryText = (() => { try { return deliveryStateLine(payload || {}) } catch { return '' } })()
     if (box) {
       const t = box.querySelector('[data-role="title"]')
       const hi = box.querySelector('[data-role="hint"]')
       if (t) t.textContent = health.title || ''
       if (hi) hi.textContent = health.hint || ''
+      const dv = box.querySelector('[data-role="delivery"]')
+      if (dv) dv.textContent = deliveryText
       box.setAttribute('data-dsh-notify-banner', code)
       return
     }
@@ -371,10 +1809,10 @@ function mountHealthBanner() {
     box.setAttribute('data-dsh-notify-banner', code)
 
     const head = el('div', 'display:flex;align-items:center;gap:8px;margin-bottom:6px')
-    head.appendChild(el('span', 'font-weight:700;color:#ff9a9a', '通知提醒'))
+    head.appendChild(el('span', 'font-weight:700;color:#ff9a9a', _tr('ui.banner.title')))
     head.appendChild(el('span', 'flex:1'))
     const close = el('button', 'background:transparent;border:0;color:#bbb;cursor:pointer;font-size:16px;line-height:1', '×')
-    close.setAttribute('title', '关闭（同类问题不再打扰）')
+    close.setAttribute('title', _tr('ui.banner.closeTitle'))
     close.addEventListener('click', () => { writeDismissed(code); remove() })
     head.appendChild(close)
     box.appendChild(head)
@@ -385,6 +1823,10 @@ function mountHealthBanner() {
     const hint = el('div', 'color:#ddd;margin-bottom:10px', health.hint || '')
     hint.setAttribute('data-role', 'hint')
     box.appendChild(hint)
+    // Tier-1 状态行同源：横幅里也常驻一行去向（横幅/免打扰/上条结果），用户不用切回设置页
+    const delivery = el('div', 'color:#bbb;font-size:12px;margin-bottom:10px', deliveryText)
+    delivery.setAttribute('data-role', 'delivery')
+    box.appendChild(delivery)
 
     const row = el('div', 'display:flex;gap:8px;flex-wrap:wrap')
     const btn = (label, onClick) => {
@@ -395,12 +1837,12 @@ function mountHealthBanner() {
     // 2026-11-29：「打开 Windows 通知设置」原来只是 health 里的一个 action 名，界面从不渲染它 ——
     // 等于告诉用户"你去解决"却不给他入口。现在有真实按钮 + 后端路由（固定打开 ms-settings:notifications）。
     if (health.actions && health.actions.indexOf('open-settings') >= 0) {
-      row.appendChild(btn('打开 Windows 通知设置', async () => {
+      row.appendChild(btn(_tr('ui.banner.openSettings'), async () => {
         try {
           const d = await getJson(OPEN_SETTINGS_ROUTE, { method: 'POST' })
-          if (hint) hint.textContent = d && d.ok ? '已打开系统通知设置页' : '没能自动打开，请手动打开：设置 → 系统 → 通知'
+          if (hint) hint.textContent = d && d.ok ? _tr('ui.banner.openedSettings') : _tr('ui.banner.openFailed')
         } catch {
-          if (hint) hint.textContent = '没能自动打开，请手动打开：设置 → 系统 → 通知'
+          if (hint) hint.textContent = _tr('ui.banner.openFailed')
         }
       }))
     }
@@ -410,7 +1852,7 @@ function mountHealthBanner() {
     const canRepair = acts.indexOf('repair') >= 0 || acts.indexOf('fix-os') >= 0
     if (canRepair) {
       const repairMode = acts.indexOf('fix-os') >= 0 ? 'global' : ''
-      row.appendChild(btn(repairMode ? '打开系统通知' : '自动修复', async () => {
+      row.appendChild(btn(repairMode ? _tr('ui.primary.global') : _tr('ui.primary.repair'), async () => {
         if (busy) return
         busy = true
         try {
@@ -419,25 +1861,24 @@ function mountHealthBanner() {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ mode: repairMode }),
           })
-          if (d && d.health) render(d.health)
+          if (d && d.health) render(d.health, d)
           if (d && d.regFix && d.regFix.note && hint) hint.textContent = d.regFix.note
         } catch { /* ignore */ } finally { busy = false }
       }))
     }
-    row.appendChild(btn('导出诊断', async () => {
+    row.appendChild(btn(_tr('ui.ctrl.export'), async () => {
       try {
         const d = await getJson(EXPORT_ROUTE, { method: 'POST' })
         const text = (d && d.text) || ''
-        if (text && copyText(text)) { if (hint) hint.textContent = '诊断已复制到剪贴板，直接粘给作者即可' }
+        if (text && copyText(text)) { if (hint) hint.textContent = _tr('ui.diag.copied') }
       } catch { /* ignore */ }
     }))
-    row.appendChild(btn('报告问题', async () => {
+    row.appendChild(btn(_tr('ui.ctrl.report'), async () => {
       try {
         const d = await getJson(REPORT_PATH, { method: 'POST' })
         if (d && d.url) {
           try { window.open(d.url, '_blank', 'noopener') } catch { /* ignore */ }
-          if (hint) hint.textContent = '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）'
-        }
+          if (hint) hint.textContent = _tr('ui.diag.reportOpened') }
       } catch { /* ignore */ }
     }))
     box.appendChild(row)
@@ -450,7 +1891,7 @@ function mountHealthBanner() {
     if (typeof document !== 'undefined' && document.hidden) return
     try {
       const d = await getJson(STATUS_ROUTE, { headers: { accept: 'application/json' } })
-      if (d && d.health) render(d.health)
+      if (d && d.health) render(d.health, d)
     } catch { /* 一次网络失败不该弹任何东西 */ }
   }
 
@@ -460,8 +1901,19 @@ function mountHealthBanner() {
   const onVis = () => { if (!document.hidden) void poll() }
   try { window.addEventListener('focus', onFocus) } catch { /* ignore */ }
   try { document.addEventListener('visibilitychange', onVis) } catch { /* ignore */ }
+  // 语言变化时重挂横幅（按钮标签是建节点时写死的）：有错误态就删掉旧盒子按新语言重建
+  let localeNotify = null
+  try {
+    if (typeof uiLocaleListeners !== 'undefined' && uiLocaleListeners && typeof uiLocaleListeners.add === 'function') {
+      localeNotify = () => {
+        if (lastHealth && lastHealth.level === 'error') { remove(); try { render(lastHealth, lastPayload) } catch { /* ignore */ } }
+      }
+      uiLocaleListeners.add(localeNotify)
+    }
+  } catch { /* ignore */ }
 
   return () => {
+    try { if (localeNotify && typeof uiLocaleListeners !== 'undefined' && uiLocaleListeners && typeof uiLocaleListeners.delete === 'function') uiLocaleListeners.delete(localeNotify) } catch { /* ignore */ }
     try { clearTimeout(timer) } catch { /* ignore */ }
     try { clearInterval(interval) } catch { /* ignore */ }
     try { window.removeEventListener('focus', onFocus) } catch { /* ignore */ }
@@ -473,15 +1925,21 @@ function mountHealthBanner() {
 // 自检结论的配色：绿=能用、黄=能用但有缺陷、红=不能用
 function selfCheckColor(sc) {
   if (!sc) return 'inherit'
-  const level = (sc.health && sc.health.level) || sc.level || 'ok'
+  const level = (sc.health && sc.health.level) || sc.level || 'warn'
   if (level === 'ok') return 'var(--dsw-alias-state-success-primary,#1a7f37)'
   if (level === 'warn') return 'var(--dsw-alias-state-warn-primary,#b26a00)'
   return 'var(--dsw-alias-state-error-primary,#c62828)'
 }
 const SOUND_LABELS = {
-  'Notification.Default': '默认', 'Notification.IM': '消息', 'Notification.Mail': '邮件',
-  'Notification.Reminder': '提醒', 'Notification.LoopingCall': '循环来电', 'Notification.LoopingAlarm': '循环闹钟',
-  'Notification.LoopingAlarm2': '循环闹钟2', 'Notification.LoopingCall2': '循环来电2', 'None': '静音',
+  get 'Notification.Default'() { return tUi('ui.sound.default') },
+  get 'Notification.IM'() { return tUi('ui.sound.im') },
+  get 'Notification.Mail'() { return tUi('ui.sound.mail') },
+  get 'Notification.Reminder'() { return tUi('ui.sound.reminder') },
+  get 'Notification.LoopingCall'() { return tUi('ui.sound.loopingCall') },
+  get 'Notification.LoopingAlarm'() { return tUi('ui.sound.loopingAlarm') },
+  get 'Notification.LoopingAlarm2'() { return tUi('ui.sound.loopingAlarm2') },
+  get 'Notification.LoopingCall2'() { return tUi('ui.sound.loopingCall2') },
+  get 'None'() { return tUi('ui.sound.none') },
 }
 
 // 试听：在下拉里选中某个音效时让它立刻响一次，用户不用等真的通知才知道是什么声音。
@@ -493,7 +1951,7 @@ function previewSound(sound) {
 }
 
 window.__ModuleLoader__.load({
-  id: 'dsh-notification-focus',
+  id: '@local/dsh-notification',
   factory(require) {
     cdiag('factory called')
     // React 是宿主静态 seed，try/catch 防御；失败不影响焦点/静音等核心功能。
@@ -547,7 +2005,7 @@ window.__ModuleLoader__.load({
         style.id = SETTINGS_CSS_ID
       }
       style.textContent = `
-.dshnotify-wrap{display:flex;flex-direction:column;gap:12px;max-width:760px;color:var(--dsw-alias-label-primary,#0f1115);font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Hiragino Sans GB","Segoe UI",Arial,sans-serif;font-synthesis-weight:none}
+.dshnotify-wrap{display:flex;flex-direction:column;gap:12px;max-width:760px;color:var(--dsw-alias-label-primary,#0f1115);font-family:"Microsoft YaHei UI","Microsoft YaHei","Yu Gothic UI","Hiragino Kaku Gothic ProN","Malgun Gothic","PingFang SC","Hiragino Sans GB","Segoe UI",Arial,sans-serif;font-synthesis-weight:none}
 /* 兼容旧 DSH 构建：0.2.2 起主题层已把 colorScheme 写到根元素，原生弹层自动深色；
    早期构建没写，这里在插件作用域内兜底（当前版本同值，无副作用）。
    0.5.12 起两处下拉已改自绘（.dshnotify-menu 全走主题 token），这条兜底只剩 time 等原生控件需要。 */
@@ -575,16 +2033,22 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 .dshnotify-option-current{color:var(--dsw-alias-state-business-primary,#4176e6)}
 .dshnotify-option-check{flex:none;width:12px;font-size:11px;line-height:1;color:var(--dsw-alias-state-business-primary,#4176e6)}
 .dshnotify-option-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dshnotify-save{height:34px;padding:0 16px;border:none;border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-state-business-primary,#4176e6);color:var(--dsw-alias-label-primary-foreground,#fff);font:inherit;font-size:13px;font-weight:400;cursor:pointer}
+.dshnotify-save{height:34px;padding:0 16px;border:.5px solid transparent;border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-base,#fff);font:inherit;font-size:13px;font-weight:400;cursor:pointer;white-space:nowrap}
 .dshnotify-save:hover{filter:brightness(1.08)}
 .dshnotify-save:disabled{opacity:.55;cursor:default}
 .dshnotify-save:disabled:hover{filter:none}
+/* 状态行动作按钮用次级样式（评审）：浅色白底描边、深色层底亮字，避免一排高对比蓝按钮；主 CTA（示例提醒的发送）仍用默认蓝 */
+.dshnotify-save-plain{background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16))}
+.dshnotify-save-plain:hover{filter:none;background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}
+/* 健康状态小圆点：颜色只落在圆点上，正文用中性的次级文字色（评审：整段绿字太刺眼） */
+.dshnotify-statusdot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px}
 .dshnotify-note{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#81858c)}
 /* 2026-11-30 P2：保存反馈条提到 wrap 顶层（sticky top）。旧写法挂在 flex 行里，包含块只有行高，sticky 无效。 */
 .dshnotify-savebar{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:8px;min-height:28px;padding:6px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2,#fff);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b);box-shadow:0 1px 0 var(--dsw-alias-border-l2,rgba(0,0,0,.06))}
 /* 插件详情页内嵌表单挂在 bg-base 页面上（深色 #151517），保存条跟随该表面；全局设置页用上面的 bg-layer-2（深色 #2C2C2E）。两者都必须不透明，sticky 才能挡住滚动内容。 */
 .dshnotify-savebar-base{background:var(--dsw-alias-bg-base,#fff)}
 .dshnotify-savebar-error{color:var(--dsw-alias-state-error-primary,#c62828);background:rgba(198,40,40,.06)}
+.dshnotify-savebar-retry{height:24px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:6px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
 .dshnotify-inline-error{font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary,#c62828)}
 .dshnotify-inline-warn{font-size:12px;line-height:18px;color:var(--dsw-alias-state-warn-primary,#b26a00)}
 .dshnotify-search{flex:1;min-width:0;height:32px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);font:inherit;font-size:13px;color:var(--dsw-alias-label-primary,#0f1115)}
@@ -595,6 +2059,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 .dshnotify-risk{font-size:11px;line-height:16px;color:var(--dsw-alias-state-warn-primary,#b26a00);opacity:.9}
 .dshnotify-wsgroup{display:flex;align-items:center;gap:8px;min-height:28px;padding:8px 0 2px;border-bottom:2px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));cursor:pointer;font-size:14px;font-weight:400;line-height:22px;color:var(--dsw-alias-label-primary,#0f1115)}
 .dshnotify-wsgroup-open{border-bottom:none;padding-bottom:0}
+.dshnotify-wsgroup-open + .dshnotify-mute-row{padding-top:8px}
 .dshnotify-mute-row{position:relative;padding-left:20px}
 /* 子会话之间细线；每组最后一项用粗线分隔下一个工作区 */
 .dshnotify-mute-row:not(.dshnotify-mute-row-last)::after{content:"";position:absolute;left:20px;right:0;bottom:0;height:1px;background:var(--dsw-alias-border-l3,rgba(0,0,0,.06))}
@@ -630,7 +2095,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       const i = Math.max(t.lastIndexOf('/'), t.lastIndexOf('\\'))
       return t.slice(i + 1)
     }
-    const MUTE_EXPANDED_KEY = 'dsh-notification.mute-expanded'
+    // v2：评审后改为默认全折叠的一次性重置（旧展开记忆不再带入），之后展开状态重新记忆
+    const MUTE_EXPANDED_KEY = 'dsh-notification.mute-expanded.v2'
     function readMuteExpanded() {
       try {
         const raw = window.localStorage.getItem(MUTE_EXPANDED_KEY)
@@ -727,8 +2193,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       // 工作区之间的顺序 = DSH 自己的 items 数组顺序（Host 持久化顺序），不按标题重排
       for (const ws of items) {
         const key = ws.workspaceId || ws.title || ''
-        const workspace = (typeof ws.title === 'string' && ws.title && ws.title !== 'default-workspace')
-          ? ws.title : (baseNameOf(ws.path) || '工作区')
+        const workspace = ws.title === 'default-workspace' ? tUi('ui.mute.defaultWs')
+          : ((typeof ws.title === 'string' && ws.title) ? ws.title : (baseNameOf(ws.path) || tUi('ui.mute.wsFallback')))
         let ids = Array.isArray(ws.sessionIds) ? ws.sessionIds.slice() : []
         if (manual) {
           const saved = Array.isArray(manualOrders[ws.workspaceId]) ? manualOrders[ws.workspaceId] : []
@@ -757,31 +2223,30 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           sessions.push({
             id,
             title: typeof s.title === 'string' && s.title.trim() ? s.title.trim()
-              : (typeof s.displayTitle === 'string' && s.displayTitle && s.displayTitle !== s.id ? s.displayTitle : '未命名对话'),
+              : (typeof s.displayTitle === 'string' && s.displayTitle && s.displayTitle !== s.id ? s.displayTitle : tUi('ui.mute.untitled')),
             current: id === currentId,
           })
         }
         // 没有可见会话的工作区不渲染（避免「共 0 个对话」的空分组）
         if (sessions.length) groups.push({ key, workspace, sessions, containsCurrent: sessions.some(s => s.current) })
       }
-      // 没有归属工作区的会话放最后，同样按 DSH 默认 recency 排
+      // 没有归属工作区的会话统一放进单个「未分组」组（与 DSH 侧边栏一致，评审 2026-12-15）：
+      // 不再按 cwd 目录名另起伪分组——那会和真实工作区重名（如第二个 christmas-gift）、
+      // 且整组静默盖不住它们。工作区服务不可用时全部会话走这里，同样只进未分组。
       const strayIds = recency(Object.keys(byId).filter(id => !accounted.has(id)))
-      // 工作区服务不可用时，回退按会话 cwd 的目录名分组（DSH 源码的 workspaceLabel 做法）
-      const strayGroups = new Map()
+      const ungrouped = []
       for (const id of strayIds) {
         const s = byId[id]
         if (!s || archived.has(id) || s.origin === 'subagent' || (s.blank === true && id !== currentId)) continue
-        const label = baseNameOf(s.cwd) || '未分组'
-        if (!strayGroups.has(label)) strayGroups.set(label, [])
-        strayGroups.get(label).push({
+        ungrouped.push({
           id,
           title: typeof s.title === 'string' && s.title.trim() ? s.title.trim()
-            : (typeof s.displayTitle === 'string' && s.displayTitle && s.displayTitle !== s.id ? s.displayTitle : '未命名对话'),
+            : (typeof s.displayTitle === 'string' && s.displayTitle && s.displayTitle !== s.id ? s.displayTitle : tUi('ui.mute.untitled')),
           current: id === currentId,
         })
       }
-      for (const [label, sessions] of strayGroups) {
-        groups.push({ key: 'stray-' + label, workspace: label, sessions, containsCurrent: sessions.some(s => s.current) })
+      if (ungrouped.length) {
+        groups.push({ key: 'stray-ungrouped', workspace: tUi('ui.mute.ungrouped'), sessions: ungrouped, containsCurrent: ungrouped.some(s => s.current) })
       }
       // 不在源头截断：先交给搜索过滤，渲染时再限制显示条数并提示（US-2 P2）
       return groups
@@ -793,7 +2258,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
     // （深色 = --dsw-alias-bg-base #151517）上。保存条跟随入口表面，避免深色下出现偏亮横带。
     function SettingsView(props = {}) {
       const surface = props && props.surface === 'base' ? 'base' : 'panel'
-      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], mutedSessions: [], respectSystemDnd: false, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, muteFilter: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null })
+      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], historyReadFailed: false, settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null })
       // D2（2026-11-30 发版前复核）：请求生命周期按动作管理，不再共用一个 busy 槽位。
       // inflightRef 是同步镜像（setState 异步：同一 tick 连点也要被挡）；watchdogRef 每个 kind 一个，
       // 只清自己的计时器；完成/超时都走 finishInflight(kind) → withoutInflight(只删自己)。
@@ -818,7 +2283,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         clearWatchdog(kind)
         watchdogRef.current[kind] = setTimeout(() => {
           delete watchdogRef.current[kind]
-          if (inflightRef.current[kind]) finishInflight(kind, { saveError: timeoutMsg || '操作超时，请重试' })
+          if (inflightRef.current[kind]) finishInflight(kind, { saveError: timeoutMsg || tUi('ui.timeout.op') })
         }, timeoutMs)
         return true
       }
@@ -833,9 +2298,10 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       const feedbackTimer = React.useRef(null) // 保存成功反馈 2.5s 自动隐
       const graceNoticeTimer = React.useRef(null) // 审批秒数超界提示 2.5s 自动隐
       const timeNoticeTimer = React.useRef(null) // 静音时段非法输入提示 4s 自动隐
+      const snoozeTimer = React.useRef(null) // 临时静音到期自动刷新（到期后 +1s 重渲染，卸载必清）
       const showTimeNotice = (raw) => {
         if (timeNoticeTimer.current) clearTimeout(timeNoticeTimer.current)
-        setState(s => ({ ...s, timeNotice: '「' + raw + '」不是有效的时间，请填写 HH:mm（如 08:30）' }))
+        setState(s => ({ ...s, timeNotice: tUi('ui.time.invalid', { raw }) }))
         timeNoticeTimer.current = setTimeout(() => {
           if (!aliveFlag.current) return
           setState(s => (s.timeNotice ? { ...s, timeNotice: '' } : s))
@@ -858,8 +2324,17 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         if (feedbackTimer.current) clearTimeout(feedbackTimer.current)
         if (graceNoticeTimer.current) clearTimeout(graceNoticeTimer.current)
         if (timeNoticeTimer.current) clearTimeout(timeNoticeTimer.current)
+        if (snoozeTimer.current) { clearTimeout(snoozeTimer.current); snoozeTimer.current = null }
         for (const t of Object.values(watchdogRef.current)) { try { clearTimeout(t) } catch { /* ignore */ } }
         watchdogRef.current = {}
+      }, [])
+      // 语言变化（DSH 全局切换 / 设置里改语言）→ 版本号 +1 触发重渲染；文案全走 tUi 现查
+      React.useEffect(() => {
+        const onLocale = () => {
+          if (aliveFlag.current) setState(s => ({ ...s, uiLocaleVersion: (s.uiLocaleVersion || 0) + 1 }))
+        }
+        try { uiLocaleListeners.add(onLocale) } catch { /* ignore */ }
+        return () => { try { uiLocaleListeners.delete(onLocale) } catch { /* ignore */ } }
       }, [])
       // 2026-11-30 P2：保存成功的反馈 2.5 秒后自动隐；失败（saveError）常驻到下次成功。
       // 只清"当时那条"：期间出现新提示时不误清（比对字符串）。
@@ -873,6 +2348,18 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         }, 2500)
         return () => { if (feedbackTimer.current) clearTimeout(feedbackTimer.current) }
       }, [state.autoStatus, state.saveError])
+      // 临时静音行自动到期：剩余 >0 时在到期后 +1s 触发重渲染（行随 Date.now 判断自行消失），卸载/切换时清定时器
+      React.useEffect(() => {
+        const until = state.snoozeUntil
+        if (!until || until <= Date.now()) return undefined
+        if (snoozeTimer.current) clearTimeout(snoozeTimer.current)
+        snoozeTimer.current = setTimeout(() => {
+          snoozeTimer.current = null
+          if (!aliveFlag.current) return
+          setState(s => (s.snoozeUntil === until ? { ...s, snoozeUntil: 0 } : s))
+        }, Math.max(0, until - Date.now()) + 1000)
+        return () => { if (snoozeTimer.current) { clearTimeout(snoozeTimer.current); snoozeTimer.current = null } }
+      }, [state.snoozeUntil])
       React.useEffect(() => {
         injectSettingsCss()
         let alive = true
@@ -889,7 +2376,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           .then(d => {
             if (!alive) return
             // Host 路由缺失（插件 Host 没加载 / DSH 接口不兼容）时不能永远停在「加载中…」
-            if (!d) { setState(s => ({ ...s, loading: false, saveError: '设置接口不可用（Host 未加载或 DSH 接口不兼容），请完全重启 DSH 后重试' })); return }
+            if (!d) { setState(s => ({ ...s, loading: false, saveError: tUi('ui.err.configUnavailable') })); return }
             setState(s => {
             const merged = {
             ...s,
@@ -903,16 +2390,19 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             historyEnabled: d.historyEnabled !== false,
             // B5 系统免打扰静音：Host 只回 boolean；字段缺失/旧 Host → 默认关（fail-open）
             respectSystemDnd: d.respectSystemDnd === true,
+            language: normalizeUiLanguage(d.language),
             // 🔔 免打扰列表随配置一起读回；合并式 setState 不能丢掉 voices/historyItems
             mutedSessions: Array.isArray(d.mutedSessions) ? d.mutedSessions : (Array.isArray(s.mutedSessions) ? s.mutedSessions : []),
             // B10：Host 最近一次读设置文件失败时会带可选字段 settingsLoadFailure → 显示常驻提示；
             // 字段缺失（正常读/已重建）时清掉旧提示。
             settingsLoadFailure: (d.settingsLoadFailure && typeof d.settingsLoadFailure.reason === 'string')
               ? { reason: d.settingsLoadFailure.reason, at: Number(d.settingsLoadFailure.at) || 0 } : null,
+            settingsApplyFailed: d.settingsApplyFailed === true,
+            firstRunWriteFailed: d.firstRunWriteFailed === true,
             voices: Array.isArray(s.voices) ? s.voices : [],
             historyItems: Array.isArray(s.historyItems) ? s.historyItems : [],
             // 用户已在 GET 返回前改过这些字段，保留本地值（typesMode 与 types 必须一起保留，否则语义错位）
-            ...(dirtyRef.current ? { types: s.types, typesMode: s.typesMode, mutedSessions: s.mutedSessions } : {}),
+            ...(dirtyRef.current ? { types: s.types, typesMode: s.typesMode, mutedSessions: s.mutedSessions, language: s.language } : {}),
             loading: false, saved: false,
             }
             // 以磁盘值为自动保存基线，避免刚加载完就回写一次
@@ -921,6 +2411,11 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             autoSaveRef.current.ready = true
             return merged
             })
+            if (!dirtyRef.current) {
+              try { uiManualLanguage = normalizeUiLanguage(d.language); refreshUiEffectiveLocale() } catch { /* ignore */ }
+            }
+            // 配置 GET 完成 = Host 确证活着：force 补报一次生效语言（apply 时上报可能失败或被去重）
+            try { reportLanguageEffective(true) } catch { /* ignore */ }
           })
           .catch(() => { if (alive) setState(s => {
             baselineRef.current = configFields(s)
@@ -934,7 +2429,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           .catch(() => {})
         void fetch(HISTORY_ROUTE, { headers: { accept: 'application/json' } })
           .then(r => r.ok ? r.json() : null)
-          .then(d => { if (alive && d && Array.isArray(d.items)) setState(s => ({ ...s, historyItems: d.items })) })
+          .then(d => { if (alive && d && Array.isArray(d.items)) setState(s => ({ ...s, historyItems: d.items, historyReadFailed: d.readFailed === true })) })
           .catch(() => {})
         // 临时静音可见性（死角审查 P3-7）：snooze 会随设置落盘、重启保留至到期，
         // 过去设置页只字不提，用户看到总开关开着却全程静默。挂载时读一次截止时间并显示。
@@ -956,6 +2451,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         ttsEnabled: s.ttsEnabled, ttsVoice: s.ttsVoice, customSounds: s.customSounds,
         historyEnabled: s.historyEnabled, mutedSessions: s.mutedSessions,
         respectSystemDnd: s.respectSystemDnd,
+        language: normalizeUiLanguage(s.language),
       })
       const configSignature = (s) => JSON.stringify(configFields(s))
       const baselineRef = React.useRef(null)
@@ -1058,9 +2554,9 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
               baselineRef.current = mergedBase
               autoSaveRef.current.last = configSignature(stateRef.current)
             }
-            const warnText = (d && Array.isArray(d.warnings) && d.warnings.length) ? d.warnings.join('；') : ''
+            const warnText = (d && Array.isArray(d.warnings) && d.warnings.length) ? d.warnings.join(tUi('ui.save.warnSep')) : ''
             if (!persisted) {
-              setState(s => ({ ...s, saved: false, previewNote: warnText || s.previewNote, saveError: '设置没能写入磁盘（权限或空间不足），重启后可能丢失' }))
+              setState(s => ({ ...s, saved: false, previewNote: warnText || s.previewNote, saveError: tUi('ui.err.savePersist') }))
             } else {
               // types 和 typesMode 总是一起变，提示里只显示一次"提醒类型"
               const labels = [...new Set(keys.map(k => FIELD_LABELS[k] || k))]
@@ -1068,21 +2564,29 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                 // B10：保存成功 = 配置文件已重建，Host 不再返回 settingsLoadFailure → 提示随之消失
                 settingsLoadFailure: (d && d.settingsLoadFailure && typeof d.settingsLoadFailure.reason === 'string')
                   ? { reason: d.settingsLoadFailure.reason, at: Number(d.settingsLoadFailure.at) || 0 } : null,
-                autoStatus: '已保存 ' + labels.join('、') + ' @ ' + new Date().toLocaleTimeString() }))
+                settingsApplyFailed: !!(d && d.settingsApplyFailed === true),
+                firstRunWriteFailed: !!(d && d.firstRunWriteFailed === true),
+                autoStatus: tUi('ui.savebar.saved', { fields: labels.join(tUi('ui.save.fieldsSep')), at: fmtUiTime(new Date()) }) }))
             }
             // 🔴 审计 #5：空闲提醒的开关/阈值只在页面加载时读过一次，改了不生效（等于默认失效）。
             //    保存成功后广播一个本地事件，让焦点上报那半边立刻重读 config。
             try { window.dispatchEvent(new window.Event('dsh-notification:config-saved')) } catch { /* ignore */ }
+            // 语言设置保存后重新解析生效语言并上报（languageEffective 只上报、不进普通保存的落盘字段混杂）
+            if (keys.includes('language')) {
+              try { uiManualLanguage = normalizeUiLanguage(stateRef.current.language); refreshUiEffectiveLocale({ forceReport: true }) } catch { /* ignore */ }
+            }
             // 总开关切换后状态行必须立刻跟上：Host 健康文案按当前 enabled 实时计算，
             // 不重查就会出现「开关开着、状态行却说已关闭」的矛盾（2026-12-11 体验官 P2）。
-            if (keys.includes('enabled')) {
+            // 「系统免打扰时静音」同理（红队 B5）：它决定 DND watcher 是否启动，
+            // 不重查状态行会一直显示「系统免打扰门控：关」。
+            if (keys.includes('enabled') || keys.includes('respectSystemDnd') || keys.includes('language')) {
               void fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
                 .then(r => r.ok ? r.json() : null)
                 .then(d => { if (d) setState(s => ({ ...s, selfCheck: d })) })
                 .catch(() => {})
             }
           })
-          .catch(() => setState(s => ({ ...s, saved: false, saveError: '保存失败，请重试', autoStatus: '保存失败' })))
+          .catch(() => setState(s => ({ ...s, saved: false, saveError: tUi('ui.err.save'), autoStatus: tUi('ui.err.saveStatusFailed') })))
       }
       React.useEffect(() => {
         if (!autoSaveRef.current.ready) return
@@ -1113,10 +2617,10 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           if (!r.ok) throw new Error('HTTP ' + r.status)
           return r.json().catch(() => ({}))
         }).then(d => {
-          const warnText = (d && Array.isArray(d.warnings) && d.warnings.length) ? d.warnings.join('；') : ''
+          const warnText = (d && Array.isArray(d.warnings) && d.warnings.length) ? d.warnings.join(tUi('ui.save.warnSep')) : ''
           // 死角审查 P3：写盘失败不能当成功——不推进基线、不清错，自动保存/重试按钮还能补发
           if (d && d.persisted === false) {
-            setState(s => ({ ...s, previewNote: warnText || s.previewNote, saveError: '自定义音效没能写入磁盘（权限或空间不足），重启后可能丢失' }))
+            setState(s => ({ ...s, previewNote: warnText || s.previewNote, saveError: tUi('ui.err.customPersist') }))
             return
           }
           // 推进基线（按差量合并，空串删键）：下一次自动保存的 diff 以这里为起点
@@ -1129,8 +2633,10 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           // B10：写盘成功 = 配置文件已重建，Host 不再返回 settingsLoadFailure → 提示随其他保存路径一起清掉
           setState(s => ({ ...s, saveError: '', previewNote: warnText || s.previewNote,
             settingsLoadFailure: (d && d.settingsLoadFailure && typeof d.settingsLoadFailure.reason === 'string')
-              ? { reason: d.settingsLoadFailure.reason, at: Number(d.settingsLoadFailure.at) || 0 } : null }))
-        }).catch(() => setState(s => ({ ...s, saveError: '自定义音效保存失败，请重试' })))
+              ? { reason: d.settingsLoadFailure.reason, at: Number(d.settingsLoadFailure.at) || 0 } : null,
+            settingsApplyFailed: !!(d && d.settingsApplyFailed === true),
+            firstRunWriteFailed: !!(d && d.firstRunWriteFailed === true) }))
+        }).catch(() => setState(s => ({ ...s, saveError: tUi('ui.err.custom') })))
       }
       // 铃铛是即时开关：点一下就写盘，否则图标变了但通知照弹。
       // 死角审查 P2：只发相对基线的增删差量，整表发会覆盖另一实例刚加的免打扰。
@@ -1155,7 +2661,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         }).then(d => {
           // 写盘失败不推进基线、不清错：之后自动保存仍会按差量补发
           if (d && d.persisted === false) {
-            setState(s => ({ ...s, saveError: '免打扰设置没能写入磁盘（权限或空间不足），重启后可能丢失' }))
+            setState(s => ({ ...s, saveError: tUi('ui.err.mutedPersist') }))
             return
           }
           try {
@@ -1168,11 +2674,59 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           // B10：写盘成功时同样清掉设置文件读取失败提示（Host 已完成重建）
           setState(s => ({
             ...s,
-            ...(s.saveError && s.saveError.indexOf('免打扰') >= 0 ? { saveError: '' } : {}),
+            ...(([STRINGS_UI.zh['ui.err.mutedPersist'], STRINGS_UI.en['ui.err.mutedPersist'], STRINGS_UI.zh['ui.err.muted'], STRINGS_UI.en['ui.err.muted']].includes(s.saveError)) ? { saveError: '' } : {}),
             settingsLoadFailure: (d && d.settingsLoadFailure && typeof d.settingsLoadFailure.reason === 'string')
               ? { reason: d.settingsLoadFailure.reason, at: Number(d.settingsLoadFailure.at) || 0 } : null,
+            settingsApplyFailed: !!(d && d.settingsApplyFailed === true),
+            firstRunWriteFailed: !!(d && d.firstRunWriteFailed === true),
           }))
-        }).catch(() => setState(s => ({ ...s, saveError: '免打扰设置保存失败，请重试' })))
+        }).catch(() => setState(s => ({ ...s, saveError: tUi('ui.err.muted') })))
+      }
+      // Tier-1 工作区整组静默：一键增删整组会话，走同一 saveMuted 差量通道（基线差量防双开覆盖）
+      // 红队 B1：Host 侧上限 200（state-store MAX_MUTED_SESSIONS）。旧实现先加再 slice，
+      // 满额时新增项被静默丢弃（点了没反应）；单组 >200 时永远到不了“全静默”，无法恢复（死锁）。
+      function toggleGroupMute(sessions, tFn) {
+        const _zh = {
+          'ui.mute.fullRestore': '静音列表已满（最多 200 个会话），已改为恢复本组',
+          'ui.mute.fullBlock': '静音列表已满（最多 200 个会话），请先恢复其他会话',
+          'ui.mute.fullPartial': '静音列表已满（最多 200 个会话），本组只静默了 {n} 个',
+        }
+        const _tr = (key, params) => {
+          if (typeof tFn === 'function') return tFn(key, params)
+          if (typeof tUi === 'function') return tUi(key, params)
+          let s = _zh[key] || key
+          if (params) { for (const pk of Object.keys(params)) { const pv = params[pk]; if (pv !== undefined && pv !== null) s = s.split('{' + pk + '}').join(String(pv)) } }
+          return s
+        }
+        const MUTED_SESSIONS_CAP = 200 // 与 Host state-store MAX_MUTED_SESSIONS 一致
+        const ids = (Array.isArray(sessions) ? sessions : []).map((s) => s && s.id).filter(Boolean)
+        if (!ids.length) return
+        setState(prev => {
+          const next = new Set(Array.isArray(prev.mutedSessions) ? prev.mutedSessions : [])
+          const allMutedNow = ids.every((id) => next.has(id))
+          let notice = ''
+          if (allMutedNow) {
+            ids.forEach((id) => next.delete(id))
+          } else {
+            const room = Math.max(0, MUTED_SESSIONS_CAP - next.size)
+            const missing = ids.filter((id) => !next.has(id))
+            if (room <= 0) {
+              // 无空位：若本组已有部分静默，本次点击改为恢复整组（唯一出口，防死锁）。
+              if (ids.some((id) => next.has(id))) {
+                ids.forEach((id) => next.delete(id))
+                notice = _tr('ui.mute.fullRestore')
+              } else {
+                notice = _tr('ui.mute.fullBlock')
+              }
+            } else {
+              missing.slice(0, room).forEach((id) => next.add(id))
+              if (missing.length > room) notice = _tr('ui.mute.fullPartial', { n: room })
+            }
+          }
+          const list = [...next].slice(0, MUTED_SESSIONS_CAP)
+          saveMuted(list)
+          return { ...prev, mutedSessions: list, muteNotice: notice }
+        })
       }
       // D4（2026-11-30 发版前复核）：历史列表原来只在挂载时拉一次，点「发送测试」成功写进了历史，
       // 界面却还显示"还没有通知记录。发生通知后会在这里看到…" —— 空态在骗人。测试成功后重拉一次。
@@ -1181,7 +2735,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           .then(r => r.ok ? r.json() : null)
           .then(d => {
             if (!aliveFlag.current) return
-            if (d && Array.isArray(d.items)) setState(s => ({ ...s, historyItems: d.items }))
+            if (d && Array.isArray(d.items)) setState(s => ({ ...s, historyItems: d.items, historyReadFailed: d.readFailed === true }))
           })
           .catch(() => {})
       }
@@ -1215,25 +2769,42 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           }
         }
       }
-      if (state.loading) return h('div', { className: 'dshnotify-note' }, '加载中…')
+      if (state.loading) return h('div', { className: 'dshnotify-note' }, tUi('ui.loading'))
       // ── 自绘下拉（issue #1 第 ② 点：深色下原生 select 弹层白底 + 近白字）──────────────
       // Chromium/Electron 的原生 select 弹层是操作系统原生菜单，只跟 nativeTheme 走，
       // 页面 CSS / color-scheme 都改不动 → 唯一可靠修法是换成组件内自绘下拉。
       // 状态沿用 SettingsView 现有 state（openSelect / selectActive），不新增子组件或 hooks。
       const TTS_SELECT = 'tts'
+      const LANG_SELECT = 'language'
       const chooseSound = (kind, sound) => {
         // 试听/静音选择给一行可见反馈（体验官 P3-3：以前选中后界面无任何变化）
-        const note = sound === 'None' ? '已选「静音」：该类通知不发声' : '已试听：' + (SOUND_LABELS[sound] || sound)
+        const note = sound === 'None' ? tUi('ui.preview.muted') : tUi('ui.preview.listened', { label: SOUND_LABELS[sound] || sound })
         setState(s => ({ ...s, sounds: { ...s.sounds, [kind]: sound }, openSelect: null, saved: false, previewNote: note }))
         previewSound(sound) // 选中即试听，和原生下拉时的行为一致
       }
-      const chooseVoice = (voice) => setState(s => ({ ...s, ttsVoice: voice, openSelect: null, saved: false, previewNote: '已保存播报音色：' + (voice || '系统默认') }))
-      const commitSelect = (key, value) => { if (key === TTS_SELECT) chooseVoice(value); else chooseSound(key, value) }
-      // 选项来自现有数据源：提示音 = state.choices + SOUND_LABELS；TTS = 系统默认 + state.voices
+      const chooseVoice = (voice) => setState(s => ({ ...s, ttsVoice: voice, openSelect: null, saved: false, previewNote: tUi('ui.voice.saved', { voice: voice || tUi('ui.voice.systemDefault') }) }))
+      const chooseLanguage = (lang) => {
+        const v = normalizeUiLanguage(lang)
+        uiManualLanguage = v
+        refreshUiEffectiveLocale()
+        setState(s => ({ ...s, language: v, openSelect: null, saved: false }))
+      }
+      const commitSelect = (key, value) => { if (key === TTS_SELECT) chooseVoice(value); else if (key === LANG_SELECT) chooseLanguage(value); else chooseSound(key, value) }
+      // 选项来自现有数据源：提示音 = state.choices + SOUND_LABELS；TTS = 系统默认 + state.voices；语言 = auto + 六语
       const selectOptions = (key) => key === TTS_SELECT
-        ? [{ value: '', label: '系统默认' }].concat(state.voices.map(v => ({ value: v, label: v })))
-        : state.choices.map(c => ({ value: c, label: SOUND_LABELS[c] || c }))
-      const selectValue = (key) => key === TTS_SELECT ? (state.ttsVoice || '') : (state.sounds[key] || 'Notification.IM')
+        ? [{ value: '', label: tUi('ui.voice.systemDefault') }].concat(state.voices.map(v => ({ value: v, label: v })))
+        : key === LANG_SELECT
+          ? [
+            { value: 'auto', label: tUi('ui.lang.auto') },
+            { value: 'zh', label: tUi('ui.lang.name.zh') },
+            { value: 'en', label: tUi('ui.lang.name.en') },
+            { value: 'zh-Hant', label: tUi('ui.lang.name.zhHant') },
+            { value: 'ja', label: tUi('ui.lang.name.ja') },
+            { value: 'ru', label: tUi('ui.lang.name.ru') },
+            { value: 'ko', label: tUi('ui.lang.name.ko') },
+          ]
+          : state.choices.map(c => ({ value: c, label: SOUND_LABELS[c] || c }))
+      const selectValue = (key) => key === TTS_SELECT ? (state.ttsVoice || '') : key === LANG_SELECT ? normalizeUiLanguage(state.language) : (state.sounds[key] || 'Notification.IM')
       const selectActiveIndex = (key) => {
         const options = selectOptions(key)
         const i = options.findIndex(o => o.value === selectValue(key))
@@ -1345,7 +2916,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             'aria-expanded': open ? 'true' : 'false',
             'aria-controls': open ? listId : undefined,
             'aria-activedescendant': open ? listId + '-' + state.selectActive : undefined,
-            'aria-label': opts.label || '选择',
+            'aria-label': opts.label || tUi('ui.select.defaultLabel'),
             disabled,
             style: disabled ? { opacity: 0.55, cursor: 'default' } : undefined,
             onClick: (e) => {
@@ -1363,7 +2934,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             className: 'dshnotify-menu' + (state.selectFlipUp ? ' dshnotify-menu-up' : ''),
             role: 'listbox',
             id: listId,
-            'aria-label': opts.label || '选择',
+            'aria-label': opts.label || tUi('ui.select.defaultLabel'),
             style: state.selectMenuMaxH ? { maxHeight: state.selectMenuMaxH + 'px' } : undefined,
           },
             ...options.map((o, i) => h('button', {
@@ -1392,6 +2963,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       const installToken = installDismissToken(state.selfCheck && state.selfCheck.install)
       const showInstall = Boolean(state.enabled && state.selfCheck && state.selfCheck.install &&
         (installToken ? state.installDismissed !== installToken : true))
+      const histFiltered = filterHistoryItems(state.historyItems, state.historyKindFilter, state.historyQuery)
+      const histFiltering = (state.historyKindFilter && state.historyKindFilter !== 'all') || String(state.historyQuery || '').trim().length > 0
       return h('div', { className: 'dshnotify-wrap' },
         // 2026-11-30 P2：保存反馈条搬到 wrap 顶层 sticky（旧位置在 flex 行里，sticky 无包含块高度 = 实际不粘）。
         // 三态：失败红字常驻 → 成功灰字 2.5s 自动回默认 → 默认"设置改动会自动保存"。
@@ -1399,10 +2972,11 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           className: 'dshnotify-savebar' + (surface === 'base' ? ' dshnotify-savebar-base' : '') +
             (state.saveError ? ' dshnotify-savebar-error' : ''),
           role: 'status',
-        }, state.saveError || state.stickyNote || state.autoStatus || '设置改动会自动保存',
+        }, state.saveError || state.stickyNote || state.autoStatus || tUi('ui.savebar.default'),
           // 保存失败给个明确出路（死角审查 P3）：不自动循环重试，只让用户点一次按当前差量重发
-          state.saveError && (state.saveError.includes('保存失败') || state.saveError.includes('没能写入磁盘'))
-            ? h('button', { type: 'button', className: 'dshnotify-savebar-retry', style: { marginLeft: '8px' }, onClick: () => save() }, '重试保存')
+          // 多语言下按两份词表的完整错误句比对（旧写法靠中文子串匹配，英文界面会失效）
+          state.saveError && [STRINGS_UI.zh['ui.err.save'], STRINGS_UI.en['ui.err.save'], STRINGS_UI.zh['ui.err.savePersist'], STRINGS_UI.en['ui.err.savePersist'], STRINGS_UI.zh['ui.err.customPersist'], STRINGS_UI.en['ui.err.customPersist'], STRINGS_UI.zh['ui.err.custom'], STRINGS_UI.en['ui.err.custom'], STRINGS_UI.zh['ui.err.mutedPersist'], STRINGS_UI.en['ui.err.mutedPersist'], STRINGS_UI.zh['ui.err.muted'], STRINGS_UI.en['ui.err.muted']].includes(state.saveError)
+            ? h('button', { type: 'button', className: 'dshnotify-savebar-retry', style: { marginLeft: '8px' }, onClick: () => save() }, tUi('ui.savebar.retry'))
             : null),
         // B10：设置文件损坏/无法读取 → 常驻提示（两处设置入口共用本渲染，都能看到）。
         // 只在 Host 真的回报最近一次 load 失败时出现；保存成功后 Host 不再返回该字段，提示自动消失。
@@ -1411,13 +2985,22 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           style: { background: 'rgba(255,180,0,0.12)', borderRadius: 8, padding: '8px 10px' },
         },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle', style: { color: 'var(--dsw-alias-state-warn-label,#b8860b)' } }, '设置文件读取失败'),
-            h('div', { className: 'dshnotify-rowdesc' }, '设置文件损坏或无法读取，已按默认值加载；保存会重建配置文件'))),
+            h('div', { className: 'dshnotify-rowtitle', style: { color: 'var(--dsw-alias-state-warn-label,#b8860b)' } }, tUi('ui.loadFailure.title')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.loadFailure.desc')))),
         // 总开关（一句说明，克制）
         h('div', { className: 'dshnotify-row' },
-          h('div', { className: 'dshnotify-rowtitle' }, '启用通知提醒'),
-          toggleSwitch(state.enabled, () => setState(s => ({ ...s, enabled: !s.enabled, saved: false })), '启用通知提醒')),
-        !state.enabled && h('div', { className: 'dshnotify-note', style: { color: 'var(--dsw-alias-state-warn-primary,#b26a00)' } }, '通知已关闭'),
+          h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.enabled')),
+          toggleSwitch(state.enabled, () => setState(s => ({ ...s, enabled: !s.enabled, saved: false })), tUi('ui.row.enabled'))),
+        !state.enabled && h('div', { className: 'dshnotify-note', style: { color: 'var(--dsw-alias-state-warn-primary,#b26a00)' } }, tUi('ui.status.enabledOff')),
+        // 界面语言：默认跟随 DSH 全局；auto 时说明行显示当前解析出的生效语言名
+        h('div', { className: 'dshnotify-row' },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.lang.title')),
+            h('div', { className: 'dshnotify-rowdesc' },
+              normalizeUiLanguage(state.language) === 'auto'
+                ? tUi('ui.lang.descAuto', { name: tUi(uiLangNameKey(uiEffectiveLocale)) })
+                : tUi('ui.lang.descManual', { name: tUi(uiLangNameKey(uiEffectiveLocale)) }))),
+          selectControl(LANG_SELECT, { label: tUi('ui.lang.title') })),
         // 自检入口：新用户装完不用等真实任务，点一下就能确认通知链路是否通
         // 安装自检报告（装的时候已经自动配好什么，只显示一次）
         // 安装自检报告：只要报告存在且（通过 或 真做过改动）就显示。
@@ -1426,23 +3009,24 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         showInstall &&
           h('div', { className: 'dshnotify-row', style: { background: state.selfCheck.install.ok ? 'rgba(26,127,55,0.08)' : 'rgba(255,180,0,0.10)', borderRadius: 8, padding: '8px 10px' } },
             h('div', null,
-              h('div', { className: 'dshnotify-rowtitle', style: { color: state.selfCheck.install.ok ? 'var(--dsw-alias-state-success-primary,#1a7f37)' : 'var(--dsw-alias-state-warn-label,#b8860b)' } },
-                state.selfCheck.install.ok ? '✅ 安装自检已完成' : '⚠️ 安装自检没通过，但下面这些已经动过了'),
+              h('div', { className: 'dshnotify-rowtitle' },
+                state.selfCheck.install.ok ? tUi('ui.install.doneTitle') : tUi('ui.install.failTitle')),
               h('div', { className: 'dshnotify-rowdesc' }, installSummary(state.selfCheck.install))),
             h('button', {
-              type: 'button', className: 'dshnotify-save',
+              type: 'button', className: 'dshnotify-save dshnotify-save-plain',
               onClick: () => {
                 // 记住这条报告的 token；重开设置/重启 DSH 不再重复出现（新报告才会再弹）
                 writeInstallDismissed(installToken)
                 setState(s => ({ ...s, installDismissed: installToken }))
               },
-            }, '知道了')),
+            }, tUi('ui.install.dismiss'))),
         // 自检状态（0.4.2 起由后端 health 驱动）：一眼看到"能不能发、为什么不能发、下一步点什么"
         state.enabled && h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '通知状态'),
-            h('div', { className: 'dshnotify-rowdesc', style: { color: selfCheckColor(state.selfCheck) } },
-              (state.selfCheck && state.selfCheck.health && state.selfCheck.health.title) || (state.selfCheck && state.selfCheck.text) || '正在检查…'),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.status.title')),
+            h('div', { className: 'dshnotify-rowdesc' },
+              h('span', { className: 'dshnotify-statusdot', style: { background: selfCheckColor(state.selfCheck) } }),
+              (state.selfCheck && state.selfCheck.health && state.selfCheck.health.title) || (state.selfCheck && state.selfCheck.text) || tUi('ui.status.checking')),
             (state.selfCheck && state.selfCheck.health && state.selfCheck.health.hint)
               ? h('div', { className: 'dshnotify-rowdesc' }, state.selfCheck.health.hint)
               : null,
@@ -1450,21 +3034,31 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             (state.selfCheck && state.selfCheck.identity && state.selfCheck.identity.text)
               ? h('div', { className: 'dshnotify-rowdesc' }, state.selfCheck.identity.text)
               : null,
+            // Tier-1：横幅/免打扰/上条去向常驻一行（无证据时整行不显示）
+            deliveryStateLine(state.selfCheck)
+              ? h('div', { className: 'dshnotify-rowdesc' }, deliveryStateLine(state.selfCheck))
+              : null,
             systemStateNote(state.selfCheck)
               ? h('div', { className: 'dshnotify-rowdesc' }, systemStateNote(state.selfCheck))
+              : null,
+            ((state.selfCheck && state.selfCheck.settingsApplyFailed === true) || state.settingsApplyFailed === true)
+              ? h('div', { className: 'dshnotify-rowdesc', style: { color: 'var(--dsw-alias-state-warn-label,#b8860b)' } }, tUi('ui.loadFailure.applyFailed'))
+              : null,
+            ((state.selfCheck && state.selfCheck.firstRunWriteFailed === true) || state.firstRunWriteFailed === true)
+              ? h('div', { className: 'dshnotify-rowdesc', style: { color: 'var(--dsw-alias-state-warn-label,#b8860b)' } }, tUi('ui.firstRunWriteFailed'))
               : null),
-          h('div', { style: { display: 'flex', gap: 8 } },
+          h('div', { style: { display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' } },
             // 宿主身份的通知开关/横幅不归我们改 → 给"打开系统设置"入口（见后端 selfCheckPayload 的动作改写）
             state.selfCheck && state.selfCheck.health && Array.isArray(state.selfCheck.health.actions) &&
               state.selfCheck.health.actions.indexOf('open-settings') >= 0 && h('button', {
-                type: 'button', className: 'dshnotify-save', disabled: ctlDisabled('open-settings', state.inflight),
+                type: 'button', className: 'dshnotify-save dshnotify-save-plain', disabled: ctlDisabled('open-settings', state.inflight),
                 onClick: () => {
                   void fetch(OPEN_SETTINGS_ROUTE, { method: 'POST' })
                     .then(r => r.ok ? r.json() : null)
-                    .then(d => setState(s => ({ ...s, autoStatus: d && d.ok ? '已打开 Windows 通知设置' : '没能自动打开，请手动打开：设置 → 系统 → 通知' })))
-                    .catch(() => setState(s => ({ ...s, autoStatus: '没能自动打开，请手动打开：设置 → 系统 → 通知' })))
+                    .then(d => setState(s => ({ ...s, autoStatus: d && d.ok ? tUi('ui.banner.openedSettings') : tUi('ui.banner.openFailed') })))
+                    .catch(() => setState(s => ({ ...s, autoStatus: tUi('ui.banner.openFailed') })))
                 },
-              }, '打开 Windows 通知设置'),
+              }, tUi('ui.banner.openSettings')),
             // 主按钮：跟随 health 的第一个动作。四种语义各自走对应接口，
             // 不再出现"绿色状态却写自动修复"这种自相矛盾的标签（2026-11-30 修）。
             // 忙碌文案只由 controlLabel 决定：点底部「发送」时这里必须仍是「发送测试通知」。
@@ -1474,48 +3068,60 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
               const onClick = () => {
                 if (primary.kind === 'check') {
                   // D2：同 kind 已在飞 / test 在飞时直接拦下（幂等），不会并发发两条请求
-                  if (!startInflight('primary', 90000, '操作超时，请重试')) return
-                  void fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
-                    .then(r => r.ok ? r.json() : null)
-                    .then(d => finishInflight('primary', { selfCheck: d || stateRef.current.selfCheck, autoStatus: '已重新检查' }))
-                    .catch(() => finishInflight('primary', { saveError: '自检失败' }))
+                  if (!startInflight('primary', 90000, tUi('ui.timeout.op'))) return
+                  // F7：重新检查必须真刷新——先 POST /repair 强制自检（可能耗时数秒，busy 保持到回执），成功后再拉 /status 刷新界面；未拿到 repair 回执绝不显示「已重新检查」
+                  void fetch(REPAIR_ROUTE, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ mode: '' }),
+                  })
+                    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json().catch(() => ({})) })
+                    .then(async (repairPayload) => {
+                      let fresh = null
+                      try {
+                        const r = await fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
+                        if (r.ok) fresh = await r.json().catch(() => null)
+                      } catch { fresh = null }
+                      finishInflight('primary', { selfCheck: fresh || repairPayload || stateRef.current.selfCheck, autoStatus: tUi('ui.status.rechecked') })
+                    })
+                    .catch(() => finishInflight('primary', { saveError: tUi('ui.status.recheckFailed') }))
                   return
                 }
                 if (primary.kind === 'test') {
-                  if (!startInflight('primary', 90000, '操作超时，请重试')) return
+                  if (!startInflight('primary', 90000, tUi('ui.timeout.op'))) return
                   void fetch(TEST_ROUTE, { method: 'POST' })
                     .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
                     .then(d => {
                       finishInflight('primary', {
                         saveError: '',
                         selfCheck: (d && d.check) || stateRef.current.selfCheck,
-                        autoStatus: '测试通知：' + ((d && d.note) || (d && d.delivered ? '已发送' : '没有发出')),
+                        autoStatus: tUi('ui.test.status', { note: (d && d.note) || (d && d.delivered ? tUi('ui.test.sent') : tUi('ui.test.notSent')) }),
                       })
                       // D4：测试通知会写历史；重拉一次，避免空态"发生通知后会看到"继续骗人
                       refreshHistory()
                     })
-                    .catch(() => finishInflight('primary', { saveError: '测试通知发送失败' }))
+                    .catch(() => finishInflight('primary', { saveError: tUi('ui.err.test') }))
                   return
                 }
                 // repair/global 路径给 60s 看门狗（后端挂住时界面不能永远停在「修复中…」）；
                 // 其它请求各有自己的看门狗，互不覆盖/互不清理（D2）。
-                if (!startInflight('primary', 60000, '自检超时，请完全退出 DSH 后重试')) return
+                if (!startInflight('primary', 60000, tUi('ui.timeout.selfcheck'))) return
                 void fetch(REPAIR_ROUTE, {
                   method: 'POST',
                   headers: { 'content-type': 'application/json' },
                   body: JSON.stringify({ mode: primary.kind === 'global' ? 'global' : '' }),
                 })
                   .then(r => r.ok ? r.json() : null)
-                  .then(d => finishInflight('primary', { selfCheck: d || stateRef.current.selfCheck, autoStatus: '已重新检查' }))
-                  .catch(() => finishInflight('primary', { saveError: '自检失败' }))
+                  .then(d => finishInflight('primary', { selfCheck: d || stateRef.current.selfCheck, autoStatus: tUi('ui.status.rechecked') }))
+                  .catch(() => finishInflight('primary', { saveError: tUi('ui.err.selfcheck') }))
               }
               return h('button', { type: 'button', className: 'dshnotify-save', disabled: ctlDisabled('primary', state.inflight), onClick }, label)
             })(),
             h('button', {
-              type: 'button', className: 'dshnotify-save',
+              type: 'button', className: 'dshnotify-save dshnotify-save-plain',
               disabled: ctlDisabled('export', state.inflight),
               onClick: () => {
-                if (!startInflight('export', 30000, '导出诊断超时，请重试')) return
+                if (!startInflight('export', 30000, tUi('ui.timeout.export'))) return
                 void fetch(EXPORT_ROUTE, { method: 'POST' })
                   .then(r => r.ok ? r.json() : null)
                   .then(d => {
@@ -1523,85 +3129,85 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                     const copied = text ? copyText(text) : false
                     finishInflight('export', {
                       saveError: '',
-                      autoStatus: copied ? '诊断已复制到剪贴板，直接粘给作者即可' : '诊断已生成（复制失败，请到 %TEMP% 找 dsh-notification-delivery.log）',
+                      autoStatus: copied ? tUi('ui.diag.copied') : tUi('ui.diag.generated'),
                       // 常驻不自动隐（2.5s 一闪太易错过，体验官 P3-4）；下次任意保存成功再切换
-                      stickyNote: copied ? '诊断已复制到剪贴板，直接粘给作者即可' : '',
+                      stickyNote: copied ? tUi('ui.diag.copied') : '',
                     })
                   })
-                  .catch(() => finishInflight('export', { saveError: '导出诊断失败' }))
+                  .catch(() => finishInflight('export', { saveError: tUi('ui.err.export') }))
               },
             }, controlLabel('export', busyMarker('export', state.inflight))),
             h('button', {
-              type: 'button', className: 'dshnotify-save',
+              type: 'button', className: 'dshnotify-save dshnotify-save-plain',
               disabled: ctlDisabled('report', state.inflight),
               onClick: () => {
-                if (!startInflight('report', 90000, '操作超时，请重试')) return
+                if (!startInflight('report', 90000, tUi('ui.timeout.op'))) return
                 void fetch(REPORT_PATH, { method: 'POST' })
                   .then(r => r.ok ? r.json() : null)
                   .then(d => {
                     if (d && d.url) { try { window.open(d.url, '_blank', 'noopener') } catch { /* ignore */ } }
-                    finishInflight('report', { autoStatus: d && d.url ? '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）' : '生成报告链接失败' })
+                    finishInflight('report', { autoStatus: d && d.url ? tUi('ui.diag.reportOpened') : tUi('ui.err.report') })
                   })
-                  .catch(() => finishInflight('report', { saveError: '生成报告链接失败' }))
+                  .catch(() => finishInflight('report', { saveError: tUi('ui.err.report') }))
               },
             }, controlLabel('report', busyMarker('report', state.inflight))))),
         // 测试入口：发一条示例提醒，并把真实结果（成功 / 失败原因）回显出来
         state.enabled && h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '示例提醒'),
-            h('div', { className: 'dshnotify-rowdesc' }, '立刻弹一条示例提醒，只用于确认通知链路；测试通知会绕过静音时段')),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.test.title')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.test.desc'))),
           h('button', {
             type: 'button', className: 'dshnotify-save', disabled: ctlDisabled('test', state.inflight),
             onClick: () => {
-              if (!startInflight('test', 90000, '操作超时，请重试')) return
+              if (!startInflight('test', 90000, tUi('ui.timeout.op'))) return
               void fetch(TEST_ROUTE, { method: 'POST' })
                 .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
                 .then(d => {
-                  const note = d && d.note ? d.note : (d && d.delivered ? '已发送' : '没有发出')
+                  const note = d && d.note ? d.note : (d && d.delivered ? tUi('ui.test.sent') : tUi('ui.test.notSent'))
                   finishInflight('test', {
                     saveError: '',
                     selfCheck: (d && d.check) || stateRef.current.selfCheck,
-                    autoStatus: '测试通知：' + note + ' @ ' + new Date().toLocaleTimeString(),
+                    autoStatus: tUi('ui.test.statusAt', { note, at: fmtUiTime(new Date()) }),
                   })
                   // D4：/test 写入了历史 → 重拉，空态立即变成真实记录
                   refreshHistory()
                 })
-                .catch(() => finishInflight('test', { saveError: '测试通知发送失败' }))
+                .catch(() => finishInflight('test', { saveError: tUi('ui.err.test') }))
             },
           }, controlLabel('test', busyMarker('test', state.inflight)))),
         // 类型 + 提示音合并成紧凑表格：一行 = 类型名 / 开关 / 提示音下拉（无重复说明文）
-        state.enabled && h('div', { className: 'dshnotify-sec' }, '提醒类型与提示音'),
-        state.enabled && h('div', { className: 'dshnotify-note' }, '四类都关 = 这四类都不提醒（不会退化成「全开」）；要连空闲提醒等一起关，请用上面的总开关'),
+        state.enabled && h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.typesSounds')),
+        state.enabled && h('div', { className: 'dshnotify-note' }, tUi('ui.sec.typesSoundsNote')),
         ...(state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row', key: k },
           h('div', { className: 'dshnotify-rowtitle' }, KIND_LABELS[k] || k),
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
             selectControl(k, { label: KIND_LABELS[k] || k }),
             toggleSwitch(typesSelection(state, ALL_KINDS).has(k), () => toggle(k), KIND_LABELS[k] || k)))) : []),
         // 静音时段 / 审批等待 / 在场也提醒：原来是环境变量，普通用户根本用不了，现在直接可配。
-        h('div', { className: 'dshnotify-sec' }, '提醒时机'),
+        h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.timing')),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '静音时段'),
-            h('div', { className: 'dshnotify-rowdesc' }, '两边都填才生效（HH:mm，如 08:30），留空表示不静音；起止填成同一个时间等于不静音；这段时间内不通知，结束后不补发'),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.quietTitle')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.quietDesc')),
             state.timeNotice ? h('div', { className: 'dshnotify-inline-warn', role: 'status' }, state.timeNotice) : null),
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-            timeInput('静音开始时间', state.quietStart, (v) => setState(s => ({ ...s, quietStart: v, saved: false })), showTimeNotice),
-            h('span', { className: 'dshnotify-note' }, '至'),
-            timeInput('静音结束时间', state.quietEnd, (v) => setState(s => ({ ...s, quietEnd: v, saved: false })), showTimeNotice))),
+            timeInput(tUi('ui.time.start'), state.quietStart, (v) => setState(s => ({ ...s, quietStart: v, saved: false })), showTimeNotice),
+            h('span', { className: 'dshnotify-note' }, tUi('ui.time.to')),
+            timeInput(tUi('ui.time.end'), state.quietEnd, (v) => setState(s => ({ ...s, quietEnd: v, saved: false })), showTimeNotice))),
         // 临时静音生效行：只有截止时间在未来才显示，解释"总开关开着却不响"的落差
         state.snoozeUntil && state.snoozeUntil > Date.now()
           ? h('div', { className: 'dshnotify-row' },
             h('div', null,
-              h('div', { className: 'dshnotify-rowtitle' }, '临时静音生效中'),
-              h('div', { className: 'dshnotify-rowdesc' }, '已静默至 ' + new Date(state.snoozeUntil).toLocaleTimeString() + '；重启后仍有效，到期自动结束')))
+              h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.snooze.title')),
+              h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.snooze.desc', { time: fmtUiTime(new Date(state.snoozeUntil)) }))))
           : null,
         h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '审批等待（秒）'),
-            h('div', { className: 'dshnotify-rowdesc' }, '请求审批后等几秒；0–60 秒，0 表示立即弹；期间你已处理就不弹通知')),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.graceTitle')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.graceDesc'))),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' } },
             h('input', {
-              type: 'number', min: 0, max: 60, className: 'dshnotify-select', 'aria-label': '审批等待（秒）', value: state.graceSeconds,
+              type: 'number', min: 0, max: 60, className: 'dshnotify-select', 'aria-label': tUi('ui.row.graceTitle'), value: state.graceSeconds,
               onChange: (e) => {
                 // 2026-11-30 P2：上限 60 是有意设计（Host 0..60000ms + 120s 令牌），不放宽；
                 // 但超界不能静默改值 —— 行内提示"已按 60 秒保存"，2.5s 后自动隐。
@@ -1619,55 +3225,64 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             state.graceNotice ? h('div', { className: 'dshnotify-inline-warn', role: 'status' }, state.graceNotice) : null)),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '在场也提醒'),
-            h('div', { className: 'dshnotify-rowdesc' }, '你正看着会话时也弹系统通知；静音时段仍优先')),
-          toggleSwitch(state.alwaysNotify, () => setState(s => ({ ...s, alwaysNotify: !s.alwaysNotify, saved: false })), '在场也提醒')),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.alwaysTitle')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.alwaysDesc'))),
+          toggleSwitch(state.alwaysNotify, () => setState(s => ({ ...s, alwaysNotify: !s.alwaysNotify, saved: false })), tUi('ui.row.alwaysTitle'))),
         // 空闲提醒：独立开关 + 等待秒数（每轮结束后最多提醒一次，用户活动只推迟计时）
-        h('div', { className: 'dshnotify-sec' }, '空闲提醒'),
+        h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.idle')),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '启用空闲提醒'),
-            h('div', { className: 'dshnotify-rowdesc' }, '一轮结束后一直没回来时提醒一次')),
-          toggleSwitch(state.idleEnabled, () => setState(s => ({ ...s, idleEnabled: !s.idleEnabled, saved: false })), '启用空闲提醒')),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.idleEnabledTitle')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.idleEnabledDesc'))),
+          toggleSwitch(state.idleEnabled, () => setState(s => ({ ...s, idleEnabled: !s.idleEnabled, saved: false })), tUi('ui.row.idleEnabledTitle'))),
         ...(state.idleEnabled ? [h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '等待时间（秒）'),
-            h('div', { className: 'dshnotify-rowdesc' }, '1–86400 秒（最长一天），超出自动限制')),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.idleWaitTitle')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.idleWaitDesc'))),
           h('input', {
-            type: 'number', min: 1, max: 86400, className: 'dshnotify-select', 'aria-label': '空闲提醒等待时间（秒）',
+            type: 'number', min: 1, max: 86400, className: 'dshnotify-select', 'aria-label': tUi('ui.row.idleWaitAria'),
             value: state.idleSeconds,
             onChange: (e) => setState(s => ({ ...s, idleSeconds: Math.max(1, Math.min(86400, Number(e.target.value) || 1)), saved: false })),
           }))] : []),
         // 🔔 按会话免打扰：只做在设置页，不给 toast 加任何按钮
         // （用户明确反对全局药丸控件和 toast 按钮太多）。
-        h('div', { className: 'dshnotify-sec' }, '🔔 会话免打扰'),
-        h('div', { className: 'dshnotify-note' }, '免打扰的会话不弹系统通知、不写历史、不播音效；应用内审批卡片不受影响'),
-        h('div', { className: 'dshnotify-risk' }, '点「✎ 命名」可编辑当前会话名，点保存才会写回 DSH（最长 80 字节，约 26 个汉字）；这会覆盖原名字、DSH 不再自动改名，且无法撤销。不点不会改任何数据。'),
-        // 2026-11-30 P2：工作区多时列表很长 —— 纯前端过滤 + 一键全部收起（默认折叠语义不变）。
+        h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.mute')),
+        h('div', { className: 'dshnotify-note' }, tUi('ui.mute.note')),
+        state.muteNotice ? h('div', { className: 'dshnotify-inline-warn', role: 'status' }, state.muteNotice) : null,
+        h('div', { className: 'dshnotify-risk' }, tUi('ui.mute.risk')),
+        // 2026-11-30 P2：工作区多时列表很长 —— 纯前端过滤 + 一键收起全部对话（分组标题行保留，默认折叠语义不变）。
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 } },
           h('input', {
-            type: 'search', className: 'dshnotify-search', placeholder: '搜索工作区或会话名…',
-            'aria-label': '搜索工作区或会话名',
+            type: 'search', className: 'dshnotify-search', placeholder: tUi('ui.mute.searchPlaceholder'),
+            'aria-label': tUi('ui.mute.searchAria'),
             value: state.muteFilter || '',
             onChange: (e) => setState(s => ({ ...s, muteFilter: e.target.value })),
           }),
           h('button', {
             type: 'button', className: 'dshnotify-mini',
+            'aria-label': tUi('ui.mute.collapseAll'),
             onClick: () => { writeMuteExpanded({}); setState(s => ({ ...s, muteExpanded: {} })) },
-          }, '全部收起')),
+          }, tUi('ui.mute.collapseAll'))),
         ...(() => {
-          const groups = filterMuteGroups(listMuteSessions(), state.muteFilter)
+          const allGroups = listMuteSessions()
+          const groups = filterMuteGroups(allGroups, state.muteFilter)
           if (groups.length === 0) {
             // 过滤无命中 vs 本来就没有会话：提示不同，避免用户以为功能坏了
             if (String(state.muteFilter || '').trim()) {
               return [h('div', { className: 'dshnotify-row' },
-                h('div', { className: 'dshnotify-note' }, '没有匹配的工作区或会话；清空搜索框可看全部'))]
+                h('div', { className: 'dshnotify-note' }, tUi('ui.mute.noMatch')))]
             }
             return [h('div', { className: 'dshnotify-row' },
-              h('div', { className: 'dshnotify-note' }, '暂未获取到会话'))]
+              h('div', { className: 'dshnotify-note' }, tUi('ui.mute.noSessions')))]
           }
           const rows = []
-          for (const g of groups.slice(0, 30)) {
+          // 工作区分组全部渲染、默认折叠：展开状态按组记忆（首次打开全折叠，点标题展开该组会话）
+          for (const g of groups) {
+            // 整组静默按未过滤的完整组判定（搜索过滤时也不误判/漏掉同组会话）
+            const fullGroup = allGroups.find((x) => x.key === g.key)
+            const fullSessions = fullGroup ? fullGroup.sessions : g.sessions
+            const groupMutedSet = new Set(Array.isArray(state.mutedSessions) ? state.mutedSessions : [])
+            const groupAllMuted = fullSessions.length > 0 && fullSessions.every((s) => groupMutedSet.has(s.id))
             // 工作区标题只显示目录名（用户选择），不显示完整路径；默认折叠，点击展开。
             const expanded = !!(state.muteExpanded && state.muteExpanded[g.key])
             rows.push(h('div', {
@@ -1687,8 +3302,16 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
               // 数量按 Apple/Huawei 惯例放行尾、灰色小字、无括号；静态总数显示精确值
               h('span', {
                 className: 'dshnotify-wsgroup-count',
-                'aria-label': '共 ' + g.sessions.length + ' 个对话',
-              }, String(g.sessions.length))))
+                'aria-label': tUi('ui.mute.groupCount', { n: g.sessions.length }),
+              }, String(g.sessions.length)),
+              // 图标表示当前状态（与行内按钮一致）：全静默=🔕，否则=🔔；悬停/无障碍名写点击动作
+              h('button', {
+                type: 'button', className: 'dshnotify-mini',
+                'aria-label': tUi(groupAllMuted ? 'ui.mute.groupRestore' : 'ui.mute.groupMute', { workspace: g.workspace }),
+                title: tUi(groupAllMuted ? 'ui.mute.groupRestore' : 'ui.mute.groupMute', { workspace: g.workspace }),
+                onClick: (e) => { e.stopPropagation(); toggleGroupMute(fullSessions) },
+                onKeyDown: (e) => { e.stopPropagation() },
+              }, groupAllMuted ? '🔕' : '🔔')))
             if (!expanded) continue // 折叠时不渲染里面任何会话
             for (const s of g.sessions) {
               const isLast = s === g.sessions[g.sessions.length - 1]
@@ -1704,13 +3327,13 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
               const saveDraft = () => {
                 const next = draft.value.trim()
                 if (!next) {
-                  showRenameNotice(s.id, '名字不能为空，未修改 DSH')
+                  showRenameNotice(s.id, tUi('ui.rename.empty'))
                   return
                 }
                 // 用规范化后的值比较，避免输入一个会被截断成当前名的长文本还写一条新事件
                 if (previewTitleBytes(next).text === previewTitleBytes(currentName).text) {
                   setState(prev => ({ ...prev, renameDraft: null }))
-                  showRenameNotice(s.id, '和当前名字相同，未写入 DSH')
+                  showRenameNotice(s.id, tUi('ui.rename.same'))
                   return
                 }
                 void renameSessionTitle(s.id, next).then(res => {
@@ -1719,11 +3342,11 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                     setState(prev => ({ ...prev, fullTitles: { ...prev.fullTitles, [s.id]: res.title }, renameDraft: null }))
                     // DSH 可能静默截断；如实告知实际保存成什么
                     showRenameNotice(s.id, res.title === next
-                      ? '已保存为 DSH 会话名'
-                      : 'DSH 已按 80 字节截断，实际保存为：' + res.title)
+                      ? tUi('ui.rename.saved')
+                      : tUi('ui.rename.truncated', { title: res.title }))
                   } else {
                     setState(prev => ({ ...prev, renameDraft: null }))
-                    showRenameNotice(s.id, '保存失败，未修改 DSH 会话名')
+                    showRenameNotice(s.id, tUi('ui.rename.failed'))
                   }
                 })
               }
@@ -1737,17 +3360,17 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                     draft
                       ? h('div', { className: 'dshnotify-name-editor' },
                         h('input', {
-                          type: 'text', value: draft.value, 'aria-label': '会话名称',
+                          type: 'text', value: draft.value, 'aria-label': tUi('ui.rename.aria'),
                           onChange: (e) => setState(prev => ({ ...prev, renameDraft: { ...prev.renameDraft, value: e.target.value } })),
                         }),
-                        h('button', { type: 'button', className: 'dshnotify-mini dshnotify-mini-save', onClick: saveDraft }, '保存'),
-                        h('button', { type: 'button', className: 'dshnotify-mini', onClick: () => setState(prev => ({ ...prev, renameDraft: null })) }, '取消'),
+                        h('button', { type: 'button', className: 'dshnotify-mini dshnotify-mini-save', onClick: saveDraft }, tUi('ui.rename.save')),
+                        h('button', { type: 'button', className: 'dshnotify-mini', onClick: () => setState(prev => ({ ...prev, renameDraft: null })) }, tUi('ui.rename.cancel')),
                         titleInfo && h('span', {
                           className: 'dshnotify-name-count',
                           style: titleInfo.over ? { color: 'var(--dsw-alias-state-warn-primary,#b26a00)' } : undefined,
-                        }, '已用 ' + titleInfo.bytes + '/80' + (titleInfo.over ? '（将截断）' : '')))
+                        }, tUi('ui.rename.bytes', { bytes: titleInfo.bytes, over: titleInfo.over ? tUi('ui.rename.willTruncate') : '' })))
                       : h('span', { className: 'dshnotify-mute-title' }, currentName),
-                    !draft && h('button', { type: 'button', className: 'dshnotify-name-btn', onClick: openDraft }, '✎ 命名'),
+                    !draft && h('button', { type: 'button', className: 'dshnotify-name-btn', onClick: openDraft }, tUi('ui.rename.trigger')),
                     notice && h('span', { className: 'dshnotify-name-bubble', role: 'status' }, notice))),
                 h('button', {
                   type: 'button', className: 'dshnotify-select',
@@ -1757,70 +3380,67 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                     if (next.has(s.id)) next.delete(s.id); else next.add(s.id)
                     const list = [...next].slice(0, 200)
                     saveMuted(list)
-                    return { ...prev, mutedSessions: list }
+                    // 单条静默状态已变：清掉整组操作留下的旧提示，避免内容失真（红队 G4）
+                    return { ...prev, mutedSessions: list, muteNotice: '' }
                   }),
-                }, muted ? '🔕 免打扰中' : '🔔 提醒中')))
+                }, muted ? tUi('ui.mute.btnMuted') : tUi('ui.mute.btnOn'))))
             }
-          }
-          if (groups.length > 30) {
-            rows.push(h('div', { className: 'dshnotify-row', key: 'mute-truncated' },
-              h('div', { className: 'dshnotify-note' }, '工作区太多，仅显示前 30 个；用上面的搜索框可找到其余工作区/会话')))
           }
           return rows
         })(),
         // 实验功能：默认关。措辞克制，不承诺未真机验证的行为。
-        h('div', { className: 'dshnotify-sec' }, '其他'),
+        h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.more')),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '点通知回到 DSH'),
-            h('div', { className: 'dshnotify-rowdesc' }, '点击通知正文时把 DSH 窗口放到前面')),
-          toggleSwitch(state.clickEnabled, () => setState(s => ({ ...s, clickEnabled: !s.clickEnabled, saved: false })), '点通知回到 DSH')),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.clickTitle')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.clickDesc'))),
+          toggleSwitch(state.clickEnabled, () => setState(s => ({ ...s, clickEnabled: !s.clickEnabled, saved: false })), tUi('ui.row.clickTitle'))),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '审批通知显示操作按钮'),
-            h('div', { className: 'dshnotify-rowdesc' }, '开启后显示「拒绝 / 去 DSH 确认」；默认不含批准按钮')),
-          toggleSwitch(state.approvalButtons, () => setState(s => ({ ...s, approvalButtons: !s.approvalButtons, saved: false })), '审批通知显示操作按钮')),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.approvalBtnsTitle')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.approvalBtnsDesc'))),
+          toggleSwitch(state.approvalButtons, () => setState(s => ({ ...s, approvalButtons: !s.approvalButtons, saved: false })), tUi('ui.row.approvalBtnsTitle'))),
         // 🔴 高级选项：批准默认关闭，单独开关；小字风险须知常驻这一栏。
         h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '允许通知内「批准一次」（高级）'),
-            h('div', { className: 'dshnotify-rowdesc' }, '默认关闭；开启后，能看到实际命令的通知才会出现批准按钮'),
-            h('div', { className: 'dshnotify-risk' }, '风险须知：批准令牌保存在系统通知记录中，同一账号下的其他程序可能读取并伪造点击；仅在你信任本机环境时开启。')),
-          toggleSwitch(state.approveEnabled, () => setState(s => ({ ...s, approveEnabled: !s.approveEnabled, saved: false })), '允许通知内批准一次')),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.approveTitle')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.approveDesc')),
+            h('div', { className: 'dshnotify-risk' }, tUi('ui.row.approveRisk'))),
+          toggleSwitch(state.approveEnabled, () => setState(s => ({ ...s, approveEnabled: !s.approveEnabled, saved: false })), tUi('ui.row.approveAria'))),
         // 缺口 6：语音播报 + 本地自定义音效（都不改系统通知的声音标识，失败静默降级）
-        h('div', { className: 'dshnotify-sec' }, '语音与自定义音'),
-        h('div', { className: 'dshnotify-note' }, '注意：上面下拉里的「循环来电2」「循环闹钟2」等是内置系统音效；要用自己的音频文件，请在下面对应类型的「本地音频文件」框里填完整路径。同时开启语音播报与自定义音时，只播放语音播报，自定义音被忽略（避免两种声音叠在一起）'),
+        h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.tts')),
+        h('div', { className: 'dshnotify-note' }, tUi('ui.tts.note')),
         state.previewNote ? h('div', { className: 'dshnotify-note', role: 'status' }, state.previewNote) : null,
         h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '语音播报'),
-            h('div', { className: 'dshnotify-rowdesc' }, '通知时用中文读出摘要；开启后系统提示音不重复播放')),
-          toggleSwitch(state.ttsEnabled, () => setState(s => ({ ...s, ttsEnabled: !s.ttsEnabled, saved: false })), '语音播报')),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.tts.title')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.tts.desc'))),
+          toggleSwitch(state.ttsEnabled, () => setState(s => ({ ...s, ttsEnabled: !s.ttsEnabled, saved: false })), tUi('ui.tts.title'))),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '朗读语音'),
-            h('div', { className: 'dshnotify-rowdesc' }, '留空使用系统默认中文语音')),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.voice.title')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.voice.desc'))),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' } },
             selectControl(TTS_SELECT, {
               // 候选 U12：语音播报关闭时此项不生效 → 置灰禁用，并说明原因（不要给一个点了没效果的下拉）
               disabled: !state.ttsEnabled,
-              label: '朗读语音',
+              label: tUi('ui.voice.title'),
             }),
-            !state.ttsEnabled ? h('div', { className: 'dshnotify-note' }, '先开启「语音播报」，这里的选择才会生效') : null)),
+            !state.ttsEnabled ? h('div', { className: 'dshnotify-note' }, tUi('ui.voice.disabledHint')) : null)),
         // B5 系统免打扰：只静音插件自播的语音/自定义音，toast 与审批通知不受影响；
         // 读取系统状态失败时 Host 返回 unknown → 这里照常发声（fail-open）。
         h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '系统免打扰时静音语音/自定义提示音'),
-            h('div', { className: 'dshnotify-rowdesc' }, '仅影响语音播报与自定义音，不影响通知本身；读取失败时不静音')),
-          toggleSwitch(state.respectSystemDnd, () => setState(s => ({ ...s, respectSystemDnd: !s.respectSystemDnd, saved: false })), '系统免打扰时静音语音/自定义提示音')),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.dnd.title')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.dnd.desc'))),
+          toggleSwitch(state.respectSystemDnd, () => setState(s => ({ ...s, respectSystemDnd: !s.respectSystemDnd, saved: false })), tUi('ui.dnd.title'))),
         ...(state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row', key: 'custom-' + k },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, KIND_LABELS[k] + '·本地音频文件'),
-            h('div', { className: 'dshnotify-rowdesc' }, '填自己的 .wav/.mp3 完整路径（可含中文），例如 C:\\音效\\提示.wav；留空则用上面下拉里的内置音效，失焦即保存；开启语音播报时此项不生效')),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.custom.rowTitle', { kind: KIND_LABELS[k] || k })),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.custom.desc'))),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: '1 1 auto' } },
             h('input', {
-              type: 'text', className: 'dshnotify-select', placeholder: '留空=系统音', 'aria-label': (KIND_LABELS[k] || k) + '本地音频文件路径',
+              type: 'text', className: 'dshnotify-select', placeholder: tUi('ui.custom.placeholder'), 'aria-label': tUi('ui.custom.aria', { kind: KIND_LABELS[k] || k }),
               style: { width: '100%', minWidth: 0, boxSizing: 'border-box' },
               value: state.customSounds[k] || '',
               onChange: (e) => {
@@ -1842,7 +3462,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                   return
                 }
                 if (!validAudioPath(v)) {
-                  setState(s => ({ ...s, customSoundError: { kind: k, msg: '路径无效：需为本地绝对路径且以 .wav/.mp3/.m4a/.wma/.aac/.flac 结尾' } }))
+                  setState(s => ({ ...s, customSoundError: { kind: k, msg: tUi('ui.custom.invalid') } }))
                   return
                 }
                 const next = { ...state.customSounds, [k]: v }
@@ -1854,43 +3474,62 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
               ? h('div', { className: 'dshnotify-inline-error', role: 'alert' }, state.customSoundError.msg)
               : null))) : []),
         // 缺口 4：通知历史（只存固定模板结果，不存原文；仅本机可见）
-        h('div', { className: 'dshnotify-sec' }, '通知历史'),
+        h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.history')),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, '记录通知'),
-            h('div', { className: 'dshnotify-rowdesc' }, '只记录提醒摘要，不记录会话正文；最多保留 200 条 / 7 天')),
-          toggleSwitch(state.historyEnabled, () => setState(s => ({ ...s, historyEnabled: !s.historyEnabled, saved: false })), '记录通知')),
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.history.recordTitle')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.history.recordDesc'))),
+          toggleSwitch(state.historyEnabled, () => setState(s => ({ ...s, historyEnabled: !s.historyEnabled, saved: false })), tUi('ui.history.recordTitle'))),
+        // Tier-1 历史筛选：类型 chips + 关键词搜索，只过滤已加载条目（不改后端与落盘）。
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 } },
+          ...[['all', tUi('ui.history.all')], ['success', KIND_LABELS.success], ['approval', KIND_LABELS.approval], ['needs-input', KIND_LABELS['needs-input']], ['error', KIND_LABELS.error], ['idle', KIND_LABELS.idle]].map(([k, label]) =>
+            h('button', {
+              type: 'button', className: 'dshnotify-mini',
+              'aria-pressed': (state.historyKindFilter || 'all') === k ? 'true' : 'false',
+              onClick: () => setState(s => ({ ...s, historyKindFilter: k, historyShown: 20 })),
+            }, label)),
+          h('input', {
+            type: 'search', className: 'dshnotify-search', placeholder: tUi('ui.history.searchPlaceholder'),
+            'aria-label': tUi('ui.history.searchAria'),
+            value: state.historyQuery || '',
+            onChange: (e) => setState(s => ({ ...s, historyQuery: e.target.value, historyShown: 20 })),
+          })),
         // 2026-11-30 P2：明示"这里只显示最近 20 条"（后端返回 ≤200 条，前端分页展示），空列表给空态。
-        h('div', { className: 'dshnotify-note' }, '这里显示最近 ' + Math.min(state.historyShown || 20, state.historyItems.length) + ' 条（共 ' + state.historyItems.length + ' 条），最多保留 200 条 / 7 天' +
-          (state.historyItems.length > (state.historyShown || 20) ? '；点「显示更多」可看更早的记录' : '')),
+        h('div', { className: 'dshnotify-note' },
+          histFiltering
+            ? tUi('ui.history.countFiltered', { total: histFiltered.length, shown: Math.min(state.historyShown || 20, histFiltered.length), all: state.historyItems.length })
+            : tUi('ui.history.countAll', { shown: Math.min(state.historyShown || 20, state.historyItems.length), total: state.historyItems.length }) +
+              (state.historyItems.length > (state.historyShown || 20) ? tUi('ui.history.moreHint') : '')),
         state.historyItems.length === 0
-          ? h('div', { className: 'dshnotify-note', style: { padding: '8px 0' } }, '还没有通知记录。发生通知后会在这里看到最近 20 条；本机最多保留 200 条、7 天。')
-          : h('div', { className: 'dshnotify-history' },
-            ...state.historyItems.slice(0, state.historyShown || 20).map((it, i) => {
+          ? h('div', { className: 'dshnotify-note', role: state.historyReadFailed ? 'alert' : undefined, style: { padding: '8px 0', ...(state.historyReadFailed ? { color: 'var(--dsw-alias-state-warn-label,#b8860b)' } : {}) } }, state.historyReadFailed ? tUi('ui.history.readFailedNotice') : tUi('ui.history.empty'))
+          : histFiltered.length === 0
+            ? h('div', { className: 'dshnotify-note', style: { padding: '8px 0' } }, tUi('ui.history.noMatch'))
+            : h('div', { className: 'dshnotify-history' },
+            ...histFiltered.slice(0, state.historyShown || 20).map((it, i) => {
               // 🔴 体验修复：标题本身已经带「任务完成 · …」「需要批准 · Bash」，再拼一次类型
               // 会出现「任务完成 · 任务完成 · DSH」这种看着像拼接 bug 的行。
               const label = KIND_LABELS[it.kind] || it.kind
               const rawTitle = String(it.title || '').slice(0, 40)
               const text = rawTitle.startsWith(label) ? rawTitle : label + ' · ' + rawTitle
               return h('div', { className: 'dshnotify-hitem', key: (it.ts || 0) + '-' + i },
-                h('span', null, new Date(it.ts || Date.now()).toLocaleString() + ' · ' + text),
+                h('span', null, fmtUiDateTime(new Date(it.ts || Date.now())) + ' · ' + text),
                 it.sessionId ? h('button', {
                   type: 'button',
                   onClick: () => { void openSessionSafe(it.sessionId) },
-                }, '打开') : null)
+                }, tUi('ui.history.open')) : null)
             })),
-        state.historyItems.length > (state.historyShown || 20)
+        histFiltered.length > (state.historyShown || 20)
           ? h('div', { style: { display: 'flex', justifyContent: 'flex-end' } },
             h('button', {
               type: 'button', className: 'dshnotify-mini',
               onClick: () => setState(s => ({ ...s, historyShown: (s.historyShown || 20) + 20 })),
-            }, '显示更多（还有 ' + (state.historyItems.length - (state.historyShown || 20)) + ' 条）'))
+            }, tUi('ui.history.showMore', { n: histFiltered.length - (state.historyShown || 20) })))
           : null,
         // 保存反馈条已提到页面顶部（sticky），这里只保留"清空历史"按钮。
         h('div', { className: 'dshnotify-row' },
           h('div', { style: { display: 'flex', gap: 8, marginLeft: 'auto' } },
             h('button', {
-              type: 'button', className: 'dshnotify-save',
+              type: 'button', className: 'dshnotify-save dshnotify-save-plain',
               onClick: () => {
                 // 🔴 体验修复：清空历史原来一点就没、没有二次确认也没有撤销。
                 if (!state.clearPending) {
@@ -1902,11 +3541,18 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                 void fetch(HISTORY_ROUTE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'clear' }) })
                   .then(r => {
                     if (!r.ok) throw new Error('HTTP ' + r.status)
-                    setState(s => ({ ...s, historyItems: [], saveError: '' }))
+                    return r.json().catch(() => ({}))
                   })
-                  .catch(() => setState(s => ({ ...s, saveError: '清空失败，请重试' })))
+                  .then(d => {
+                    if (d && d.persisted === false) {
+                      setState(s => ({ ...s, saveError: tUi('ui.history.clearFailed') }))
+                      return
+                    }
+                    setState(s => ({ ...s, historyItems: [], historyReadFailed: false, saveError: '' }))
+                  })
+                  .catch(() => setState(s => ({ ...s, saveError: tUi('ui.err.clear') })))
               },
-            }, state.clearPending ? '再点一次确认清空' : '清空历史')))
+            }, state.clearPending ? tUi('ui.history.clearConfirm') : tUi('ui.history.clear'))))
       )
     }
 
@@ -1916,7 +3562,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       try {
         return SettingsView(props)
       } catch (err) {
-        const msg = '设置页渲染失败：' + String((err && err.message) || err)
+        const _rawMsg = String((err && err.message) || err)
+        const msg = (typeof tUi === 'function') ? tUi('ui.render.failed', { msg: _rawMsg }) : '设置页渲染失败：' + _rawMsg
         try { console.error('[dsh-notification] settings render failed', err) } catch { /* ignore */ }
         try { cdiag('settings render failed: ' + msg.slice(0, 300)) } catch { /* ignore */ }
         try {
@@ -1939,7 +3586,9 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       // {required, optional} 会被当成未知依赖名，整个 client 永久 pending（组件行显示
       // 「等待依赖」、设置页两处入口都不注册）。2026-12-11 真机复验实测回退（US-3 P1 的
       // 可选注入诉求在客户 loader 上不可行；本机 DSH 的 sessions/slots 服务存在）。
-      inject: ['sessions', 'slots'],
+      // locale（2026-12-16 多语言真机实证）：未声明时 ctx.get('locale') 返回 undefined
+      // （0.3 桌面服务在位但未声明不可达），正式声明后 register/subscribe 正常（HANDOFF §0.3.49）。
+      inject: ['sessions', 'slots', 'locale'],
       apply(ctx) {
         viewCtx = ctx
         cdiag('apply called; effect=' + (ctx && typeof ctx.effect))
@@ -1947,6 +3596,78 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 
         // 0.4.3：把"通知坏了"直接摆到用户眼前，而不是等他去设置页发现
         ctx.effect(() => mountHealthBanner(), 'dsh-notification: health banner')
+
+        // 界面多语言（P1）：惰性取 locale 服务（禁止改 inject 数组）。
+        // 取到且 API 齐全才注册字典 + 订阅变化；取不到走 navigator.languages 自判（旧内核 fail-open）。
+        let localeSvc = null
+        try { localeSvc = ctx.get('locale') } catch { localeSvc = null }
+        const hasLocaleApi = !!(localeSvc
+          && typeof localeSvc.register === 'function'
+          && typeof localeSvc.subscribe === 'function'
+          && typeof localeSvc.getSnapshot === 'function')
+        if (hasLocaleApi) {
+          ctx.effect(() => {
+            let disposeReg = null
+            const packDisposers = []
+            let unsubscribe = null
+            let registered = false
+            let ownsRegistration = false
+            const readActive = () => {
+              try {
+                const snap = localeSvc.getSnapshot()
+                return snap && typeof snap.active === 'string' && snap.active ? snap.active : null
+              } catch { return null }
+            }
+            try {
+              disposeReg = localeSvc.register('dsh-notification', { zh: STRINGS_UI.zh, en: STRINGS_UI.en })
+              registered = true
+              ownsRegistration = true
+            } catch (err) {
+              disposeReg = null
+              const msg = String((err && err.message) || err || '')
+              if (msg.indexOf('already has locale') >= 0) {
+                // 他人（热重载前的旧实例）已注册：静默视为已注册，本次 cleanup 不 disposer 他人字典
+                registered = true
+                ownsRegistration = false
+              } else {
+                registered = false
+                ownsRegistration = false
+              }
+            }
+            // P2 four language packs: addLanguage first (fallback zh/en already registered), then single-locale register.
+            // addLanguage missing/throwing skips only that pack; already/invalid register errors never escape apply.
+            for (const packLang of I18N_PACK_LANGS) {
+              try {
+                if (typeof localeSvc.addLanguage !== 'function') continue
+                localeSvc.addLanguage({ id: packLang.id, label: packLang.label, fallback: packLang.fallback })
+              } catch { continue }
+              try {
+                const packDispose = localeSvc.register('dsh-notification', packLang.id, STRINGS_UI[packLang.id])
+                if (typeof packDispose === 'function') packDisposers.push(packDispose)
+              } catch { /* already/invalid locale pack: skip this pack */ }
+            }
+            uiDshActive = readActive()
+            refreshUiEffectiveLocale({ forceReport: true })
+            try {
+              unsubscribe = localeSvc.subscribe(() => {
+                uiDshActive = readActive()
+                refreshUiEffectiveLocale()
+              })
+            } catch { unsubscribe = null }
+            return () => {
+              try { if (typeof unsubscribe === 'function') unsubscribe() } catch { /* ignore */ }
+              try { if (ownsRegistration && registered && typeof disposeReg === 'function') disposeReg() } catch { /* ignore */ }
+              for (const packDispose of packDisposers) { try { packDispose() } catch { /* ignore */ } }
+              packDisposers.length = 0
+              registered = false
+              ownsRegistration = false
+              disposeReg = null
+            }
+          }, 'dsh-notification: locale')
+        } else {
+          uiDshActive = null
+          refreshUiEffectiveLocale({ forceReport: true })
+        }
 
         ctx.effect(() => {
           cdiag('focus effect started')
@@ -2134,7 +3855,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
               name: 'settings.section',
               id: 'dsh-notification',
               order: 100,
-              label: () => '通知提醒',
+              label: () => tUi('ui.slot.label'),
             }, SettingsViewForPanel)
           })
           // 插件详情页内嵌配置表单（key = 完整包名）：点进插件卡片后，描述与行列表之间显示。
@@ -2142,7 +3863,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             cdiag('plugins.bundle.config callback fired')
             const dispose = ctx.slots.register({
               name: 'plugins.bundle.config',
-              key: 'dsh-notification-focus',
+              key: '@local/dsh-notification',
             }, SettingsViewForBundle)
             // 诊断打在 register 之后 + 打印真实账本，验证真的进了账本
             try {

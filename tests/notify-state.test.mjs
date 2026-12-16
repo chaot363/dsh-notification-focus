@@ -92,6 +92,13 @@ test('真跑一次：20 个字段齐全，新旧字段都在同一份 JSON 里',
   for (const key of FIELDS) assert.ok(key in LIVE.parsed, '缺字段：' + key)
 })
 
+test('Tier-1 探针提速：已知路径优先 + 宿主缓存兜底防瞬时漏检误报', () => {
+  assert.ok(src.includes("'DSH Notification.lnk'"), '已知快捷方式候选必须先查')
+  assert.ok(src.includes('if (-not $r.shortcut) {'), '全递归扫描必须降级为兜底（找到即跳过）')
+  const host = readFileSync(resolve(here, '..', 'index.js'), 'utf8')
+  assert.ok(host.includes('probe shortcut reused from cache'), '宿主必须有漏检缓存兜底（防假横幅）')
+})
+
 test('协议目标文件校验：解析 command 里的路径并 Test-Path，失败时保持 null（向后兼容）', () => {
   assert.ok(src.includes('protocolTargetExists'), '探针要输出 protocolTargetExists 字段')
   assert.ok(src.includes('Test-Path -LiteralPath $targetPath'),

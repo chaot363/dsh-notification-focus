@@ -9,10 +9,11 @@
 # would corrupt the lines after it. Keeping this file plain ASCII removes the BOM requirement.
 #
 # -List only prints installed voice names (one per line, stdout) and never speaks.
+# -ListCulture prints "Name|culture" per line (for example Microsoft Huihui|zh-CN) and never speaks.
 # No network, no credential reads, no URL execution, no registry writes, no popups.
 # Text never comes from the command line: environment variables are the only input channel.
 # Exit codes: 0 = spoken / empty text / listed, 3 = speech engine error.
-param([switch]$List)
+param([switch]$List, [switch]$ListCulture)
 
 $ErrorActionPreference = 'Stop'
 
@@ -26,6 +27,14 @@ function Decode-UE([string]$s) {
 try {
   Add-Type -AssemblyName System.Speech
   $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
+
+  if ($ListCulture) {
+    foreach ($iv in $synth.GetInstalledVoices()) {
+      [Console]::WriteLine($iv.VoiceInfo.Name + '|' + $iv.VoiceInfo.Culture.Name)
+    }
+    $synth.Dispose()
+    exit 0
+  }
 
   if ($List) {
     foreach ($iv in $synth.GetInstalledVoices()) {

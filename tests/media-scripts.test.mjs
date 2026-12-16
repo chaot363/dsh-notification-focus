@@ -66,6 +66,8 @@ test('speak.ps1 reads text from env, validates voices and supports -List', () =>
   assert.ok(s.includes('DSH_NOTIFICATION_TTS_VOICE'))
   assert.ok(s.includes('GetInstalledVoices'))
   assert.ok(s.includes('-List'))
+  assert.ok(s.includes('-ListCulture'), 'P2: -ListCulture 输出 Name|culture 供音色门控')
+  assert.ok(s.includes('Culture.Name'), 'culture 须取 VoiceInfo.Culture.Name')
   assert.ok(s.includes('[regex]::Replace'))
   assert.ok(s.includes('System.Speech'))
   assert.ok(s.includes('Speak($text)'))

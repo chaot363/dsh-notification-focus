@@ -39,7 +39,8 @@ test('gap 2: in-toast approve stays inside the original waterfall', () => {
   assert.ok(!host.includes('ctx.approval.decide('))
   assert.ok(!host.includes('ctx.approval.request('))
   // 拿不到参数就不签批准令牌：builder 在没有 binding 时不产生批准按钮
-  assert.ok(host.includes('buildDecisionActionXml({ askedId, token, approveToken, binding })'))
+  // i18n P3-5：尾参追加 locale 快照（按钮语言随 pending 记录语言），无 binding 不产生批准按钮语义不变
+  assert.ok(host.includes('buildDecisionActionXml({ askedId, token, approveToken, binding, locale: loc })'))
 })
 
 test('gap 3: notification body click can queue a specific session', () => {
@@ -53,7 +54,8 @@ test('gap 3: notification body click can queue a specific session', () => {
   assert.ok(client.includes('function openSessionSafe('))
   // inject 必须用数组形式：DSH ModuleLoader 不认 {required, optional} 对象形式，
   // 对象形式会让整个 client 永久 pending（2026-12-11 真机复验：两处设置入口都不注册）
-  assert.ok(client.includes("inject: ['sessions', 'slots']"))
+  // locale 已真机实证在位（2026-12-16，HANDOFF §0.3.49）：数组含 locale，形状仍为数组
+  assert.ok(client.includes("inject: ['sessions', 'slots', 'locale']"))
   assert.ok(!client.includes("inject: { required: []"))
   assert.ok(!client.includes("inject: ['sessions', 'slots', 'uiWorkspace']"))
   // dsh://open cannot carry a sessionId; the fallback must still exist
@@ -140,12 +142,14 @@ test('P1 dual-instance: sounds/customSounds leaf-level delta on client + merge o
   assert.ok(host.includes("delete next[k]"), 'empty leaf deletes only that key')
 })
 
-test('both manifests ship every runtime file added for the gaps', () => {
+test('both manifests ship every runtime file added for the gaps', (t) => {
   // B4/B5 新增的运行时文件也必须进两份 manifest（漏了 = 发布包缺文件，安装后功能静默失效）
   const required = ['history-store.js', 'speak.ps1', 'play-file.ps1', 'system-dnd.js', 'dnd-state.ps1']
   for (const file of required) {
     assert.ok(pkg.files.includes(file), 'package.json missing ' + file)
-  // 公开仓没有 package.publish.json（只存在于源码仓）：缺失时跳过该清单断言
-  if (pub) assert.ok(pub.files.includes(file), 'package.publish.json missing ' + file)
+  }
+  if (!pub) { t.skip('package.publish.json absent (public mirror) - publish manifest assertions skipped'); return }
+  for (const file of required) {
+    assert.ok(pub.files.includes(file), 'package.publish.json missing ' + file)
   }
 })

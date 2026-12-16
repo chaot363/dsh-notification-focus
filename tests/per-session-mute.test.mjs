@@ -84,7 +84,7 @@ test('host: muted sessions wired into env, persistence, snapshot and POST', () =
   assert.equal((host.match(/mutedSessions: MUTED_SESSIONS\.slice\(\)/g) || []).length, 2, 'persist + env baseline')
   assert.ok(host.includes('mutedSessions: [...MUTED_SESSIONS]'), 'config GET snapshot')
   assert.ok(host.includes('if (Array.isArray(body.mutedSessions)) MUTED_SESSIONS = normalizeMutedSessions(body.mutedSessions, false)'), 'config POST strict validation')
-  assert.ok(host.includes('if (Array.isArray(s.mutedSessions)) MUTED_SESSIONS = normalizeMutedSessions(s.mutedSessions, false)'), 'startup load apply')
+  assert.ok(host.includes("if (useDisk('mutedSessions') && Array.isArray(s.mutedSessions)) MUTED_SESSIONS = normalizeMutedSessions(s.mutedSessions, false)"), 'startup load apply（F4 后带字段级合并门控）')
 })
 
 test('host: delivery gate drops muted sessions before history, audio and toast', () => {
@@ -98,7 +98,7 @@ test('host: delivery gate drops muted sessions before history, audio and toast',
   assert.ok(body.indexOf('typeof sid === \'string\'') < gate, 'gate must require a string sessionId')
   assert.ok(gate < body.indexOf('historyStore.add('), 'muted events must not be recorded')
   assert.ok(gate < body.indexOf('const customPath ='), 'muted events must not reach sound selection')
-  assert.ok(gate < body.indexOf('return deliver('), 'muted events must not reach toast delivery')
+  assert.ok(gate < body.indexOf('await deliver('), 'muted events must not reach toast delivery')
   // 应用内审批卡片 / waterfall 裁决逻辑完全不动
   assert.ok(host.includes('return Promise.race(['))
   assert.equal(host.includes('ctx.approval.decide('), false)
@@ -107,11 +107,11 @@ test('host: delivery gate drops muted sessions before history, audio and toast',
 
 // ---------- 3. client.js 源码守卫 ----------
 
-test('client: 🔔 mute control lives in settings only, before 其他', () => {
+test('client: 🔔 mute control lives in settings only, before 更多设置', () => {
   assert.ok(client.includes('🔔'), 'bell marker missing')
   assert.ok(client.includes('🔕'), 'muted marker missing')
   assert.ok(client.includes('🔔 会话免打扰'), 'section title missing')
-  assert.ok(client.indexOf('会话免打扰') < client.indexOf("'其他'"), 'mute section must sit before 其他')
+  assert.ok(client.indexOf('会话免打扰') < client.indexOf("'更多设置'"), 'mute section must sit before 更多设置')
   assert.ok(client.includes('暂未获取到会话'), 'empty session list must not white-screen')
   assert.ok(client.includes('mutedSessions: s.mutedSessions'), 'config fields must include mutedSessions')
   // CONFIG GET 仍走合并式 setState：mutedSessions 与异步字段都保留
@@ -131,7 +131,10 @@ test('client: archived hidden, no session id, DSH order, collapsed workspaces', 
 
   // 工作区名走 ctx.get('workspaces') 动态获取，失败回退 cwd 目录名；不加 inject 硬门卫
   assert.ok(client.includes("viewCtx?.get?.('workspaces')"), 'workspace service lookup missing')
-  assert.ok(client.includes('baseNameOf(s.cwd)'), 'cwd basename fallback missing')
+  assert.ok(!client.includes('baseNameOf(s.cwd)'), 'stray sessions must not be grouped by cwd basename (评审：与侧边栏对不上)')
+  // i18n（2026-12-16）：分组名走词表 key；zh 值仍在 STRINGS_UI 里（'未分组'）
+  assert.ok(client.includes("workspace: tUi('ui.mute.ungrouped')"), 'stray sessions must live in the single ungrouped bucket')
+  assert.ok(client.includes("'默认工作区'"), 'default-workspace must display its localized name')
   // 标题完整显示：不再 slice(0,60)
   assert.ok(!client.includes("slice(0, 60)"), 'session title must not be truncated')
   assert.ok(client.includes('dshnotify-mute-title'), 'wrappable session title class missing')
@@ -152,8 +155,9 @@ test('client: archived hidden, no session id, DSH order, collapsed workspaces', 
   assert.ok(client.includes("typeof ref.rename === 'function'"), 'legacy rename API missing')
   assert.ok(client.includes('binding.session'), '0.3 rename API missing')
   assert.ok(client.includes('renameDraft: null'), 'rename draft state missing')
-  assert.ok(client.includes("className: 'dshnotify-mini dshnotify-mini-save', onClick: saveDraft }, '保存'"), 'compact save button missing')
-  assert.ok(client.includes("className: 'dshnotify-mini', onClick: () => setState(prev => ({ ...prev, renameDraft: null })) }, '取消'"), 'compact cancel button missing')
+  // i18n（2026-12-16）：按钮文案走词表 key（zh 值 '保存'/'取消' 在 STRINGS_UI）
+  assert.ok(client.includes("className: 'dshnotify-mini dshnotify-mini-save', onClick: saveDraft }, tUi('ui.rename.save'))"), 'compact save button missing')
+  assert.ok(client.includes("className: 'dshnotify-mini', onClick: () => setState(prev => ({ ...prev, renameDraft: null })) }, tUi('ui.rename.cancel'))"), 'compact cancel button missing')
   assert.ok(client.includes('不点不会改任何数据'), 'consent notice missing')
   // UI：小标签跟在名字右边，点了才展开；同名保存和中途失败都要有反馈
   assert.ok(client.includes('dshnotify-mute-line'), 'inline name line missing')
@@ -242,7 +246,8 @@ test('client: archived hidden, no session id, DSH order, collapsed workspaces', 
 
   // 数量：行尾灰色小字，无括号；静态总数显示精确值
   assert.ok(client.includes('dshnotify-wsgroup-count'), 'trailing count element missing')
-  assert.ok(client.includes("'aria-label': '共 ' + g.sessions.length + ' 个对话'"), 'count aria-label missing')
+  // i18n（2026-12-16）：计数 aria-label 走模板 key（zh 值 '共 {n} 个对话' 在 STRINGS_UI）
+  assert.ok(client.includes("'aria-label': tUi('ui.mute.groupCount', { n: g.sessions.length })"), 'count aria-label missing')
   assert.ok(!client.includes("'（' + g.sessions.length + '）'"), 'parenthesized count must be gone')
 })
 
@@ -261,4 +266,19 @@ test('host module loads with NO_TOAST on and no notification is emitted', async 
   const mod = await import('../index.js')
   assert.equal(mod.name, 'dsh-notification')
   assert.equal(typeof mod.__test.shouldNotify, 'function')
+})
+
+test('Tier-1: 工作区整组静默开关（组级一键，走同一 saveMuted 差量通道）', () => {
+  // 2026-12-15：改为函数声明以便行为测试抽取（见 group-mute.test.mjs；红队 M24/M25）
+  assert.ok(client.includes('function toggleGroupMute('), '组级静默函数缺失')
+  assert.ok(client.includes('本组全部静默'), '组级静默按钮文案缺失')
+  assert.ok(client.includes('恢复本组提醒'), '组级恢复文案缺失')
+  assert.ok(client.includes('e.stopPropagation(); toggleGroupMute(fullSessions)'), '组按钮点击必须阻止冒泡到组展开')
+  assert.ok(client.includes('fullSessions.every((s) => groupMutedSet.has(s.id))'), '整组判定必须按未过滤完整组')
+  // 评审修复：图标必须是状态语义（默认 🔔 提醒中，全静默 🔕），不能反过来误导为默认不通知
+  assert.ok(client.includes("groupAllMuted ? '🔕' : '🔔'"), '组按钮图标必须是状态语义')
+  assert.ok(!client.includes('muteShowAllGroups'), '不再有前30截断/显示全部机制（评审改为全量折叠）')
+  assert.ok(client.includes('mute-expanded.v2'), '展开状态 key 必须已升版（首次打开默认全折叠）')
+  assert.ok(client.includes('for (const g of groups)'), '工作区分组必须全量渲染')
+  assert.ok(client.includes('.dshnotify-wsgroup-open + .dshnotify-mute-row'), '展开后首行会话间距必须收窄（评审）')
 })

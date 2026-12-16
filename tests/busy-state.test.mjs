@@ -91,7 +91,8 @@ test('源码守卫：共享 checking/busy 已删除，控件按 inflight 集合�
   assert.ok(main.includes("startInflight('primary'"), '主按钮点击必须 startInflight(primary)')
   assert.ok(!main.includes("startInflight('test'"), '主按钮绝不能动 test 的在飞状态（旧缺陷就是这么来的）')
   // 60 秒看门狗只守主按钮的修复路径
-  assert.ok(main.includes("startInflight('primary', 60000, '自检超时"), '主按钮修复路径要有自己的 60s 看门狗')
+  // i18n（2026-12-16）：超时文案走词表 key（zh 值 '自检超时，请完全退出 DSH 后重试' 在 STRINGS_UI）
+  assert.ok(main.includes("startInflight('primary', 60000, tUi('ui.timeout.selfcheck')"), '主按钮修复路径要有自己的 60s 看门狗')
   assert.ok(!main.includes('s.checking'), '看门狗不许再引用 checking')
 
   // 底部发送按钮只 startInflight('test')

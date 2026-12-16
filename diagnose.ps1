@@ -216,6 +216,7 @@ if ($NoToast) {
 Section '7. 插件的诊断日志（投递/动作两份常开，host-diag 需开环境变量）'
 $logs = @(
   (Join-Path $env:TEMP 'dsh-notification-delivery.log'),
+  (Join-Path $env:TEMP 'dsh-notification-audit.log'),
   (Join-Path $env:TEMP 'dsh-notification-action-diag.log'),
   (Join-Path $env:TEMP 'dsh-notification-render-error.log'),
   (Join-Path $env:TEMP 'dsh-notification-host-diag.log'),

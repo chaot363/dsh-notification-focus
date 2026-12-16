@@ -26,6 +26,7 @@
 //     arguments; the Host must supply them from the tool/call event by callId.
 
 import { randomBytes as nodeRandomBytes } from 'node:crypto'
+import { resolveLocale, th } from './i18n.js'
 
 /** Legacy navigation op. Frozen: validateApprovalAction still only accepts this. */
 export const OP_OPEN_APPROVAL = 'open-approval'
@@ -68,6 +69,26 @@ const APPROVE_BINDING_FIELDS = Object.freeze(['callId', 'sessionId', 'toolName',
 
 /** Strict URL shape shared with the PowerShell protocol handler. */
 const NOTIFY_URL_RE = /^dshnotify:\/\/act\?op=([^&#/?]+)&token=([^&#/?]+)&t=([^&#/?]+)$/
+
+// 多语言（i18n P1）：审批按钮文案的生效语言。index.js 在接受 client 上报的
+// languageEffective 后调用 setApprovalLocale 同步进来；各 builder 也接受可选
+// locale 选项覆盖（优先）。两者都缺时回退 'zh'（改造前行为，保旧测试逐字绿）。
+let approvalLocale = 'zh'
+
+/**
+ * 同步宿主生效语言（P3-1）：统一走 resolveLocale(raw, null)——命中已注册 id 才接受，
+ * 映射不到（null）忽略、保持当前生效语言不变。返回实际生效值。
+ */
+export function setApprovalLocale(locale) {
+  const hit = resolveLocale(locale, null)
+  if (hit) approvalLocale = hit
+  return approvalLocale
+}
+
+function resolveButtonLocale(locale) {
+  const hit = resolveLocale(locale, null)
+  return hit || approvalLocale
+}
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -315,15 +336,16 @@ export function validateApproveAction(action, deps = {}) {
 }
 
 /** Build the (navigation-only) action list for one approval. */
-export function buildApprovalActions({ askedId, token, label = 'Open approval in DSH' } = {}) {
+export function buildApprovalActions({ askedId, token, label, locale } = {}) {
   try {
     if (!validKey(askedId) || !validTokenShape(token)) return Object.freeze([])
-    if (typeof label !== 'string' || label.length === 0 || label.length > 40) return Object.freeze([])
+    const effLabel = label !== undefined ? label : th(resolveButtonLocale(locale), 'host.approval.open')
+    if (typeof effLabel !== 'string' || effLabel.length === 0 || effLabel.length > 40) return Object.freeze([])
     return Object.freeze([Object.freeze({
       op: OP_OPEN_APPROVAL,
       token,
       key: askedId,
-      label,
+      label: effLabel,
     })])
   } catch {
     return Object.freeze([])
@@ -388,12 +410,13 @@ export function buildActionXml(actions) {
  */
 export const FOCUS_PROTOCOL_URL = Object.freeze('dsh://open')
 
-export function buildFocusActionXml({ label = '回到 DSH 处理' } = {}) {
+export function buildFocusActionXml({ label, locale } = {}) {
   try {
-    if (typeof label !== 'string' || label.length === 0 || label.length > 40) return ''
+    const effLabel = label !== undefined ? label : th(resolveButtonLocale(locale), 'host.approval.focusHandle')
+    if (typeof effLabel !== 'string' || effLabel.length === 0 || effLabel.length > 40) return ''
     return '<actions><action activationType="protocol" arguments="'
       + escapeXmlAttribute(FOCUS_PROTOCOL_URL)
-      + '" content="' + escapeXmlAttribute(label) + '"/></actions>'
+      + '" content="' + escapeXmlAttribute(effLabel) + '"/></actions>'
   } catch {
     return '' // fail closed
   }
@@ -436,16 +459,22 @@ export function buildDecisionActionXml({
   token,
   approveToken,
   binding,
-  rejectLabel = '拒绝',
-  approveLabel = '⚠ 批准一次',
-  focusLabel = '去 DSH 确认',
+  rejectLabel,
+  approveLabel,
+  focusLabel,
+  locale,
 } = {}) {
   try {
     if (!validKey(askedId) || !validTokenShape(token)) return ''
+    const loc = resolveButtonLocale(locale)
+    const effRejectLabel = rejectLabel !== undefined ? rejectLabel : th(loc, 'host.approval.reject')
+    const effApproveLabel = approveLabel !== undefined ? approveLabel : th(loc, 'host.approval.approveOnce')
+    const effFocusLabel = focusLabel !== undefined ? focusLabel : th(loc, 'host.approval.focusConfirm')
     const validLabel = (s) => typeof s === 'string' && s.length > 0 && s.length <= 20
-    if (!validLabel(rejectLabel) || !validLabel(approveLabel) || !validLabel(focusLabel)) return ''
-    const action = (uri, label) => '<action activationType="protocol" arguments="'
-      + escapeXmlAttribute(uri) + '" content="' + escapeXmlAttribute(label) + '"/>'
+    if (!validLabel(effRejectLabel) || !validLabel(effApproveLabel) || !validLabel(effFocusLabel)) return ''
+    const action = (uri, label, style) => '<action activationType="protocol" arguments="'
+      + escapeXmlAttribute(uri) + '" content="' + escapeXmlAttribute(label) + '"'
+      + (style ? ' hint-buttonStyle="' + escapeXmlAttribute(style) + '"' : '') + '/>'
     const rejectUri = 'dshnotify://act?op=' + encodeURIComponent(REJECT_OP)
       + '&t=' + encodeURIComponent(token) + '&k=' + encodeURIComponent(askedId)
 
@@ -466,8 +495,10 @@ export function buildDecisionActionXml({
       approveUri = ''
     }
 
-    const buttons = [action(rejectUri, rejectLabel), action(FOCUS_PROTOCOL_URL, focusLabel)]
-    if (approveUri) buttons.push(action(approveUri, approveLabel))
+    // Tier-1 平台小件：拒绝按钮红色（hint-buttonStyle=Critical，需 toast 根 useButtonStyle="true"）；
+    // 批准按钮保持默认色，避免绿色暗示"安全"。
+    const buttons = [action(rejectUri, effRejectLabel, 'Critical'), action(FOCUS_PROTOCOL_URL, effFocusLabel)]
+    if (approveUri) buttons.push(action(approveUri, effApproveLabel))
     // Hard cap: never emit more than five buttons, even if this builder changes.
     return '<actions>' + buttons.slice(0, 5).join('') + '</actions>'
   } catch {
@@ -507,8 +538,8 @@ export function parseNotifyUrl(url) {
  * Tool arguments and model-generated justification are never passed to toast
  * actions or URLs by this module.
  */
-export function formatApprovalBody() {
-  return 'Open the approval card in DSH to review the tool call before deciding.'
+export function formatApprovalBody(locale) {
+  return th(resolveButtonLocale(locale), 'host.approval.bodyHint')
 }
 
 export default {
@@ -533,5 +564,6 @@ export default {
   parseNotifyUrl,
   escapeXmlAttribute,
   formatApprovalBody,
+  setApprovalLocale,
 }
 

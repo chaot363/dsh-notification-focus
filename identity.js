@@ -25,15 +25,17 @@ export const HOST_AUMID_HINTS = Object.freeze([
   'ai.deepseek.dsh.desktop',
 ])
 
-/** 身份来源的可读标签（给界面用，不暴露内部黑话）。 */
-export function describeIdentity(identity) {
+import { th } from './i18n.js'
+
+/** 身份来源的可读标签（给界面用，不暴露内部黑话）。locale 缺省 zh 保既有调用签名。 */
+export function describeIdentity(identity, locale = 'zh') {
   const i = identity || {}
   // 措辞必须精确：host 模式"没有注册新的通知身份 / 没建快捷方式"，
   // **不等于**"一个字节都没写"（点击协议、通知开关仍可能要写）。独立复核 P0。
-  if (i.mode === 'host') return '使用 DSH 自带的 Windows 通知身份（没有注册新的通知身份、没有新建快捷方式）'
-  if (i.mode === 'own') return '已注册本插件自己的通知身份'
-  if (i.mode === 'none') return '没有找到可用的通知身份'
-  return '正在检测通知身份'
+  if (i.mode === 'host') return th(locale, 'host.identity.host')
+  if (i.mode === 'own') return th(locale, 'host.identity.own')
+  if (i.mode === 'none') return th(locale, 'host.identity.none')
+  return th(locale, 'host.identity.detecting')
 }
 
 /**
