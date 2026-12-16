@@ -16,6 +16,10 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+// CI（en-US 环境）下客户端会按 navigator.languages 选英文，而本文件断言中文文案：
+// 钉死 zh-CN（同 i18n-client.test.mjs 手法；Node 的 navigator 是只读 getter，必须 defineProperty）。
+Object.defineProperty(globalThis, 'navigator', { value: { languages: ['zh-CN'] }, configurable: true })
+
 const here = dirname(fileURLToPath(import.meta.url))
 const CLIENT_PATH = resolve(here, '..', 'client.js')
 
