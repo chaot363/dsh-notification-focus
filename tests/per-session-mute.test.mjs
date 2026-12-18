@@ -271,7 +271,7 @@ test('host module loads with NO_TOAST on and no notification is emitted', async 
 test('Tier-1: 工作区整组静默开关（组级一键，走同一 saveMuted 差量通道）', () => {
   // 2026-12-15：改为函数声明以便行为测试抽取（见 group-mute.test.mjs；红队 M24/M25）
   assert.ok(client.includes('function toggleGroupMute('), '组级静默函数缺失')
-  assert.ok(client.includes('本组全部静默'), '组级静默按钮文案缺失')
+  assert.ok(client.includes('本组全部静音'), '组级静默按钮文案缺失')
   assert.ok(client.includes('恢复本组提醒'), '组级恢复文案缺失')
   assert.ok(client.includes('e.stopPropagation(); toggleGroupMute(fullSessions)'), '组按钮点击必须阻止冒泡到组展开')
   assert.ok(client.includes('fullSessions.every((s) => groupMutedSet.has(s.id))'), '整组判定必须按未过滤完整组')

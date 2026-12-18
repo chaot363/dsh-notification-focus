@@ -59,10 +59,18 @@ function makeEl(tag) {
 function installDom() {
   const body = makeEl('body')
   const store = new Map()
+  const listeners = new Map()
+  const listen = (key, fn) => {
+    const list = listeners.get(key) || []
+    list.push(fn)
+    listeners.set(key, list)
+  }
   const fakeDoc = {
     createElement: makeEl,
     body,
     execCommand: () => true,
+    addEventListener: (type, fn) => listen('doc:' + type, fn),
+    removeEventListener() {},
   }
   globalThis.document = fakeDoc
   globalThis.window = {
@@ -70,21 +78,26 @@ function installDom() {
       getItem: (k) => (store.has(k) ? store.get(k) : null),
       setItem: (k, v) => store.set(k, String(v)),
     },
-    addEventListener() {},
+    addEventListener: (type, fn) => listen('win:' + type, fn),
     removeEventListener() {},
   }
   // Node 24 的 navigator 是只读 getter，必须用 defineProperty 覆盖
   Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: () => Promise.resolve() } }, configurable: true })
   const realSetTimeout = globalThis.setTimeout
   globalThis.setTimeout = (fn) => realSetTimeout(fn, 0) // 首屏延迟改成 0，测试不用等 2.5s
-  return { body, store, restore: () => { globalThis.setTimeout = realSetTimeout } }
+  return {
+    body, store,
+    emit(target, type) { for (const fn of listeners.get(target + ':' + type) || []) fn() },
+    restore: () => { globalThis.setTimeout = realSetTimeout },
+  }
 }
 
 // 这三个常量在 client.js 里是模块级的，抠出来的函数体引用它们；测试里必须补上，
 // 否则 ReferenceError 会被 poll 的 catch 吞掉，表现为"什么都没挂"（我一开始就踩了这个坑）。
 const ROUTE_CONSTS = "const STATUS_ROUTE='/api/dsh-notify/status';" +
   "const REPAIR_ROUTE='/api/dsh-notify/repair';" +
-  "const EXPORT_ROUTE='/api/dsh-notify/export';"
+  "const EXPORT_ROUTE='/api/dsh-notify/export';" +
+  "const TEST_ROUTE='/api/dsh-notify/test';"
 
 // 每个 mount() 的返回值都记下来，测试结束统一 dispose：
 // 不释放的话 mountHealthBanner 里的 20 秒轮询会让进程永远不退出
@@ -200,4 +213,125 @@ test('横幅只挂在界面上，不碰 DSH 的 React 树（纯 DOM）', () => {
   assert.ok(fnSrc.includes('document.createElement'), '用原生 DOM 建节点')
   assert.ok(fnSrc.includes('document.body.appendChild'), '挂到 body 上，不依赖 slot')
   assert.ok(!fnSrc.includes('React'), '不能依赖 React')
+})
+
+test('actions 从 repair 变为 test+export 时横幅按钮重建（同错误码也不能留陈旧按钮）', async (t) => {
+  const dom = installDom()
+  try {
+    let payload = { health: { level: 'error', code: 'delivery_failed', title: '第一次', hint: '旧提示', actions: ['repair'] } }
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/status')) return { ok: true, json: async () => payload }
+      return { ok: true, json: async () => ({}) }
+    }
+    const mount = buildMount()
+    const dispose = mount()
+    t.after(dispose)
+    await flush()
+    const firstBanner = dom.body.children[0]
+    assert.ok(firstBanner, '前置：错误横幅必须挂出')
+    const firstRow = firstBanner.children[firstBanner.children.length - 1]
+    assert.ok(firstRow.children.some((b) => b.textContent === '自动修复'), '前置：旧 actions 只有自动修复')
+    assert.ok(!firstRow.children.some((b) => b.textContent === '发送测试通知'), '前置：旧 actions 没有测试按钮')
+
+    // 同一个错误码/同一个横幅实例期间，后端 actions 发生变化（例如状态升级或修复后刷新）。
+    payload = { health: { level: 'error', code: 'delivery_failed', title: '第二次', hint: '请点发送测试通知', actions: ['test', 'export'] } }
+    dom.emit('win', 'focus') // 等价于下一轮 poll 返回新 health
+    await flush()
+    assert.equal(dom.body.children.length, 1)
+    const secondBanner = dom.body.children[0]
+    assert.notEqual(secondBanner, firstBanner, 'actions 改变必须重建横幅节点，不能原地只改文字')
+    assert.ok(secondBanner.querySelector('[data-role="title"]').textContent.includes('第二次'))
+    const labels = secondBanner.children[secondBanner.children.length - 1].children.map((b) => b.textContent)
+    assert.ok(labels.includes('发送测试通知'), 'actions 含 test 必须渲染发送测试通知，实际：' + labels.join(','))
+    assert.ok(labels.includes('导出诊断'))
+    assert.ok(labels.includes('报告问题'))
+    assert.ok(!labels.includes('自动修复'), '新 actions 不再含 repair 时旧按钮必须消失')
+    dispose()
+  } finally { dom.restore() }
+})
+
+test('点横幅「发送测试通知」仅 POST 一次 /test（busy 防重复），回执 check.health ok 后横幅收起', async (t) => {
+  const dom = installDom()
+  try {
+    const calls = []
+    let releaseTest
+    const gate = new Promise((resolveGate) => { releaseTest = resolveGate })
+    globalThis.fetch = async (url, opts = {}) => {
+      const method = opts.method || 'GET'
+      const u = String(url)
+      calls.push(u + ':' + method)
+      if (u.includes('/status')) {
+        return { ok: true, json: async () => ({ health: { level: 'error', code: 'delivery_failed', title: '发送失败', hint: '点发送测试通知重试', actions: ['test', 'export'] } }) }
+      }
+      if (u.endsWith('/api/dsh-notify/test')) {
+        await gate
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true, delivered: true, note: '已发出（脚本退出码 0）',
+            check: { health: { level: 'ok', code: 'ok', title: '通知正常', hint: '', actions: ['test'] }, checkedAt: 123 },
+          }),
+        }
+      }
+      return { ok: true, json: async () => ({}) }
+    }
+    const mount = buildMount()
+    const dispose = mount()
+    t.after(dispose)
+    await flush()
+    const banner = dom.body.children[0]
+    assert.ok(banner, '错误横幅必须挂出')
+    const row = banner.children[banner.children.length - 1]
+    const labels = row.children.map((b) => b.textContent)
+    assert.ok(labels.includes('发送测试通知'), '必须渲染发送测试通知按钮')
+    assert.ok(labels.includes('导出诊断'))
+    assert.ok(labels.includes('报告问题'))
+    const testBtn = row.children.find((b) => b.textContent === '发送测试通知')
+    // 连续点击：第一次在等待响应时 busy=true，第二次必须被防重复挡下。
+    const p1 = testBtn.click()
+    const p2 = testBtn.click()
+    releaseTest()
+    await Promise.all([p1, p2])
+    await flush()
+    const testCalls = calls.filter((c) => c.includes('/api/dsh-notify/test:POST'))
+    assert.equal(testCalls.length, 1, '只应发一次 POST /test（busy 防重复），实际调用：' + calls.join(' | '))
+    assert.equal(dom.body.children.length, 0, '回执 check.health level=ok 后横幅必须收起')
+    dispose()
+  } finally { dom.restore() }
+})
+
+test('发送测试回执 check.health 仍为 error 时横幅更新标题并按 note 更新 hint', async (t) => {
+  const dom = installDom()
+  try {
+    globalThis.fetch = async (url, opts = {}) => {
+      const u = String(url)
+      if (u.includes('/status')) {
+        return { ok: true, json: async () => ({ health: { level: 'error', code: 'delivery_failed', title: '第一次失败', hint: '旧提示', actions: ['test', 'export'] } }) }
+      }
+      if (u.endsWith('/api/dsh-notify/test')) {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true, delivered: false, note: '回执里的新提示：NO_TOAST 下不真发',
+            check: { health: { level: 'error', code: 'delivery_failed', title: '仍不可用', hint: '回执 health 自带 hint', actions: ['test', 'export'] }, checkedAt: 456 },
+          }),
+        }
+      }
+      return { ok: true, json: async () => ({}) }
+    }
+    const mount = buildMount()
+    const dispose = mount()
+    t.after(dispose)
+    await flush()
+    const banner = dom.body.children[0]
+    const row = banner.children[banner.children.length - 1]
+    const testBtn = row.children.find((b) => b.textContent === '发送测试通知')
+    assert.ok(testBtn)
+    await testBtn.click()
+    await flush()
+    assert.equal(dom.body.children.length, 1, 'health 仍为 error 时横幅保留')
+    assert.equal(banner.querySelector('[data-role="title"]').textContent, '仍不可用')
+    assert.equal(banner.querySelector('[data-role="hint"]').textContent, '回执里的新提示：NO_TOAST 下不真发')
+    dispose()
+  } finally { dom.restore() }
 })

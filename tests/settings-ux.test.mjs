@@ -180,7 +180,7 @@ test('deliveryStateLine：状态行常驻去向只拼有证据的部分（Tier-1
   assert.equal(deliveryStateLine(null), '')
   // 数据缺失时也常驻显示（横幅未知/门控关），不再整行消失——用户反馈看不到此行后的修正；
   // 无证据就是未知（红队 B9），不能声称 Windows 默认值「开」。
-  assert.equal(deliveryStateLine({}), '横幅：未知 · 系统免打扰门控：关 · 上条：还没发过')
+  assert.equal(deliveryStateLine({}), '横幅：未知 · 系统免打扰联动：关 · 上条：还没发过')
   const full = deliveryStateLine({
     systemState: { appBanner: true, globalToasts: true },
     dnd: { active: false },
@@ -188,7 +188,7 @@ test('deliveryStateLine：状态行常驻去向只拼有证据的部分（Tier-1
   })
   assert.ok(full.includes('横幅：开'), full)
   assert.ok(full.includes('系统免打扰：关'), full)
-  assert.ok(full.includes('上条：已投递'), full)
+  assert.ok(full.includes('上条：已发送'), full)
   // 红队 M29：globalToasts=true 时绝不能说「全局通知：关」（条件取反会被抓住）
   assert.equal(full.includes('全局通知'), false, 'globalToasts=true 不应出现全局通知告警：' + full)
   assert.ok(deliveryStateLine({ systemState: { globalToasts: false } }).includes('全局通知：关'), 'globalToasts=false 必须告警')
@@ -397,7 +397,7 @@ test('F11：selfCheckColor 兜底链最终默认 warn（不再默认绿），hea
 test('F13：deliveryStateLine quietNow=true 时拼「静音时段：生效中」段，false/缺失不拼（与免打扰门控段并存）', () => {
   const on = deliveryStateLine({ quietNow: true })
   assert.ok(on.includes('静音时段：生效中'), on)
-  assert.ok(on.includes('系统免打扰门控：关'), '门控段必须仍在、不得混淆：' + on)
+  assert.ok(on.includes('系统免打扰联动：关'), '门控段必须仍在、不得混淆：' + on)
   assert.ok(!deliveryStateLine({ quietNow: false }).includes('静音时段'), 'quietNow=false 不得显示静音时段段')
   assert.ok(!deliveryStateLine({}).includes('静音时段'), '缺 quietNow 不得显示')
 })

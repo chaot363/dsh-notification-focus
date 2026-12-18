@@ -227,12 +227,12 @@ test('主按钮文案必须跟 health 的第一个动作一致（绿状态不许
 
   assert.deepEqual(at(['test']), { kind: 'test', label: '发送测试通知' }, '绿色/未验证 → 发测试，不是修复')
   assert.deepEqual(at(['repair']), { kind: 'repair', label: '自动修复' })
-  assert.deepEqual(at(['fix-os', 'open-settings']), { kind: 'global', label: '打开系统通知' })
+  assert.deepEqual(at(['fix-os', 'open-settings']), { kind: 'global', label: '开启系统通知' })
   assert.deepEqual(at([]), { kind: 'check', label: '重新检查' })
   assert.deepEqual(at(undefined), { kind: 'check', label: '重新检查' }, '没有 actions 时退化为重新检查')
   // repair 优先级高于 test；fix-os 最高
   assert.deepEqual(at(['test', 'repair']), { kind: 'repair', label: '自动修复' })
-  assert.deepEqual(at(['repair', 'fix-os']), { kind: 'global', label: '打开系统通知' })
+  assert.deepEqual(at(['repair', 'fix-os']), { kind: 'global', label: '开启系统通知' })
 
   // 旧的错误判定必须彻底消失，且 test 动作要走真正的 /test
   assert.ok(!client.includes('selfCheckNeedsRepair'), '旧判定已删除')
@@ -462,7 +462,7 @@ test('config POST 响应带 persisted，且旧字段保持兼容', () => {
   // 这条只测"路由存在 + 返回形状"：写盘目标在测试里是真实的 %LOCALAPPDATA%，
   // 为不污染用户配置，这里只断言 client 侧契约字段在源码里出现（真跑落盘见 config-persist.test.mjs）。
   const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
-  assert.ok(src.includes('hasSettingFields ? await persistSettings() : true'), '必须等落盘结果再响应；report-only POST 不落盘（P2-1 改版，见 i18n 任务报告）')
+  assert.ok(src.includes('hasSettingFields ? await persistSettings({ reserved: hasSettingFields }) : true'), '必须等落盘结果再响应；report-only POST 不落盘（P2-1）；落盘不再二次 bump 预约的版本号（F15 TOCTOU）')
   assert.ok(src.includes('{ ...snapshot(), persisted, warnings }'), '响应必须带上 persisted+warnings，且保留原有快照字段')
   assert.ok(src.includes('config POST keys:'), '保留既有诊断日志（per-session-mute 测试依赖）')
 })

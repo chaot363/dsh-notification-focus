@@ -74,8 +74,8 @@ test('/quiet：注册文案为注册时快照（zh），handler 返回随生效�
   assert.equal((await quietSpec.handler({ rawInput: '0' })).text, '已取消静音')
 
   await postConfig({ languageEffective: 'en' })
-  assert.equal((await quietSpec.handler({ rawInput: '15' })).text, 'Muted for 15 minutes', 'handler 实时取词切英文')
-  assert.equal((await quietSpec.handler({ rawInput: '0' })).text, 'Mute cancelled')
+  assert.equal((await quietSpec.handler({ rawInput: '15' })).text, 'Muted for 15 min', 'handler 实时取词切英文')
+  assert.equal((await quietSpec.handler({ rawInput: '0' })).text, 'Mute canceled')
   assert.equal(quietSpec.description, '静音 DSH 通知 N 分钟（默认 30；/quiet 0 取消）', '注册快照不随语言切换更新（已知限制）')
 
   await postConfig({ languageEffective: 'zh' })

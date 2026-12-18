@@ -77,5 +77,5 @@ test('B1：只剩部分空位 → 只静默能放下的数量并提示', () => {
   const { state } = run({ muted: near, group: ['g1', 'g2', 'g3', 'g4', 'g5'] })
   assert.equal(state.mutedSessions.length, 200)
   assert.equal(state.mutedSessions.filter((id) => id.startsWith('g')).length, 1)
-  assert.match(state.muteNotice, /只静默了 1/)
+  assert.match(state.muteNotice, /只静音了 1/)
 })

@@ -275,7 +275,7 @@ test('resolveLocale 跨端矩阵：与 client mapLocaleCandidate 对齐（P3-1�
 test('th zh-Hant 回退链含 zh 中间档（P2-3）；P2 后命中繁中自有词条', () => {
   assert.equal(th('zh-Hant', 'host.completion.title', { title: 'X' }), '任務完成 · X', 'P2 zh-Hant 自有繁中词条优先于 zh 中间档')
   assert.equal(th('zh-Hant', 'host.test.noteDisabled'), '通知總開關是關閉的，沒有傳送')
-  assert.equal(th('zh-Hant', 'host.config.warningInvalidAudio', { kind: '任務完成' }), '任務完成的本機音訊檔案不存在或無效，通知將改用預設聲音')
+  assert.equal(th('zh-Hant', 'host.config.warningInvalidAudio', { kind: '任務完成' }), '「任務完成」通知的本機音訊檔案不存在或無效，通知將改用預設音效')
   assert.equal(th('zh-Hant', 'host.nope.key'), 'host.nope.key', '全链缺键回 key 本身')
   assert.equal(th('ja', 'host.completion.title', { title: 'X' }), 'タスク完了 · X', 'P2 ja 自有词条')
   for (const loc of ['zh-Hant', 'ja', 'ru', 'ko']) {

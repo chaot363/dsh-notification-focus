@@ -2,6 +2,11 @@
 //
 // 结构说明：factory() 无参、不 require react，只做焦点上报（纯 DOM），会话 key 用 ctx.get() 惰性取；
 // 设置页 UI 用 h() 手写元素。CLIENT_DIAG 控制客户端诊断上报（默认 false）。
+//
+// HMR 安全（task-17）：DSH 热重载会在同一 realm 以 classic script 再次执行本文件，
+// 顶层 const/let 二次声明会抛 SyntaxError 且 __ModuleLoader__.load 永不执行。整文件包进箭头 IIFE
+// 形成独立词法作用域；每次执行仍调用 window.__ModuleLoader__.load 重新注册新 factory。
+;(() => {
 
 const FOCUS_ROUTE = '/api/dsh-notify/focus'
 const DIAG_ROUTE = '/api/dsh-notify/diag'
@@ -38,23 +43,23 @@ const STRINGS_UI = {
     'ui.field.respectSystemDnd': '系统免打扰静音', 'ui.field.language': '界面语言',
     'ui.sound.default': '默认', 'ui.sound.im': '消息', 'ui.sound.mail': '邮件', 'ui.sound.reminder': '提醒',
     'ui.sound.loopingCall': '循环来电', 'ui.sound.loopingAlarm': '循环闹钟', 'ui.sound.loopingAlarm2': '循环闹钟2', 'ui.sound.loopingCall2': '循环来电2', 'ui.sound.none': '静音',
-    'ui.install.zeroWrites': '用 DSH 自带的身份（没有注册新身份）', 'ui.install.aumid': '已注册通知身份', 'ui.install.shortcut': '已建开始菜单快捷方式',
+    'ui.install.zeroWrites': '用 DSH 自带的身份（没有注册新身份）', 'ui.install.aumid': '已注册通知身份', 'ui.install.shortcut': '已创建开始菜单快捷方式',
     'ui.install.protocol': '已注册点击协议', 'ui.install.osapp': '已打开本应用的通知开关', 'ui.install.banner': '已打开通知横幅',
     'ui.install.globalOn': '已自动打开系统通知总开关', 'ui.install.tested': '已尝试真发一条测试通知（系统是否显示无法确认）', 'ui.install.nothing': '本次没有需要改动的地方',
     'ui.install.doneTitle': '✅ 安装自检已完成', 'ui.install.failTitle': '⚠️ 安装自检没通过，但下面这些已经动过了', 'ui.install.dismiss': '知道了',
     'ui.sysnote.globalOff': '⚠  Windows 的全局通知开关是关的：任何应用都不会弹', 'ui.sysnote.appBannerOff': '⚠  本应用的通知横幅被关掉了：通知只会进通知中心，不会在屏幕上弹出',
-    'ui.sysnote.quietTime': '💤  系统当前处于免打扰（专注助手）：通知只会进通知中心', 'ui.sysnote.notPresent': '🔒  屏幕锁着或会话无人，通知可能不显示',
+    'ui.sysnote.quietTime': '💤  系统当前处于免打扰：通知只会进通知中心', 'ui.sysnote.notPresent': '🔒  屏幕锁着或会话无人，通知可能不显示',
     'ui.sysnote.quietActive': '静音时段：生效中',
     'ui.delivery.bannerOn': '横幅：开', 'ui.delivery.bannerOff': '横幅：关', 'ui.delivery.bannerUnknown': '横幅：未知', 'ui.delivery.globalOff': '全局通知：关',
-    'ui.delivery.dndOn': '系统免打扰：开', 'ui.delivery.dndOff': '系统免打扰：关', 'ui.delivery.dndUnknown': '系统免打扰：未知', 'ui.delivery.dndGateOff': '系统免打扰门控：关',
-    'ui.delivery.lastOk': '已投递', 'ui.delivery.lastTimeout': '超时失败', 'ui.delivery.lastSuppressed': '被系统拒绝', 'ui.delivery.lastFailed': '发送失败', 'ui.delivery.lastNever': '还没发过',
+    'ui.delivery.dndOn': '系统免打扰：开', 'ui.delivery.dndOff': '系统免打扰：关', 'ui.delivery.dndUnknown': '系统免打扰：未知', 'ui.delivery.dndGateOff': '系统免打扰联动：关',
+    'ui.delivery.lastOk': '已发送', 'ui.delivery.lastTimeout': '超时失败', 'ui.delivery.lastSuppressed': '被系统拒绝', 'ui.delivery.lastFailed': '发送失败', 'ui.delivery.lastNever': '还没发过',
     'ui.delivery.last': '上条：{what}', 'ui.delivery.lastAt': '上条：{what}（{time}）',
-    'ui.primary.global': '打开系统通知', 'ui.primary.repair': '自动修复', 'ui.primary.test': '发送测试通知', 'ui.primary.check': '重新检查',
+    'ui.primary.global': '开启系统通知', 'ui.primary.repair': '自动修复', 'ui.primary.test': '发送测试通知', 'ui.primary.check': '重新检查',
     'ui.ctrl.busySending': '发送中…', 'ui.ctrl.busyChecking': '检查中…', 'ui.ctrl.busyRepairing': '修复中…',
     'ui.ctrl.send': '发送', 'ui.ctrl.export': '导出诊断', 'ui.ctrl.exportBusy': '导出中…', 'ui.ctrl.report': '报告问题', 'ui.ctrl.reportBusy': '准备中…',
     'ui.grace.empty': '未填写数字，已按 0 秒保存（0 表示立即弹通知）', 'ui.grace.over': '0 表示关闭；最多 {max} 秒，已按 {max} 秒保存', 'ui.grace.negative': '不能为负数，已按 0 秒保存',
     'ui.banner.title': '通知提醒', 'ui.banner.closeTitle': '关闭（同类问题不再打扰）', 'ui.banner.openSettings': '打开 Windows 通知设置',
-    'ui.banner.openedSettings': '已打开系统通知设置页', 'ui.banner.openFailed': '没能自动打开，请手动打开：设置 → 系统 → 通知', 'ui.banner.openSystem': '打开系统通知',
+    'ui.banner.openedSettings': '已打开系统通知设置页', 'ui.banner.openFailed': '没能自动打开，请手动打开：设置 → 系统 → 通知', 'ui.banner.openSystem': '开启系统通知',
     'ui.diag.copied': '诊断已复制到剪贴板，直接粘给作者即可', 'ui.diag.reportOpened': '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）',
     'ui.diag.generated': '诊断已生成（复制失败，请到 %TEMP% 找 dsh-notification-delivery.log）',
     'ui.savebar.default': '设置改动会自动保存', 'ui.savebar.saved': '已保存 {fields} @ {at}', 'ui.savebar.retry': '重试保存',
@@ -68,14 +73,14 @@ const STRINGS_UI = {
     'ui.status.title': '通知状态', 'ui.status.checking': '正在检查…', 'ui.status.rechecked': '已重新检查', 'ui.status.recheckFailed': '重新检查失败，请重试', 'ui.status.enabledOff': '通知已关闭',
     'ui.row.enabled': '启用通知提醒',
     'ui.loadFailure.title': '设置文件读取失败', 'ui.loadFailure.desc': '设置文件损坏或无法读取，已按默认值加载；保存会重建配置文件',
-    'ui.loadFailure.applyFailed': '设置应用失败，已按默认值补全；保存设置会重建配置文件', 'ui.firstRunWriteFailed': '首次启动标记写入失败，重启后可能会再次弹出首启通知',
+    'ui.loadFailure.applyFailed': '设置未能应用，已按默认值补全；保存设置会重建配置文件', 'ui.firstRunWriteFailed': '首次启动标记写入失败，重启后可能会再次弹出首启通知',
     'ui.test.title': '示例提醒', 'ui.test.desc': '立刻弹一条示例提醒，只用于确认通知链路；测试通知会绕过静音时段',
     'ui.test.sent': '已发送', 'ui.test.notSent': '没有发出', 'ui.test.status': '测试通知：{note}', 'ui.test.statusAt': '测试通知：{note} @ {at}',
     'ui.sec.typesSounds': '提醒类型与提示音', 'ui.sec.typesSoundsNote': '四类都关 = 这四类都不提醒（不会退化成「全开」）；要连空闲提醒等一起关，请用上面的总开关',
     'ui.sec.timing': '提醒时机', 'ui.sec.idle': '空闲提醒', 'ui.sec.tts': '语音与自定义音', 'ui.sec.history': '通知历史', 'ui.sec.more': '更多设置',
     'ui.row.quietTitle': '静音时段', 'ui.row.quietDesc': '两边都填才生效（HH:mm，如 08:30），留空表示不静音；起止填成同一个时间等于不静音；这段时间内不通知，结束后不补发',
     'ui.time.start': '静音开始时间', 'ui.time.end': '静音结束时间', 'ui.time.to': '至', 'ui.time.invalid': '「{raw}」不是有效的时间，请填写 HH:mm（如 08:30）',
-    'ui.snooze.title': '临时静音生效中', 'ui.snooze.desc': '已静默至 {time}；重启后仍有效，到期自动结束',
+    'ui.snooze.title': '临时静音生效中', 'ui.snooze.desc': '已静音至 {time}；重启后仍有效，到期自动结束',
     'ui.row.graceTitle': '审批等待（秒）', 'ui.row.graceDesc': '请求审批后等几秒；0–60 秒，0 表示立即弹；期间你已处理就不弹通知',
     'ui.row.alwaysTitle': '在场也提醒', 'ui.row.alwaysDesc': '你正看着会话时也弹系统通知；静音时段仍优先',
     'ui.row.idleEnabledTitle': '启用空闲提醒', 'ui.row.idleEnabledDesc': '一轮结束后一直没回来时提醒一次',
@@ -84,11 +89,11 @@ const STRINGS_UI = {
     'ui.mute.risk': '点「✎ 命名」可编辑当前会话名，点保存才会写回 DSH（最长 80 字节，约 26 个汉字）；这会覆盖原名字、DSH 不再自动改名，且无法撤销。不点不会改任何数据。',
     'ui.mute.searchPlaceholder': '搜索工作区或会话名…', 'ui.mute.searchAria': '搜索工作区或会话名', 'ui.mute.collapseAll': '收起全部对话',
     'ui.mute.noMatch': '没有匹配的工作区或会话；清空搜索框可看全部', 'ui.mute.noSessions': '暂未获取到会话',
-    'ui.mute.groupCount': '共 {n} 个对话', 'ui.mute.groupMute': '本组全部静默：{workspace}', 'ui.mute.groupRestore': '恢复本组提醒：{workspace}',
+    'ui.mute.groupCount': '共 {n} 个对话', 'ui.mute.groupMute': '本组全部静音：{workspace}', 'ui.mute.groupRestore': '恢复本组提醒：{workspace}',
     'ui.mute.untitled': '未命名对话', 'ui.mute.defaultWs': '默认工作区', 'ui.mute.wsFallback': '工作区', 'ui.mute.ungrouped': '未分组',
     'ui.mute.btnMuted': '🔕 免打扰中', 'ui.mute.btnOn': '🔔 提醒中',
-    'ui.mute.fullRestore': '静音列表已满（最多 200 个会话），已改为恢复本组', 'ui.mute.fullBlock': '静音列表已满（最多 200 个会话），请先恢复其他会话',
-    'ui.mute.fullPartial': '静音列表已满（最多 200 个会话），本组只静默了 {n} 个',
+    'ui.mute.fullRestore': '免打扰列表已满（最多 200 个会话），已改为恢复本组', 'ui.mute.fullBlock': '免打扰列表已满（最多 200 个会话），请先恢复其他会话',
+    'ui.mute.fullPartial': '免打扰列表已满（最多 200 个会话），本组只静音了 {n} 个',
     'ui.rename.aria': '会话名称', 'ui.rename.save': '保存', 'ui.rename.cancel': '取消', 'ui.rename.trigger': '✎ 命名',
     'ui.rename.bytes': '已用 {bytes}/80{over}', 'ui.rename.willTruncate': '（将截断）',
     'ui.rename.empty': '名字不能为空，未修改 DSH', 'ui.rename.same': '和当前名字相同，未写入 DSH', 'ui.rename.saved': '已保存为 DSH 会话名',
@@ -101,9 +106,10 @@ const STRINGS_UI = {
     'ui.tts.title': '语音播报', 'ui.tts.desc': '通知时用中文读出摘要；开启后系统提示音不重复播放',
     'ui.voice.title': '朗读语音', 'ui.voice.desc': '留空使用系统默认中文语音', 'ui.voice.systemDefault': '系统默认',
     'ui.voice.saved': '已保存播报音色：{voice}', 'ui.voice.disabledHint': '先开启「语音播报」，这里的选择才会生效',
+    'ui.voice.listFailed': '未能读取已安装的语音列表（可能没有可用语音），下拉仅显示系统默认音色；稍后重新打开设置页可重试',
     'ui.dnd.title': '系统免打扰时静音语音/自定义提示音', 'ui.dnd.desc': '仅影响语音播报与自定义音，不影响通知本身；读取失败时不静音',
     'ui.custom.rowTitle': '{kind}·本地音频文件', 'ui.custom.desc': '填自己的 .wav/.mp3 完整路径（可含中文），例如 C:\\音效\\提示.wav；留空则用上面下拉里的内置音效，失焦即保存；开启语音播报时此项不生效',
-    'ui.custom.placeholder': '留空=系统音', 'ui.custom.aria': '{kind}本地音频文件路径', 'ui.custom.invalid': '路径无效：需为本地绝对路径且以 .wav/.mp3/.m4a/.wma/.aac/.flac 结尾',
+    'ui.custom.placeholder': '留空=内置音效', 'ui.custom.aria': '{kind}本地音频文件路径', 'ui.custom.invalid': '路径无效：需为本地绝对路径且以 .wav/.mp3/.m4a/.wma/.aac/.flac 结尾',
     'ui.history.recordTitle': '记录通知', 'ui.history.recordDesc': '只记录提醒摘要，不记录会话正文；最多保留 200 条 / 7 天',
     'ui.history.searchPlaceholder': '搜索标题或会话…', 'ui.history.searchAria': '搜索历史记录', 'ui.history.all': '全部',
     'ui.history.countFiltered': '筛选后共 {total} 条，这里显示最近 {shown} 条（全部共 {all} 条），最多保留 200 条 / 7 天',
@@ -122,29 +128,29 @@ const STRINGS_UI = {
     'ui.kind.success': 'Task completed', 'ui.kind.approval': 'Approval needed', 'ui.kind.needsInput': 'Answer needed', 'ui.kind.error': 'Error', 'ui.kind.idle': 'Idle',
     'ui.field.enabled': 'Master switch', 'ui.field.types': 'Notification types', 'ui.field.sounds': 'Sounds', 'ui.field.quiet': 'Quiet hours', 'ui.field.idleEnabled': 'Idle reminders',
     'ui.field.idleMs': 'Idle duration', 'ui.field.approvalGraceMs': 'Approval wait', 'ui.field.alwaysNotify': 'Notify while present', 'ui.field.clickEnabled': 'Click to return to DSH',
-    'ui.field.approvalButtons': 'Approval buttons', 'ui.field.approveEnabled': 'Allow approve once', 'ui.field.ttsEnabled': 'Voice announcements', 'ui.field.ttsVoice': 'Voice',
+    'ui.field.approvalButtons': 'Approval buttons', 'ui.field.approveEnabled': 'Allow "Approve once"', 'ui.field.ttsEnabled': 'Voice announcements', 'ui.field.ttsVoice': 'Voice',
     'ui.field.customSounds': 'Custom sounds', 'ui.field.historyEnabled': 'Notification history', 'ui.field.mutedSessions': 'Muted sessions', 'ui.field.snoozeUntil': 'Temporary mute',
     'ui.field.respectSystemDnd': 'Respect system Do Not Disturb', 'ui.field.language': 'Display language',
     'ui.sound.default': 'Default', 'ui.sound.im': 'Message', 'ui.sound.mail': 'Mail', 'ui.sound.reminder': 'Reminder',
     'ui.sound.loopingCall': 'Looping call', 'ui.sound.loopingAlarm': 'Looping alarm', 'ui.sound.loopingAlarm2': 'Looping alarm 2', 'ui.sound.loopingCall2': 'Looping call 2', 'ui.sound.none': 'Silent',
     'ui.install.zeroWrites': 'Using the identity that ships with DSH (no new identity registered)', 'ui.install.aumid': 'Notification identity registered', 'ui.install.shortcut': 'Start menu shortcut created',
-    'ui.install.protocol': 'Click protocol registered', 'ui.install.osapp': 'This app notification switch turned on', 'ui.install.banner': 'Notification banners turned on',
+    'ui.install.protocol': 'Click protocol registered', 'ui.install.osapp': 'Notification switch for this app turned on', 'ui.install.banner': 'Notification banners turned on',
     'ui.install.globalOn': 'System notification master switch turned on automatically', 'ui.install.tested': 'A test notification was attempted (whether Windows displayed it cannot be confirmed)', 'ui.install.nothing': 'Nothing needed changing this time',
     'ui.install.doneTitle': '✅ Install self-check complete', 'ui.install.failTitle': '⚠️ Install self-check did not pass, but the following already took effect', 'ui.install.dismiss': 'Got it',
     'ui.sysnote.globalOff': '⚠  The Windows global notification switch is off: no app will show notifications', 'ui.sysnote.appBannerOff': '⚠  Notification banners for this app are off: notifications only reach the notification center',
     'ui.sysnote.quietTime': '💤  Do Not Disturb (Focus) is on: notifications only reach the notification center', 'ui.sysnote.notPresent': '🔒  The screen is locked or nobody is present; notifications may not appear',
     'ui.sysnote.quietActive': 'Quiet hours: in effect',
     'ui.delivery.bannerOn': 'Banners: on', 'ui.delivery.bannerOff': 'Banners: off', 'ui.delivery.bannerUnknown': 'Banners: unknown', 'ui.delivery.globalOff': 'System notifications: off',
-    'ui.delivery.dndOn': 'System Do Not Disturb: on', 'ui.delivery.dndOff': 'System Do Not Disturb: off', 'ui.delivery.dndUnknown': 'System Do Not Disturb: unknown', 'ui.delivery.dndGateOff': 'System DND gating: off',
-    'ui.delivery.lastOk': 'delivered', 'ui.delivery.lastTimeout': 'timed out', 'ui.delivery.lastSuppressed': 'rejected by the system', 'ui.delivery.lastFailed': 'sending failed', 'ui.delivery.lastNever': 'not sent yet',
+    'ui.delivery.dndOn': 'System Do Not Disturb: on', 'ui.delivery.dndOff': 'System Do Not Disturb: off', 'ui.delivery.dndUnknown': 'System Do Not Disturb: unknown', 'ui.delivery.dndGateOff': 'System Do Not Disturb gating: off',
+    'ui.delivery.lastOk': 'delivered', 'ui.delivery.lastTimeout': 'timed out', 'ui.delivery.lastSuppressed': 'rejected by the system', 'ui.delivery.lastFailed': 'send failed', 'ui.delivery.lastNever': 'not sent yet',
     'ui.delivery.last': 'Last: {what}', 'ui.delivery.lastAt': 'Last: {what} ({time})',
-    'ui.primary.global': 'Open system notifications', 'ui.primary.repair': 'Auto-fix', 'ui.primary.test': 'Send test notification', 'ui.primary.check': 'Re-check',
+    'ui.primary.global': 'Turn on system notifications', 'ui.primary.repair': 'Auto-fix', 'ui.primary.test': 'Send test notification', 'ui.primary.check': 'Re-check',
     'ui.ctrl.busySending': 'Sending…', 'ui.ctrl.busyChecking': 'Checking…', 'ui.ctrl.busyRepairing': 'Fixing…',
     'ui.ctrl.send': 'Send', 'ui.ctrl.export': 'Export diagnostics', 'ui.ctrl.exportBusy': 'Exporting…', 'ui.ctrl.report': 'Report an issue', 'ui.ctrl.reportBusy': 'Preparing…',
     'ui.grace.empty': 'No number entered; saved as 0 seconds (0 means notify immediately)', 'ui.grace.over': '0 disables the wait; maximum {max} seconds, saved as {max} seconds', 'ui.grace.negative': 'Negative values are not allowed; saved as 0 seconds',
     'ui.banner.title': 'Notifications', 'ui.banner.closeTitle': 'Close (do not show this problem again)', 'ui.banner.openSettings': 'Open Windows notification settings',
-    'ui.banner.openedSettings': 'System notification settings opened', 'ui.banner.openFailed': 'Could not open them automatically; open Settings → System → Notifications manually', 'ui.banner.openSystem': 'Open system notifications',
-    'ui.diag.copied': 'Diagnostics copied to the clipboard; paste it to the author directly', 'ui.diag.reportOpened': 'GitHub new-issue page opened (body pre-filled; submit to confirm)',
+    'ui.banner.openedSettings': 'System notification settings opened', 'ui.banner.openFailed': 'Could not open them automatically; open Settings → System → Notifications manually', 'ui.banner.openSystem': 'Turn on system notifications',
+    'ui.diag.copied': 'Diagnostics copied to the clipboard; paste them to the author directly', 'ui.diag.reportOpened': 'GitHub new-issue page opened (body pre-filled; submit to confirm)',
     'ui.diag.generated': 'Diagnostics generated (copy failed; look for dsh-notification-delivery.log in %TEMP%)',
     'ui.savebar.default': 'Changes are saved automatically', 'ui.savebar.saved': 'Saved {fields} @ {at}', 'ui.savebar.retry': 'Retry save',
     'ui.save.fieldsSep': ', ', 'ui.save.warnSep': '; ',
@@ -162,48 +168,49 @@ const STRINGS_UI = {
     'ui.test.sent': 'sent', 'ui.test.notSent': 'not sent', 'ui.test.status': 'Test notification: {note}', 'ui.test.statusAt': 'Test notification: {note} @ {at}',
     'ui.sec.typesSounds': 'Notification types and sounds', 'ui.sec.typesSoundsNote': 'All four off = none of these types notify (it does not fall back to all on); to also turn off idle reminders, use the master switch above',
     'ui.sec.timing': 'Timing', 'ui.sec.idle': 'Idle reminders', 'ui.sec.tts': 'Voice and custom sounds', 'ui.sec.history': 'Notification history', 'ui.sec.more': 'More settings',
-    'ui.row.quietTitle': 'Quiet hours', 'ui.row.quietDesc': 'Takes effect only when both are set (HH:mm, e.g. 08:30); blank means no quiet hours; the same start and end time means no quiet hours; nothing is notified during this period and nothing is replayed afterwards',
+    'ui.row.quietTitle': 'Quiet hours', 'ui.row.quietDesc': 'Takes effect only when both times are set (HH:mm, e.g. 08:30); blank means no quiet hours; the same start and end time means no quiet hours; no notifications are sent during this period and none are replayed afterwards',
     'ui.time.start': 'Quiet hours start', 'ui.time.end': 'Quiet hours end', 'ui.time.to': 'to', 'ui.time.invalid': '"{raw}" is not a valid time; use HH:mm (e.g. 08:30)',
     'ui.snooze.title': 'Temporarily muted', 'ui.snooze.desc': 'Muted until {time}; still applies after a restart and ends automatically when it expires',
     'ui.row.graceTitle': 'Approval wait (seconds)', 'ui.row.graceDesc': 'Wait this many seconds after an approval request; 0–60 seconds, 0 means notify immediately; nothing is shown if you already handled it',
     'ui.row.alwaysTitle': 'Notify while present', 'ui.row.alwaysDesc': 'Also show system notifications while you are looking at the session; quiet hours still take priority',
     'ui.row.idleEnabledTitle': 'Enable idle reminders', 'ui.row.idleEnabledDesc': 'Remind once when you have not come back after a turn ends',
-    'ui.row.idleWaitTitle': 'Wait time (seconds)', 'ui.row.idleWaitDesc': '1–86400 seconds (up to one day); values outside are clamped automatically', 'ui.row.idleWaitAria': 'Idle reminder wait time (seconds)',
+    'ui.row.idleWaitTitle': 'Wait time (seconds)', 'ui.row.idleWaitDesc': '1–86400 seconds (up to one day); values outside this range are adjusted automatically', 'ui.row.idleWaitAria': 'Idle reminder wait time (seconds)',
     'ui.sec.mute': '🔔 Muted sessions', 'ui.mute.note': 'Muted sessions get no system notifications, no history entries and no sounds; in-app approval cards are unaffected',
-    'ui.mute.risk': 'Tap "✎ Name" to edit the current session name; it is written back to DSH only when you save (up to 80 bytes, about 26 Chinese characters); this overwrites the original name, DSH no longer renames it automatically, and it cannot be undone. Nothing is changed unless you tap save.',
+    'ui.mute.risk': 'Click "✎ Name" to edit the current session name. It is written back to DSH only when you save (up to 80 bytes, about 26 Chinese characters). Saving overwrites the original name and stops DSH from renaming it automatically; the change cannot be undone. Nothing is changed unless you click Save.',
     'ui.mute.searchPlaceholder': 'Search workspaces or session names…', 'ui.mute.searchAria': 'Search workspaces or session names', 'ui.mute.collapseAll': 'Collapse all conversations',
     'ui.mute.noMatch': 'No matching workspaces or sessions; clear the search box to see everything', 'ui.mute.noSessions': 'No sessions available yet',
-    'ui.mute.groupCount': '{n} conversations in total', 'ui.mute.groupMute': 'Mute this whole group: {workspace}', 'ui.mute.groupRestore': 'Restore reminders for this group: {workspace}',
+    'ui.mute.groupCount': '{n} conversation(s) in total', 'ui.mute.groupMute': 'Mute this whole group: {workspace}', 'ui.mute.groupRestore': 'Restore reminders for this group: {workspace}',
     'ui.mute.untitled': 'Untitled conversation', 'ui.mute.defaultWs': 'Default workspace', 'ui.mute.wsFallback': 'Workspace', 'ui.mute.ungrouped': 'Ungrouped',
-    'ui.mute.btnMuted': '🔕 Muted', 'ui.mute.btnOn': '🔔 Reminding',
+    'ui.mute.btnMuted': '🔕 Muted', 'ui.mute.btnOn': '🔔 Unmuted',
     'ui.mute.fullRestore': 'The mute list is full (at most 200 sessions); this group was restored instead', 'ui.mute.fullBlock': 'The mute list is full (at most 200 sessions); restore other sessions first',
-    'ui.mute.fullPartial': 'The mute list is full (at most 200 sessions); only {n} sessions in this group were muted',
+    'ui.mute.fullPartial': 'The mute list is full (at most 200 sessions); this group was only partly muted ({n} of its sessions)',
     'ui.rename.aria': 'Session name', 'ui.rename.save': 'Save', 'ui.rename.cancel': 'Cancel', 'ui.rename.trigger': '✎ Name',
     'ui.rename.bytes': '{bytes}/80 used{over}', 'ui.rename.willTruncate': ' (will be truncated)',
     'ui.rename.empty': 'The name cannot be empty; DSH was not changed', 'ui.rename.same': 'Same as the current name; nothing was written to DSH', 'ui.rename.saved': 'Saved as the DSH session name',
     'ui.rename.truncated': 'DSH truncated it to 80 bytes; actually saved as: {title}', 'ui.rename.failed': 'Saving failed; the DSH session name was not changed',
     'ui.row.clickTitle': 'Click a notification to return to DSH', 'ui.row.clickDesc': 'Bring the DSH window to the front when the notification body is clicked',
-    'ui.row.approvalBtnsTitle': 'Show action buttons on approval notifications', 'ui.row.approvalBtnsDesc': 'Shows Reject / Open DSH to confirm when enabled; no approve button by default',
+    'ui.row.approvalBtnsTitle': 'Show action buttons on approval notifications', 'ui.row.approvalBtnsDesc': 'Shows "Reject" / "Confirm in DSH" when enabled; no approve button by default',
     'ui.row.approveTitle': 'Allow "Approve once" in notifications (advanced)', 'ui.row.approveDesc': 'Off by default; when enabled, the approve button only appears on notifications that show the actual command',
-    'ui.row.approveRisk': 'Risk notice: the approval token is stored in the system notification record and other programs under the same account may read and forge clicks; only enable this if you trust this machine. ', 'ui.row.approveAria': 'Allow approve once in notifications',
+    'ui.row.approveRisk': 'Risk notice: the approval token is stored in the system notification record and other programs under the same account may read and forge clicks; only enable this if you trust this machine. ', 'ui.row.approveAria': 'Allow "Approve once" in notifications',
     'ui.tts.note': 'Note: items such as "Looping call 2" above are built-in system sounds; to use your own audio file, enter its full path in the local audio file box for that type below. When voice announcements and custom sounds are both on, only voice announcements play and custom sounds are ignored (so the two do not overlap)',
     'ui.tts.title': 'Voice announcements', 'ui.tts.desc': 'Read a summary aloud when a notification arrives; system sounds are not played again when this is on',
     'ui.voice.title': 'Spoken voice', 'ui.voice.desc': 'Blank uses the system default voice', 'ui.voice.systemDefault': 'System default',
     'ui.voice.saved': 'Voice saved: {voice}', 'ui.voice.disabledHint': 'Turn on "Voice announcements" first for this to take effect',
-    'ui.dnd.title': 'Mute voice/custom sounds during system Do Not Disturb', 'ui.dnd.desc': 'Only affects voice announcements and custom sounds, not notifications themselves; sounds play normally if the system state cannot be read',
-    'ui.custom.rowTitle': '{kind} local audio file', 'ui.custom.desc': 'Enter the full path of your own .wav or .mp3 file (Chinese paths are fine), e.g. C:\\Sounds\\alert.wav; blank uses the built-in sound from the dropdown above; saving happens on blur; this is ignored while voice announcements are on',
-    'ui.custom.placeholder': 'Blank = system sound', 'ui.custom.aria': '{kind} local audio file path', 'ui.custom.invalid': 'Invalid path: must be a local absolute path ending in .wav, .mp3, .m4a, .wma, .aac or .flac',
+    'ui.voice.listFailed': 'Could not read the installed voice list (there may be no voices available); only the system default voice is shown. Reopen this settings page later to retry.',
+    'ui.dnd.title': 'Mute voice announcements and custom sounds during system Do Not Disturb', 'ui.dnd.desc': 'Only affects voice announcements and custom sounds, not notifications themselves; sounds play normally if the system state cannot be read',
+    'ui.custom.rowTitle': '{kind}: local audio file', 'ui.custom.desc': 'Enter the full path of your own .wav or .mp3 file (Chinese paths are fine), e.g. C:\\Sounds\\alert.wav; blank uses the built-in sound from the dropdown above; saving happens on blur; this is ignored while voice announcements are on',
+    'ui.custom.placeholder': 'Blank = system sound', 'ui.custom.aria': '{kind}: local audio file path', 'ui.custom.invalid': 'Invalid path: must be a local absolute path ending in .wav, .mp3, .m4a, .wma, .aac or .flac',
     'ui.history.recordTitle': 'Record notifications', 'ui.history.recordDesc': 'Only records reminder summaries, never session content; keeps at most 200 entries for 7 days',
     'ui.history.searchPlaceholder': 'Search titles or sessions…', 'ui.history.searchAria': 'Search history', 'ui.history.all': 'All',
-    'ui.history.countFiltered': '{total} entries after filtering; showing the latest {shown} here ({all} entries in total), at most 200 entries kept for 7 days',
-    'ui.history.countAll': 'Showing the latest {shown} here ({total} entries in total), at most 200 entries kept for 7 days',
-    'ui.history.moreHint': '; tap "Show more" for older entries', 'ui.history.empty': 'No notifications recorded yet. They will appear here after notifications happen; at most 200 entries are kept locally for 7 days.',
+    'ui.history.countFiltered': 'Matches after filtering: {total}; showing the latest {shown} here ({all} in total); at most 200 entries kept for 7 days',
+    'ui.history.countAll': 'Showing the latest {shown} here ({total} in total); at most 200 entries kept for 7 days',
+    'ui.history.moreHint': '; click "Show more" for older entries', 'ui.history.empty': 'No notifications recorded yet. Once notifications arrive, the latest 20 will appear here; at most 200 entries are kept locally for 7 days.',
     'ui.history.noMatch': 'No entries match the filters; clear the search or pick "All" to see everything.', 'ui.history.open': 'Open',
-    'ui.history.showMore': 'Show more ({n} more)', 'ui.history.clear': 'Clear history', 'ui.history.clearConfirm': 'Tap again to confirm clearing',
+    'ui.history.showMore': 'Show more ({n} more)', 'ui.history.clear': 'Clear history', 'ui.history.clearConfirm': 'Click again to confirm clearing',
     'ui.history.readFailedNotice': 'Notification history could not be read; earlier entries may not be shown', 'ui.history.clearFailed': 'Clearing history failed; the entries were kept',
-    'ui.select.defaultLabel': 'Select', 'ui.preview.muted': 'Silent selected: this type makes no sound', 'ui.preview.listened': 'Preview: {label}',
+    'ui.select.defaultLabel': 'Select', 'ui.preview.muted': '"Silent" is selected: this notification type plays no sound', 'ui.preview.listened': 'Preview: {label}',
     'ui.render.failed': 'Settings page failed to render: {msg}', 'ui.slot.label': 'Notifications',
-    'ui.lang.title': 'Display language', 'ui.lang.auto': 'Follow DSH global', 'ui.lang.descAuto': 'Follows the DSH global language. Currently in effect: {name}', 'ui.lang.descManual': 'Currently in effect: {name}',
+    'ui.lang.title': 'Display language', 'ui.lang.auto': 'Follow DSH language', 'ui.lang.descAuto': 'Follows the global language setting in DSH. Currently in effect: {name}', 'ui.lang.descManual': 'Currently in effect: {name}',
     'ui.lang.name.zh': 'Simplified Chinese', 'ui.lang.name.en': 'English', 'ui.lang.name.zhHant': 'Traditional Chinese', 'ui.lang.name.ja': '日本語', 'ui.lang.name.ru': 'Русский', 'ui.lang.name.ko': '한국어',
   },
 }
@@ -231,7 +238,7 @@ Object.assign(STRINGS_UI, {
     "ui.field.ttsVoice": "播報音色",
     "ui.field.customSounds": "自訂音效",
     "ui.field.historyEnabled": "通知記錄",
-    "ui.field.mutedSessions": "會話勿擾模式",
+    "ui.field.mutedSessions": "會話靜音",
     "ui.field.snoozeUntil": "暫時靜音",
     "ui.field.respectSystemDnd": "系統請勿打擾模式時靜音",
     "ui.field.language": "介面語言",
@@ -246,7 +253,7 @@ Object.assign(STRINGS_UI, {
     "ui.sound.none": "無聲音",
     "ui.install.zeroWrites": "使用 DSH 內建的身分（沒有註冊新身分）",
     "ui.install.aumid": "已註冊通知身分",
-    "ui.install.shortcut": "已建立開始選單捷徑",
+    "ui.install.shortcut": "已建立開始功能表捷徑",
     "ui.install.protocol": "已註冊點按通訊協定",
     "ui.install.osapp": "已開啟本應用程式的通知開關",
     "ui.install.banner": "已開啟通知橫幅",
@@ -269,7 +276,7 @@ Object.assign(STRINGS_UI, {
     "ui.delivery.dndOff": "系統請勿打擾模式：關",
     "ui.delivery.dndUnknown": "系統請勿打擾模式：未知",
     "ui.delivery.dndGateOff": "系統請勿打擾模式門控：關",
-    "ui.delivery.lastOk": "已投遞",
+    "ui.delivery.lastOk": "已傳送",
     "ui.delivery.lastTimeout": "逾時失敗",
     "ui.delivery.lastSuppressed": "被系統拒絕",
     "ui.delivery.lastFailed": "傳送失敗",
@@ -310,8 +317,8 @@ Object.assign(STRINGS_UI, {
     "ui.err.savePersist": "設定無法寫入磁碟（權限或空間不足），重新啟動後可能遺失",
     "ui.err.customPersist": "自訂音效無法寫入磁碟（權限或空間不足），重新啟動後可能遺失",
     "ui.err.custom": "自訂音效儲存失敗，請重試",
-    "ui.err.mutedPersist": "勿擾模式設定無法寫入磁碟（權限或空間不足），重新啟動後可能遺失",
-    "ui.err.muted": "勿擾模式設定儲存失敗，請重試",
+    "ui.err.mutedPersist": "靜音設定無法寫入磁碟（權限或空間不足），重新啟動後可能遺失",
+    "ui.err.muted": "靜音設定儲存失敗，請重試",
     "ui.err.configUnavailable": "設定介面無法使用（Host 未載入或 DSH 介面不相容），請完全重新啟動 DSH 後重試",
     "ui.err.selfcheck": "自我檢測失敗",
     "ui.err.test": "測試通知傳送失敗",
@@ -351,7 +358,7 @@ Object.assign(STRINGS_UI, {
     "ui.time.to": "至",
     "ui.time.invalid": "「{raw}」不是有效的時間，請填寫 HH:mm（如 08:30）",
     "ui.snooze.title": "暫時靜音生效中",
-    "ui.snooze.desc": "已靜默至 {time}；重新啟動後仍有效，到期自動結束",
+    "ui.snooze.desc": "已靜音至 {time}；重新啟動後仍有效，到期自動結束",
     "ui.row.graceTitle": "核准等待（秒）",
     "ui.row.graceDesc": "請求核准後等待幾秒；0–60 秒，0 表示立即跳出；期間若你已處理就不會跳出通知",
     "ui.row.alwaysTitle": "在場也提醒",
@@ -361,8 +368,8 @@ Object.assign(STRINGS_UI, {
     "ui.row.idleWaitTitle": "等待時間（秒）",
     "ui.row.idleWaitDesc": "1–86400 秒（最長一天），超出會自動限制",
     "ui.row.idleWaitAria": "閒置提醒等待時間（秒）",
-    "ui.sec.mute": "🔔 會話勿擾模式",
-    "ui.mute.note": "勿擾模式的會話不會跳出系統通知、不寫入記錄、不播放音效；應用程式內核准卡片不受影響",
+    "ui.sec.mute": "🔔 會話靜音",
+    "ui.mute.note": "已靜音的會話不會跳出系統通知、不寫入記錄、不播放音效；應用程式內核准卡片不受影響",
     "ui.mute.risk": "點「✎ 重新命名」可編輯目前會話名稱，點儲存才會寫回 DSH（最長 80 位元組，約 26 個漢字）；這會覆寫原名稱、DSH 不再自動改名，且無法復原。不點就不會變更任何資料",
     "ui.mute.searchPlaceholder": "搜尋工作區或會話名稱…",
     "ui.mute.searchAria": "搜尋工作區或會話名稱",
@@ -370,17 +377,17 @@ Object.assign(STRINGS_UI, {
     "ui.mute.noMatch": "沒有相符的工作區或會話；清除搜尋框可查看全部",
     "ui.mute.noSessions": "尚未取得會話",
     "ui.mute.groupCount": "共 {n} 個會話",
-    "ui.mute.groupMute": "本組全部靜默：{workspace}",
+    "ui.mute.groupMute": "本組全部靜音：{workspace}",
     "ui.mute.groupRestore": "恢復本組提醒：{workspace}",
     "ui.mute.untitled": "未命名會話",
     "ui.mute.defaultWs": "預設工作區",
     "ui.mute.wsFallback": "工作區",
     "ui.mute.ungrouped": "未分組",
-    "ui.mute.btnMuted": "🔕 勿擾模式中",
+    "ui.mute.btnMuted": "🔕 已靜音",
     "ui.mute.btnOn": "🔔 提醒中",
     "ui.mute.fullRestore": "靜音清單已滿（最多 200 個會話），已改為恢復本組",
     "ui.mute.fullBlock": "靜音清單已滿（最多 200 個會話），請先恢復其他會話",
-    "ui.mute.fullPartial": "靜音清單已滿（最多 200 個會話），本組只靜默了 {n} 個",
+    "ui.mute.fullPartial": "靜音清單已滿（最多 200 個會話），本組只靜音了 {n} 個",
     "ui.rename.aria": "會話名稱",
     "ui.rename.save": "儲存",
     "ui.rename.cancel": "取消",
@@ -402,18 +409,19 @@ Object.assign(STRINGS_UI, {
     "ui.row.approveAria": "允許通知內核准一次",
     "ui.tts.note": "注意：上方下拉式選單中的「迴圈來電2」「迴圈鬧鐘2」等是內建系統音效；若要使用自己的音訊檔案，請在下方對應類型的「本機音訊檔案」輸入框中填寫完整路徑。同時開啟語音播報與自訂音效時，只播放語音播報，自訂音效會被忽略（避免兩種聲音疊在一起）",
     "ui.tts.title": "語音播報",
-    "ui.tts.desc": "通知時以中文朗讀摘要；開啟後系統提示音不會重複播放",
+    "ui.tts.desc": "通知時以中文朗讀摘要；開啟後系統音效不會重複播放",
     "ui.voice.title": "朗讀語音",
     "ui.voice.desc": "留空則使用系統預設中文語音",
     "ui.voice.systemDefault": "系統預設",
     "ui.voice.saved": "已儲存播報音色：{voice}",
     "ui.voice.disabledHint": "先開啟「語音播報」，這裡的選擇才會生效",
-    "ui.dnd.title": "系統請勿打擾模式時靜音語音/自訂提示音",
+    "ui.voice.listFailed": "未能讀取已安裝的語音清單（可能沒有可用語音），下拉選單僅顯示系統預設音色；稍後重新開啟設定頁可重試",
+    "ui.dnd.title": "系統請勿打擾模式時靜音語音/自訂音效",
     "ui.dnd.desc": "僅影響語音播報與自訂音效，不影響通知本身；讀取失敗時不會靜音",
     "ui.custom.rowTitle": "{kind}·本機音訊檔案",
     "ui.custom.desc": "填寫自己的 .wav/.mp3 完整路徑（可含中文），例如 C:\\音效\\提示.wav；留空則使用上方下拉式選單內的內建音效，失去焦點時即儲存；開啟語音播報時此項不會生效",
     "ui.custom.placeholder": "留空=系統音",
-    "ui.custom.aria": "{kind}本機音訊檔案路徑",
+    "ui.custom.aria": "「{kind}」的本機音訊檔案路徑",
     "ui.custom.invalid": "路徑無效：必須為本機絕對路徑，且以 .wav/.mp3/.m4a/.wma/.aac/.flac 結尾",
     "ui.history.recordTitle": "記錄通知",
     "ui.history.recordDesc": "只記錄提醒摘要，不記錄會話內文；最多保留 200 筆、7 天",
@@ -432,7 +440,7 @@ Object.assign(STRINGS_UI, {
     "ui.history.readFailedNotice": "通知記錄讀取失敗，先前的記錄可能無法顯示",
     "ui.history.clearFailed": "清除記錄失敗，記錄仍保留",
     "ui.select.defaultLabel": "選擇",
-    "ui.preview.muted": "已選擇「靜音」：該類通知不發聲",
+    "ui.preview.muted": "已選擇「無聲音」：該類通知不發聲",
     "ui.preview.listened": "已試聽：{label}",
     "ui.render.failed": "設定頁渲染失敗：{msg}",
     "ui.slot.label": "通知提醒",
@@ -497,7 +505,7 @@ Object.assign(STRINGS_UI, {
     "ui.sysnote.globalOff": "⚠  Windows のグローバル通知スイッチがオフになっています：どのアプリも通知を表示できません",
     "ui.sysnote.appBannerOff": "⚠  このアプリの通知バナーがオフになっています：通知は通知センターにのみ表示され、画面にポップアップ表示されません",
     "ui.sysnote.quietTime": "💤  現在、システムは応答不可になっています：通知は通知センターにのみ表示されます",
-    "ui.sysnote.notPresent": "🔒  画面がロックされているか、セッションが不在のため、通知が表示されない場合があります",
+    "ui.sysnote.notPresent": "🔒  画面がロックされているか、セッションが操作されていないため、通知が表示されない場合があります",
     "ui.sysnote.quietActive": "ミュート時間帯：有効中",
     "ui.delivery.bannerOn": "バナー：オン",
     "ui.delivery.bannerOff": "バナー：オフ",
@@ -514,7 +522,7 @@ Object.assign(STRINGS_UI, {
     "ui.delivery.lastNever": "未送信",
     "ui.delivery.last": "前回：{what}",
     "ui.delivery.lastAt": "前回：{what}（{time}）",
-    "ui.primary.global": "システム通知を開く",
+    "ui.primary.global": "システム通知をオンにする",
     "ui.primary.repair": "自動修復",
     "ui.primary.test": "テスト通知を送信",
     "ui.primary.check": "再確認",
@@ -534,12 +542,12 @@ Object.assign(STRINGS_UI, {
     "ui.banner.openSettings": "Windows 通知設定を開く",
     "ui.banner.openedSettings": "システム通知設定を開きました",
     "ui.banner.openFailed": "自動で開けませんでした。手動で開いてください：設定 → システム → 通知",
-    "ui.banner.openSystem": "システム通知を開く",
+    "ui.banner.openSystem": "システム通知をオンにする",
     "ui.diag.copied": "診断情報をクリップボードにコピーしました。作者にそのまま貼り付けてください",
     "ui.diag.reportOpened": "GitHub の新規 Issue ページを開きました（本文は入力済みです。確認して提出してください）",
     "ui.diag.generated": "診断情報を生成しました（コピーに失敗しました。%TEMP% 内の dsh-notification-delivery.log を確認してください）",
     "ui.savebar.default": "設定の変更は自動で保存されます",
-    "ui.savebar.saved": "{fields} を {at} に保存しました",
+    "ui.savebar.saved": "「{fields}」を {at} に保存しました",
     "ui.savebar.retry": "保存を再試行",
     "ui.save.fieldsSep": "、",
     "ui.save.warnSep": "；",
@@ -601,7 +609,7 @@ Object.assign(STRINGS_UI, {
     "ui.row.idleWaitAria": "アイドルリマインダーの待機時間（秒）",
     "ui.sec.mute": "🔔 ミュート中のセッション",
     "ui.mute.note": "ミュート中のセッションについては、システム通知を表示せず、履歴にも記録せず、通知音も再生しません。アプリ内の承認カードには影響しません",
-    "ui.mute.risk": "「✎ 名前を変更」をクリックすると現在のセッション名を編集できます。保存した場合のみ DSH に書き戻されます（最長 80 バイト、中国語の漢字で約 26 字です）。元の名前は上書きされ、DSH が自動で名前を変更することはなくなり、元に戻すことはできません。保存をクリックしなければ、データは変更されません",
+    "ui.mute.risk": "「✎ 名前を変更」をクリックすると現在のセッション名を編集できます。保存した場合のみ DSH に書き戻されます（最長 80 バイト、日本語の漢字で約 26 字です）。元の名前は上書きされ、DSH が自動で名前を変更することはなくなり、元に戻すことはできません。保存をクリックしなければ、データは変更されません",
     "ui.mute.searchPlaceholder": "ワークスペース名またはセッション名を検索…",
     "ui.mute.searchAria": "ワークスペース名またはセッション名を検索",
     "ui.mute.collapseAll": "すべてのセッションを折りたたむ",
@@ -635,9 +643,9 @@ Object.assign(STRINGS_UI, {
     "ui.row.approvalBtnsTitle": "承認通知に操作ボタンを表示",
     "ui.row.approvalBtnsDesc": "有効にすると「拒否 / DSH で確認」を表示します。既定では承認ボタンは含まれません",
     "ui.row.approveTitle": "通知内で「一度だけ承認」を許可（詳細設定）",
-    "ui.row.approveDesc": "既定ではオフです。有効にすると、実際の命令を確認できる通知にのみ承認ボタンが表示されます",
+    "ui.row.approveDesc": "既定ではオフです。有効にすると、実際のコマンドを確認できる通知にのみ「一度だけ承認」ボタンが表示されます",
     "ui.row.approveRisk": "リスクに関する注意：承認トークンはシステム通知の記録に保存されます。同じアカウントの他のプログラムがそれを読み取ってクリックを偽装する可能性があります。信頼できる環境でのみ有効にしてください",
-    "ui.row.approveAria": "通知内での一度だけ承認を許可",
+    "ui.row.approveAria": "通知内で「一度だけ承認」を許可（詳細設定）",
     "ui.tts.note": "注意：上のドロップダウンにある「ループ着信音 2」「ループ目覚まし音 2」などは組み込みのシステムサウンドです。独自のオーディオファイルを使用する場合は、下の該当タイプの「ローカルオーディオファイル」ボックスに完全なパスを入力してください。音声読み上げとカスタムサウンドの両方が有効な場合は、音声読み上げのみが再生され、カスタムサウンドは無視されます（2 つの音声が重ならないようにするためです）",
     "ui.tts.title": "音声読み上げ",
     "ui.tts.desc": "通知時に要約を読み上げます。有効にするとシステム通知音は再再生されません",
@@ -646,12 +654,13 @@ Object.assign(STRINGS_UI, {
     "ui.voice.systemDefault": "システム既定",
     "ui.voice.saved": "読み上げ音声を保存しました：{voice}",
     "ui.voice.disabledHint": "先に「音声読み上げ」を有効にしないと、ここでの選択は有効になりません",
+    "ui.voice.listFailed": "インストール済みの音声リストを読み込めませんでした（利用できる音声がない可能性があります）。ドロップダウンにはシステム既定の音色のみ表示されます。しばらくしてから設定ページを開き直して再試行してください",
     "ui.dnd.title": "システムが応答不可のときに音声読み上げとカスタムサウンドをミュートする",
     "ui.dnd.desc": "音声読み上げとカスタムサウンドにのみ影響し、通知自体には影響しません。状態を読み取れない場合はミュートしません",
     "ui.custom.rowTitle": "{kind}・ローカルオーディオファイル",
     "ui.custom.desc": "独自の .wav／.mp3 ファイルの完全なパスを入力してください（日本語パスも使用できます）。例：C:\\Sounds\\alert.wav。空欄の場合は上のドロップダウンの組み込みサウンドを使用します。フォーカスを外れた時点で保存されます。音声読み上げが有効な場合は、この設定は有効になりません",
     "ui.custom.placeholder": "空欄の場合はシステムサウンド",
-    "ui.custom.aria": "{kind} のローカルオーディオファイルパス",
+    "ui.custom.aria": "{kind}：ローカルオーディオファイルのパス",
     "ui.custom.invalid": "パスが無効です：ローカルの絶対パスで、.wav、.mp3、.m4a、.wma、.aac、.flac のいずれかで終わる必要があります",
     "ui.history.recordTitle": "通知を記録する",
     "ui.history.recordDesc": "リマインダーの要約のみを記録し、セッション本文は記録しません。最大 200 件／7 日間保持します",
@@ -670,7 +679,7 @@ Object.assign(STRINGS_UI, {
     "ui.history.readFailedNotice": "通知履歴を読み込めませんでした。以前の記録が表示されない場合があります",
     "ui.history.clearFailed": "履歴のクリアに失敗しました。記録は保持されています",
     "ui.select.defaultLabel": "選択",
-    "ui.preview.muted": "「ミュート」が選択されています：このタイプの通知では音声は再生されません",
+    "ui.preview.muted": "「サウンドなし」が選択されています：このタイプの通知では音声は再生されません",
     "ui.preview.listened": "試聴済み：{label}",
     "ui.render.failed": "設定ページのレンダリングに失敗しました：{msg}",
     "ui.slot.label": "通知リマインダー",
@@ -700,7 +709,7 @@ Object.assign(STRINGS_UI, {
     "ui.field.idleMs": "Длительность простоя",
     "ui.field.approvalGraceMs": "Ожидание одобрения",
     "ui.field.alwaysNotify": "Уведомлять в вашем присутствии",
-    "ui.field.clickEnabled": "Переход в DSH при щелчке уведомления",
+    "ui.field.clickEnabled": "Переход в DSH при щелчке по уведомлению",
     "ui.field.approvalButtons": "Кнопки одобрения",
     "ui.field.approveEnabled": "Разрешить «Одобрить один раз»",
     "ui.field.ttsEnabled": "Голосовое оповещение",
@@ -735,7 +744,7 @@ Object.assign(STRINGS_UI, {
     "ui.sysnote.globalOff": "⚠  Главный переключатель уведомлений Windows выключен: ни одно приложение не сможет показать уведомления",
     "ui.sysnote.appBannerOff": "⚠  Баннеры уведомлений этого приложения выключены: уведомления попадут только в центр уведомлений и не всплывут на экране",
     "ui.sysnote.quietTime": "💤  Сейчас включён режим «Не беспокоить» (фокус): уведомления попадут только в центр уведомлений",
-    "ui.sysnote.notPresent": "🔒  Экран заблокирован или сеанс никем не используется: уведомления могут не отображаться",
+    "ui.sysnote.notPresent": "🔒  Экран заблокирован или в сеансе никого нет: уведомления могут не отображаться",
     "ui.sysnote.quietActive": "Период без звука: действует",
     "ui.delivery.bannerOn": "Баннеры: вкл.",
     "ui.delivery.bannerOff": "Баннеры: выкл.",
@@ -752,7 +761,7 @@ Object.assign(STRINGS_UI, {
     "ui.delivery.lastNever": "Ещё не отправлялось",
     "ui.delivery.last": "Предыдущее: {what}",
     "ui.delivery.lastAt": "Предыдущее: {what} ({time})",
-    "ui.primary.global": "Открыть системные уведомления",
+    "ui.primary.global": "Включить системные уведомления",
     "ui.primary.repair": "Автоматически исправить",
     "ui.primary.test": "Отправить тестовое уведомление",
     "ui.primary.check": "Проверить снова",
@@ -772,7 +781,7 @@ Object.assign(STRINGS_UI, {
     "ui.banner.openSettings": "Открыть параметры уведомлений Windows",
     "ui.banner.openedSettings": "Страница параметров системных уведомлений открыта",
     "ui.banner.openFailed": "Не удалось открыть автоматически; открыть вручную: Параметры → Система → Уведомления",
-    "ui.banner.openSystem": "Открыть системные уведомления",
+    "ui.banner.openSystem": "Включить системные уведомления",
     "ui.diag.copied": "Диагностика скопирована в буфер обмена: можно сразу вставить и отправить автору",
     "ui.diag.reportOpened": "Открыта страница создания новой задачи на GitHub (текст предзаполнен; после подтверждения отправить её)",
     "ui.diag.generated": "Диагностика создана (не удалось скопировать; найти файл dsh-notification-delivery.log в %TEMP%)",
@@ -783,11 +792,11 @@ Object.assign(STRINGS_UI, {
     "ui.save.warnSep": "; ",
     "ui.err.save": "Сохранение не удалось; повторите попытку",
     "ui.err.saveStatusFailed": "Сохранение не удалось",
-    "ui.err.savePersist": "Не удалось записать настройки на диск (нет прав или не хватает места); после перезапуска изменения могут пропасть",
+    "ui.err.savePersist": "Не удалось записать параметры на диск (нет прав или не хватает места); после перезапуска изменения могут пропасть",
     "ui.err.customPersist": "Не удалось записать свой звук на диск (нет прав или не хватает места); после перезапуска изменения могут пропасть",
     "ui.err.custom": "Не удалось сохранить свой звук; повторите попытку",
-    "ui.err.mutedPersist": "Не удалось записать настройки сеансов без уведомлений на диск (нет прав или не хватает места); после перезапуска изменения могут пропасть",
-    "ui.err.muted": "Не удалось сохранить настройки сеансов без уведомлений; повторите попытку",
+    "ui.err.mutedPersist": "Не удалось записать параметры сеансов без уведомлений на диск (нет прав или не хватает места); после перезапуска изменения могут пропасть",
+    "ui.err.muted": "Не удалось сохранить параметры сеансов без уведомлений; повторите попытку",
     "ui.err.configUnavailable": "Интерфейс параметров недоступен (хост плагина не загрузился или API DSH несовместим); полностью перезапустите DSH и повторите попытку",
     "ui.err.selfcheck": "Самопроверка не удалась",
     "ui.err.test": "Не удалось отправить тестовое уведомление",
@@ -846,7 +855,7 @@ Object.assign(STRINGS_UI, {
     "ui.mute.noMatch": "Нет подходящих рабочих областей или сеансов; очистите поле поиска, чтобы увидеть всё",
     "ui.mute.noSessions": "Сеансы пока недоступны",
     "ui.mute.groupCount": "Всего сеансов: {n}",
-    "ui.mute.groupMute": "Отключить звук всей группе: {workspace}",
+    "ui.mute.groupMute": "Отключить уведомления для всей группы: {workspace}",
     "ui.mute.groupRestore": "Восстановить уведомления для группы: {workspace}",
     "ui.mute.untitled": "Сеанс без названия",
     "ui.mute.defaultWs": "Рабочая область по умолчанию",
@@ -856,7 +865,7 @@ Object.assign(STRINGS_UI, {
     "ui.mute.btnOn": "🔔 Уведомления включены",
     "ui.mute.fullRestore": "Список сеансов без уведомлений заполнен (не более 200 сеансов); вместо этого уведомления для группы восстановлены",
     "ui.mute.fullBlock": "Список сеансов без уведомлений заполнен (не более 200 сеансов); сначала восстановите уведомления для других сеансов",
-    "ui.mute.fullPartial": "Список сеансов без уведомлений заполнен (не более 200 сеансов); в этой группе звук отключён только для сеансов: {n}",
+    "ui.mute.fullPartial": "Список сеансов без уведомлений заполнен (не более 200 сеансов); в этой группе уведомления отключены только для сеансов: {n}",
     "ui.rename.aria": "Название сеанса",
     "ui.rename.save": "Сохранить",
     "ui.rename.cancel": "Отменить",
@@ -868,7 +877,7 @@ Object.assign(STRINGS_UI, {
     "ui.rename.saved": "Сохранено как название сеанса в DSH",
     "ui.rename.truncated": "DSH обрезал название до 80 байт; фактически сохранено: {title}",
     "ui.rename.failed": "Не удалось сохранить; название сеанса в DSH не изменено",
-    "ui.row.clickTitle": "Переход в DSH при щелчке уведомления",
+    "ui.row.clickTitle": "Переход в DSH при щелчке по уведомлению",
     "ui.row.clickDesc": "Выводить окно DSH на передний план при щелчке по тексту уведомления",
     "ui.row.approvalBtnsTitle": "Показывать кнопки действий в уведомлениях об одобрении",
     "ui.row.approvalBtnsDesc": "После включения показываются кнопки «Отклонить» / «Подтвердить в DSH»; по умолчанию кнопки «Одобрить один раз» нет",
@@ -884,6 +893,7 @@ Object.assign(STRINGS_UI, {
     "ui.voice.systemDefault": "Системный по умолчанию",
     "ui.voice.saved": "Голос озвучки сохранён: {voice}",
     "ui.voice.disabledHint": "Сначала включите «Голосовое оповещение», иначе этот выбор не действует",
+    "ui.voice.listFailed": "Не удалось прочитать список установленных голосов (возможно, доступных голосов нет); в списке показан только системный голос по умолчанию. Откройте страницу настроек позже, чтобы повторить попытку.",
     "ui.dnd.title": "Отключение голосового оповещения и своего звука при системном режиме «Не беспокоить»",
     "ui.dnd.desc": "Влияет только на голосовые оповещения и собственные звуки, а не на сами уведомления; при ошибке чтения состояния звуки не отключаются",
     "ui.custom.rowTitle": "{kind}: локальный аудиофайл",
@@ -990,7 +1000,7 @@ Object.assign(STRINGS_UI, {
     "ui.delivery.lastNever": "아직 보낸 적 없음",
     "ui.delivery.last": "마지막: {what}",
     "ui.delivery.lastAt": "마지막: {what} ({time})",
-    "ui.primary.global": "시스템 알림 열기",
+    "ui.primary.global": "시스템 알림 켜기",
     "ui.primary.repair": "자동 복구",
     "ui.primary.test": "테스트 알림 보내기",
     "ui.primary.check": "다시 확인",
@@ -1010,7 +1020,7 @@ Object.assign(STRINGS_UI, {
     "ui.banner.openSettings": "Windows 알림 설정 열기",
     "ui.banner.openedSettings": "시스템 알림 설정 페이지를 열었어요",
     "ui.banner.openFailed": "자동으로 열지 못했어요. 설정 → 시스템 → 알림을 직접 열어 주세요",
-    "ui.banner.openSystem": "시스템 알림 열기",
+    "ui.banner.openSystem": "시스템 알림 켜기",
     "ui.diag.copied": "진단을 클립보드에 복사했어요. 작성자에게 바로 붙여넣어 주세요",
     "ui.diag.reportOpened": "GitHub 새 이슈 페이지를 열었어요 (내용을 미리 채웠으니 확인 후 제출해 주세요)",
     "ui.diag.generated": "진단을 만들었어요 (복사에 실패했으니 %TEMP%에서 dsh-notification-delivery.log를 찾아 주세요)",
@@ -1122,12 +1132,13 @@ Object.assign(STRINGS_UI, {
     "ui.voice.systemDefault": "시스템 기본값",
     "ui.voice.saved": "안내 음성을 저장했어요: {voice}",
     "ui.voice.disabledHint": "먼저 \"음성 안내\"를 켜야 여기서 선택한 내용이 적용돼요",
+    "ui.voice.listFailed": "설치된 음성 목록을 읽지 못했어요(사용 가능한 음성이 없을 수 있어요). 드롭다운에는 시스템 기본 음성만 표시돼요. 잠시 후 설정 페이지를 다시 열어 재시도해 주세요",
     "ui.dnd.title": "시스템 방해 금지 모드일 때 음성/사용자 지정 알림 소리 음소거",
     "ui.dnd.desc": "음성 안내와 사용자 지정 소리에만 영향을 주고 알림 자체에는 영향을 주지 않아요. 상태를 읽지 못할 때는 음소거하지 않아요",
-    "ui.custom.rowTitle": "{kind}·로컬 오디오 파일",
+    "ui.custom.rowTitle": "{kind} 알림의 로컬 오디오 파일",
     "ui.custom.desc": "내 .wav/.mp3 파일의 전체 경로를 입력해 주세요 (중국어 경로도 가능해요), 예: C:\\소리\\알림.wav. 비워 두면 위 드롭다운의 내장 소리를 사용해요. 포커스를 잃으면 저장돼요. 음성 안내가 켜져 있을 때는 이 설정이 적용되지 않아요",
     "ui.custom.placeholder": "비우면 = 시스템 소리",
-    "ui.custom.aria": "{kind} 로컬 오디오 파일 경로",
+    "ui.custom.aria": "{kind} 알림의 로컬 오디오 파일 경로",
     "ui.custom.invalid": "경로가 올바르지 않아요. 로컬 절대 경로여야 하고 .wav/.mp3/.m4a/.wma/.aac/.flac으로 끝나야 해요",
     "ui.history.recordTitle": "알림 기록하기",
     "ui.history.recordDesc": "알림 요약만 기록하고 세션 본문은 기록하지 않아요. 최대 200개, 7일 동안 보관해요",
@@ -1146,7 +1157,7 @@ Object.assign(STRINGS_UI, {
     "ui.history.readFailedNotice": "알림 기록을 읽지 못했어요. 이전 기록이 표시되지 않을 수 있어요",
     "ui.history.clearFailed": "기록 지우기에 실패했어요. 기록은 그대로 남아 있어요",
     "ui.select.defaultLabel": "선택",
-    "ui.preview.muted": "\"음소거\"를 선택했어요. 이 유형의 알림은 소리를 내지 않아요",
+    "ui.preview.muted": "\"소리 없음\"을 선택했어요. 이 유형의 알림은 소리를 내지 않아요",
     "ui.preview.listened": "미리 들어 봤어요: {label}",
     "ui.render.failed": "설정 페이지 렌더링에 실패했어요: {msg}",
     "ui.slot.label": "알림",
@@ -1400,8 +1411,8 @@ function systemStateNote(sc) {
 function deliveryStateLine(sc, tFn) {
   const _zh = {
     'ui.delivery.bannerOn': '横幅：开', 'ui.delivery.bannerOff': '横幅：关', 'ui.delivery.bannerUnknown': '横幅：未知', 'ui.delivery.globalOff': '全局通知：关',
-    'ui.delivery.dndOn': '系统免打扰：开', 'ui.delivery.dndOff': '系统免打扰：关', 'ui.delivery.dndUnknown': '系统免打扰：未知', 'ui.delivery.dndGateOff': '系统免打扰门控：关',
-    'ui.delivery.lastOk': '已投递', 'ui.delivery.lastTimeout': '超时失败', 'ui.delivery.lastSuppressed': '被系统拒绝', 'ui.delivery.lastFailed': '发送失败', 'ui.delivery.lastNever': '还没发过',
+    'ui.delivery.dndOn': '系统免打扰：开', 'ui.delivery.dndOff': '系统免打扰：关', 'ui.delivery.dndUnknown': '系统免打扰：未知', 'ui.delivery.dndGateOff': '系统免打扰联动：关',
+    'ui.delivery.lastOk': '已发送', 'ui.delivery.lastTimeout': '超时失败', 'ui.delivery.lastSuppressed': '被系统拒绝', 'ui.delivery.lastFailed': '发送失败', 'ui.delivery.lastNever': '还没发过',
     'ui.delivery.last': '上条：{what}', 'ui.delivery.lastAt': '上条：{what}（{time}）',
     'ui.sysnote.quietActive': '静音时段：生效中',
   }
@@ -1464,7 +1475,7 @@ function filterHistoryItems(items, kindFilter, query) {
 //   fix-os → 打开系统通知（改全局开关）  repair → 自动修复（重跑自检）
 //   test   → 发送测试通知（/test，回显真实结果）  check → 重新检查（/repair 强制自检后拉 /status）
 function selfCheckPrimary(sc, tFn) {
-  const _zh = { 'ui.primary.global': '打开系统通知', 'ui.primary.repair': '自动修复', 'ui.primary.test': '发送测试通知', 'ui.primary.check': '重新检查' }
+  const _zh = { 'ui.primary.global': '开启系统通知', 'ui.primary.repair': '自动修复', 'ui.primary.test': '发送测试通知', 'ui.primary.check': '重新检查' }
   const _tr = (key, params) => {
     if (typeof tFn === 'function') return tFn(key, params)
     if (typeof tUi === 'function') return tUi(key, params)
@@ -1747,8 +1758,9 @@ function mountHealthBanner(tFn) {
   const _zh = {
     'ui.banner.title': '通知提醒', 'ui.banner.closeTitle': '关闭（同类问题不再打扰）', 'ui.banner.openSettings': '打开 Windows 通知设置',
     'ui.banner.openedSettings': '已打开系统通知设置页', 'ui.banner.openFailed': '没能自动打开，请手动打开：设置 → 系统 → 通知',
-    'ui.primary.global': '打开系统通知', 'ui.primary.repair': '自动修复', 'ui.ctrl.export': '导出诊断', 'ui.ctrl.report': '报告问题',
+    'ui.primary.global': '开启系统通知', 'ui.primary.repair': '自动修复', 'ui.primary.test': '发送测试通知', 'ui.ctrl.export': '导出诊断', 'ui.ctrl.report': '报告问题',
     'ui.diag.copied': '诊断已复制到剪贴板，直接粘给作者即可', 'ui.diag.reportOpened': '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）',
+    'ui.err.test': '测试通知发送失败',
   }
   const _tr = (key, params) => {
     if (typeof tFn === 'function') return tFn(key, params)
@@ -1765,6 +1777,7 @@ function mountHealthBanner(tFn) {
   let busy = false
   let lastHealth = null
   let lastPayload = null
+  let lastActionKey = null
 
   function el(tag, style, text) {
     const n = document.createElement(tag)
@@ -1785,20 +1798,27 @@ function mountHealthBanner(tFn) {
   function render(health, payload) {
     lastHealth = health
     lastPayload = payload
-    if (!health || health.level !== 'error') { remove(); return }
+    if (!health || health.level !== 'error') { remove(); lastActionKey = null; return }
     const code = String(health.code || 'error')
-    if (code === readDismissed()) { remove(); return }
+    if (code === readDismissed()) { remove(); lastActionKey = null; return }
     // 安全调用：mountHealthBanner 被测试按函数抽取时 deliveryStateLine 不在作用域内，绝不能让它吞掉挂载
     const deliveryText = (() => { try { return deliveryStateLine(payload || {}) } catch { return '' } })()
+    // 按钮集由 health.actions 决定；actions 改变时必须重建节点，不能只替换文本留下陈旧按钮（task-27）。
+    const acts = Array.isArray(health.actions) ? health.actions : []
+    const actionKey = acts.join(',')
     if (box) {
-      const t = box.querySelector('[data-role="title"]')
-      const hi = box.querySelector('[data-role="hint"]')
-      if (t) t.textContent = health.title || ''
-      if (hi) hi.textContent = health.hint || ''
-      const dv = box.querySelector('[data-role="delivery"]')
-      if (dv) dv.textContent = deliveryText
-      box.setAttribute('data-dsh-notify-banner', code)
-      return
+      if (actionKey === lastActionKey) {
+        const t = box.querySelector('[data-role="title"]')
+        const hi = box.querySelector('[data-role="hint"]')
+        if (t) t.textContent = health.title || ''
+        if (hi) hi.textContent = health.hint || ''
+        const dv = box.querySelector('[data-role="delivery"]')
+        if (dv) dv.textContent = deliveryText
+        box.setAttribute('data-dsh-notify-banner', code)
+        return
+      }
+      remove()
+      lastActionKey = null
     }
     box = el('div', [
       'position:fixed', 'right:16px', 'bottom:16px', 'z-index:2147483000',
@@ -1848,7 +1868,6 @@ function mountHealthBanner(tFn) {
     }
     // 只在这条 health 真的建议"修"时才给修复按钮（独立复核 P1：以前无条件渲染，
     // 宿主身份/组策略/PowerShell 被拦时会出现一个点了没用的按钮）。
-    const acts = Array.isArray(health.actions) ? health.actions : []
     const canRepair = acts.indexOf('repair') >= 0 || acts.indexOf('fix-os') >= 0
     if (canRepair) {
       const repairMode = acts.indexOf('fix-os') >= 0 ? 'global' : ''
@@ -1864,6 +1883,26 @@ function mountHealthBanner(tFn) {
           if (d && d.health) render(d.health, d)
           if (d && d.regFix && d.regFix.note && hint) hint.textContent = d.regFix.note
         } catch { /* ignore */ } finally { busy = false }
+      }))
+    }
+    // 错误横幅原本漏渲染 actions 里的 test（delivery_failed / powershell_blocked 的提示叫用户点发送测试通知，
+    // 但横幅里根本没有这个按钮）。点击真实 POST /test；回执带 check.health 时重渲染、note 更新 hint。
+    if (acts.indexOf('test') >= 0) {
+      row.appendChild(btn(_tr('ui.primary.test'), async () => {
+        if (busy) return
+        busy = true
+        try {
+          const d = await getJson(TEST_ROUTE, { method: 'POST' })
+          if (d && d.check && d.check.health) render(d.check.health, d.check)
+          else if (d && d.health) render(d.health, d)
+          if (d && d.note) {
+            const curHint = box && box.querySelector('[data-role="hint"]')
+            if (curHint) curHint.textContent = d.note
+          }
+        } catch {
+          const curHint = box && box.querySelector('[data-role="hint"]')
+          if (curHint) curHint.textContent = _tr('ui.err.test')
+        } finally { busy = false }
       }))
     }
     row.appendChild(btn(_tr('ui.ctrl.export'), async () => {
@@ -1882,6 +1921,7 @@ function mountHealthBanner(tFn) {
       } catch { /* ignore */ }
     }))
     box.appendChild(row)
+    lastActionKey = actionKey
     document.body.appendChild(box)
   }
 
@@ -2005,7 +2045,7 @@ window.__ModuleLoader__.load({
         style.id = SETTINGS_CSS_ID
       }
       style.textContent = `
-.dshnotify-wrap{display:flex;flex-direction:column;gap:12px;max-width:760px;color:var(--dsw-alias-label-primary,#0f1115);font-family:"Microsoft YaHei UI","Microsoft YaHei","Yu Gothic UI","Hiragino Kaku Gothic ProN","Malgun Gothic","PingFang SC","Hiragino Sans GB","Segoe UI",Arial,sans-serif;font-synthesis-weight:none}
+.dshnotify-wrap{display:flex;flex-direction:column;gap:12px;max-width:760px;min-width:0;width:100%;box-sizing:border-box;color:var(--dsw-alias-label-primary,#0f1115);font-family:"Microsoft YaHei UI","Microsoft YaHei","Yu Gothic UI","Hiragino Kaku Gothic ProN","Malgun Gothic","PingFang SC","Hiragino Sans GB","Segoe UI",Arial,sans-serif;font-synthesis-weight:none}
 /* 兼容旧 DSH 构建：0.2.2 起主题层已把 colorScheme 写到根元素，原生弹层自动深色；
    早期构建没写，这里在插件作用域内兜底（当前版本同值，无副作用）。
    0.5.12 起两处下拉已改自绘（.dshnotify-menu 全走主题 token），这条兜底只剩 time 等原生控件需要。 */
@@ -2013,6 +2053,11 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 .dshnotify-sec{font-size:12px;line-height:18px;font-weight:400;letter-spacing:.02em;color:var(--dsw-alias-label-secondary,#61666b)}
 .dshnotify-row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1))}
 .dshnotify-row:last-child{border-bottom:none}
+/* task-32：真机全局设置（内容区约 548–566px）非中文状态行被右侧动作按钮组挤到 ~79px 且 ru 按钮越界。
+   仅状态行允许整体换行：左列可收缩/长文可断行；按钮组可落到下一行并右对齐，超宽时在组内换行。
+   zh/zh-Hant 三按钮总宽约 300px：首列 flex-basis 220 + 列距 24 + 300 = 544px，仍可同一行保持旧观感。 */
+.dshnotify-statusrow{flex-wrap:wrap;row-gap:12px}
+.dshnotify-statusrow>div:first-child{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
 .dshnotify-rowtitle{font-size:14px;line-height:20px;color:var(--dsw-alias-label-primary,#0f1115)}
 .dshnotify-rowdesc{margin-top:4px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}
 .dshnotify-select{display:inline-flex;align-items:center;justify-content:space-between;gap:12px;min-width:130px;height:34px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-3,#fff);font:inherit;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary,#0f1115);cursor:pointer}
@@ -2258,7 +2303,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
     // （深色 = --dsw-alias-bg-base #151517）上。保存条跟随入口表面，避免深色下出现偏亮横带。
     function SettingsView(props = {}) {
       const surface = props && props.surface === 'base' ? 'base' : 'panel'
-      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], customSounds: {}, historyEnabled: true, historyItems: [], historyReadFailed: false, settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null })
+    const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], voicesLoadFailed: false, customSounds: {}, historyEnabled: true, historyItems: [], historyReadFailed: false, settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null })
       // D2（2026-11-30 发版前复核）：请求生命周期按动作管理，不再共用一个 busy 槽位。
       // inflightRef 是同步镜像（setState 异步：同一 tick 连点也要被挡）；watchdogRef 每个 kind 一个，
       // 只清自己的计时器；完成/超时都走 finishInflight(kind) → withoutInflight(只删自己)。
@@ -2294,6 +2339,10 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       stateRef.current = state
       const aliveFlag = React.useRef(true)
       const dirtyRef = React.useRef(false) // 用户在启动 GET 返回前已改过，则 GET 不得覆盖
+      // F15 409 重载：记录冲突时刻的本地配置快照。重载 GET 返回时以宿主真值为底，只把
+      // 「当前本地状态相对快照的差量」当作 409 之后的新编辑保留；其余一律回到宿主真值。
+      const conflictReloadRef = React.useRef(null)
+      const dndSamplePollRef = React.useRef(null) // F14：开启门控后待首探针结果到达再刷新一次 /status
       const noticeTimer = React.useRef(null)
       const feedbackTimer = React.useRef(null) // 保存成功反馈 2.5s 自动隐
       const graceNoticeTimer = React.useRef(null) // 审批秒数超界提示 2.5s 自动隐
@@ -2325,6 +2374,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         if (graceNoticeTimer.current) clearTimeout(graceNoticeTimer.current)
         if (timeNoticeTimer.current) clearTimeout(timeNoticeTimer.current)
         if (snoozeTimer.current) { clearTimeout(snoozeTimer.current); snoozeTimer.current = null }
+        if (dndSamplePollRef.current) { clearTimeout(dndSamplePollRef.current); dndSamplePollRef.current = null }
         for (const t of Object.values(watchdogRef.current)) { try { clearTimeout(t) } catch { /* ignore */ } }
         watchdogRef.current = {}
       }, [])
@@ -2360,13 +2410,19 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         }, Math.max(0, until - Date.now()) + 1000)
         return () => { if (snoozeTimer.current) { clearTimeout(snoozeTimer.current); snoozeTimer.current = null } }
       }, [state.snoozeUntil])
+      // 409（另一处界面已改动）时递增，触发下方配置 effect 重跑，拉回宿主真值。
+      const [reloadTick, setReloadTick] = React.useState(0)
       React.useEffect(() => {
         injectSettingsCss()
         let alive = true
         // 装完就先知道"通知能不能用"：后端启动时已经自动注册/自检过，这里只取结论。
         fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
           .then(r => r.ok ? r.json() : null)
-          .then(d => { if (alive && d) setState(s => ({ ...s, selfCheck: d })) })
+          .then(d => {
+            if (alive && d) setState(s => ({ ...s, selfCheck: d }))
+            // F14：门控已开但 watcher 还没首采样（dnd.at===0）→ 等首探针结果到达后再刷新一次。
+            if (alive && d && d.dnd && typeof d.dnd.at === 'number' && d.dnd.at === 0) pollStatusForDndSample(0)
+          })
           .catch(() => { })
         fetch(CONFIG_ROUTE, { headers: { accept: 'application/json' } })
           .then(r => r.ok ? r.json() : null)
@@ -2377,8 +2433,19 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             if (!alive) return
             // Host 路由缺失（插件 Host 没加载 / DSH 接口不兼容）时不能永远停在「加载中…」
             if (!d) { setState(s => ({ ...s, loading: false, saveError: tUi('ui.err.configUnavailable') })); return }
+            if (typeof d.rev === 'number') revRef.current = d.rev
+            // F15：这次 GET 是否是 409 触发的冲突重载？是则不再走旧的 dirtyRef「保留本地四字段」分支：
+            // 被拒的差量必须被宿主真值覆盖；只有冲突快照之后用户新做的编辑才保留（按字段/按差量叠加）。
+            const conflict = conflictReloadRef.current
+            conflictReloadRef.current = null
+            const conflictSnapshot = conflict && conflict.snapshot ? conflict.snapshot : null
+            const conflictMode = Boolean(conflict)
+            const currentCfg = stateRef.current || {}
+            const keepLocalLanguage = conflictMode
+              ? Boolean(conflictSnapshot && JSON.stringify(normalizeUiLanguage(currentCfg.language)) !== JSON.stringify(normalizeUiLanguage(conflictSnapshot.language)))
+              : dirtyRef.current
             setState(s => {
-            const merged = {
+            const host = {
             ...s,
             enabled: d.enabled !== false, types: d.types || [], typesMode: d.typesMode === 'custom' ? 'custom' : 'all', sounds: d.sounds || {}, choices: d.choices || [],
             idleEnabled: d.idleEnabled === true, idleSeconds: Math.max(1, Math.min(86400, Math.round(Number(d.idleMs) / 1000) || 60)),
@@ -2401,32 +2468,129 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             firstRunWriteFailed: d.firstRunWriteFailed === true,
             voices: Array.isArray(s.voices) ? s.voices : [],
             historyItems: Array.isArray(s.historyItems) ? s.historyItems : [],
-            // 用户已在 GET 返回前改过这些字段，保留本地值（typesMode 与 types 必须一起保留，否则语义错位）
-            ...(dirtyRef.current ? { types: s.types, typesMode: s.typesMode, mutedSessions: s.mutedSessions, language: s.language } : {}),
             loading: false, saved: false,
             }
-            // 以磁盘值为自动保存基线，避免刚加载完就回写一次
-            baselineRef.current = configFields(merged)
-            autoSaveRef.current.last = configSignature(merged)
+            let merged = host
+            let keptPostConflictEdits = false
+            if (conflictMode) {
+              // 409 重载：以宿主真值为底，仅叠加「当前状态相对冲突快照的新编辑」。
+              merged = { ...host }
+              if (conflictSnapshot) {
+                try {
+                  const nowCfg = configFields(s)
+                  const prevCfg = conflictSnapshot
+                  // types/typesMode 成对按种类差量叠加（避免把被拒的旧选择带回来）
+                  const nowSel = typesSelection(nowCfg, ALL_KINDS)
+                  const prevSel = typesSelection(prevCfg, ALL_KINDS)
+                  const hostSel = typesSelection(host, ALL_KINDS)
+                  const typeDelta = {}
+                  for (const kind of ALL_KINDS) if (nowSel.has(kind) !== prevSel.has(kind)) typeDelta[kind] = nowSel.has(kind)
+                  if (Object.keys(typeDelta).length) {
+                    for (const kind of Object.keys(typeDelta)) { if (typeDelta[kind]) hostSel.add(kind); else hostSel.delete(kind) }
+                    if (hostSel.size === ALL_KINDS.length) { merged.types = []; merged.typesMode = 'all' }
+                    else { merged.types = ALL_KINDS.filter(kind => hostSel.has(kind)); merged.typesMode = 'custom' }
+                    keptPostConflictEdits = true
+                  }
+                  // mutedSessions 按增删差量叠加
+                  const prevMuted = Array.isArray(prevCfg.mutedSessions) ? prevCfg.mutedSessions : []
+                  const nowMuted = Array.isArray(nowCfg.mutedSessions) ? nowCfg.mutedSessions : []
+                  const prevSet = new Set(prevMuted)
+                  const nowSet = new Set(nowMuted)
+                  const adds = nowMuted.filter(id => !prevSet.has(id))
+                  const removes = prevMuted.filter(id => !nowSet.has(id))
+                  if (adds.length || removes.length) {
+                    const hostMuted = new Set(Array.isArray(host.mutedSessions) ? host.mutedSessions : [])
+                    for (const id of removes) hostMuted.delete(id)
+                    for (const id of adds) hostMuted.add(id)
+                    merged.mutedSessions = [...hostMuted].slice(0, 200)
+                    keptPostConflictEdits = true
+                  }
+                  // 其余顶层字段：当前值仍与快照不同 = 409 之后用户又改过它 → 保留本地新值
+                  for (const k of Object.keys(nowCfg)) {
+                    if (k === 'types' || k === 'typesMode' || k === 'mutedSessions') continue
+                    if (k === 'sounds' || k === 'customSounds') {
+                      // 对象字段必须按「快照→当前」的叶子差量叠加到宿主真值上：整对象 merged[k]=nowCfg[k] 会把
+                      // 快照里已有、属于被拒旧差量的子键重新带回并重发。仅保留 409 后新改/新删的子键。
+                      const nowObj = nowCfg[k] && typeof nowCfg[k] === 'object' && !Array.isArray(nowCfg[k]) ? nowCfg[k] : {}
+                      const prevObj = prevCfg[k] && typeof prevCfg[k] === 'object' && !Array.isArray(prevCfg[k]) ? prevCfg[k] : {}
+                      const hostObj = host[k] && typeof host[k] === 'object' && !Array.isArray(host[k]) ? host[k] : {}
+                      const nextObj = { ...hostObj }
+                      let leafEdited = false
+                      for (const sub of Object.keys(nowObj)) {
+                        if (JSON.stringify(nowObj[sub]) !== JSON.stringify(prevObj[sub])) { nextObj[sub] = nowObj[sub]; leafEdited = true }
+                      }
+                      for (const sub of Object.keys(prevObj)) {
+                        if (!(sub in nowObj) && (sub in nextObj)) { delete nextObj[sub]; leafEdited = true }
+                      }
+                      if (leafEdited) { merged[k] = nextObj; keptPostConflictEdits = true }
+                      continue
+                    }
+                    // 这两个 config 字段由界面 state 的秒数换算而来，要写回对应的 state 键而不是 config 键本身
+                    if (k === 'idleMs') {
+                      if (nowCfg[k] !== prevCfg[k]) { merged.idleSeconds = s.idleSeconds; keptPostConflictEdits = true }
+                      continue
+                    }
+                    if (k === 'approvalGraceMs') {
+                      if (nowCfg[k] !== prevCfg[k]) { merged.graceSeconds = s.graceSeconds; keptPostConflictEdits = true }
+                      continue
+                    }
+                    if (JSON.stringify(nowCfg[k]) !== JSON.stringify(prevCfg[k])) { merged[k] = nowCfg[k]; keptPostConflictEdits = true }
+                  }
+                } catch { /* 快照异常：退化为纯宿主真值，仍放弃被拒差量 */ }
+              }
+            } else if (dirtyRef.current) {
+              // 非冲突的正常 GET：保留首次加载/正常保存期间的本地输入保护（原行为；typesMode 与 types 必须成对）
+              merged = { ...host, types: s.types, typesMode: s.typesMode, mutedSessions: s.mutedSessions, language: s.language }
+            }
+            // 自动保存基线：正常路径沿用「以合并结果为基线」；409 重载以宿主真值为基线。
+            // 若保留了 409 后的新编辑：autoSave.last 停在宿主真值签名（≠ 当前 state）→ 下一拍自动按新 rev 保存新编辑。
+            baselineRef.current = conflictMode ? configFields(host) : configFields(merged)
+            autoSaveRef.current.last = conflictMode && keptPostConflictEdits ? configSignature(configFields(host)) : configSignature(merged)
             autoSaveRef.current.ready = true
             return merged
             })
-            if (!dirtyRef.current) {
+            if (!keepLocalLanguage) {
               try { uiManualLanguage = normalizeUiLanguage(d.language); refreshUiEffectiveLocale() } catch { /* ignore */ }
             }
             // 配置 GET 完成 = Host 确证活着：force 补报一次生效语言（apply 时上报可能失败或被去重）
             try { reportLanguageEffective(true) } catch { /* ignore */ }
           })
-          .catch(() => { if (alive) setState(s => {
-            baselineRef.current = configFields(s)
-            autoSaveRef.current.last = configSignature(s)
-            autoSaveRef.current.ready = true
-            return { ...s, loading: false }
-          }) })
+          .catch(() => {
+            if (!alive) return
+            conflictReloadRef.current = null
+            setState(s => {
+              baselineRef.current = configFields(s)
+              autoSaveRef.current.last = configSignature(s)
+              autoSaveRef.current.ready = true
+              return { ...s, loading: false }
+            })
+          })
         void fetch(VOICES_ROUTE, { headers: { accept: 'application/json' } })
-          .then(r => r.ok ? r.json() : null)
-          .then(d => { if (alive && d && Array.isArray(d.voices)) setState(s => ({ ...s, voices: d.voices })) })
-          .catch(() => {})
+          .then(r => {
+            if (!r || !r.ok) {
+              cdiag('voices fetch failed status=' + (r && r.status))
+              return null
+            }
+            return r.json().catch((e) => {
+              cdiag('voices parse failed: ' + String((e && e.message) || e).slice(0, 120))
+              return null
+            })
+          })
+          .then(d => {
+            if (!alive) return
+            // F12c：非 2xx/解析失败/缺 voices/枚举退化 error 都标失败并显示常驻说明；下拉只留系统默认，仍 fail-open。
+            if (!d || !Array.isArray(d.voices) || d.error) {
+              cdiag('voices load degraded error=' + String((d && d.error) || 'invalid-payload').slice(0, 80))
+              setState(s => ({ ...s, voices: [], voicesLoadFailed: true }))
+              return
+            }
+            setState(s => ({ ...s, voices: d.voices, voicesLoadFailed: false }))
+          })
+          .catch((e) => {
+            if (!alive) return
+            cdiag('voices fetch failed: ' + String((e && e.message) || e).slice(0, 120))
+            setState(s => ({ ...s, voices: [], voicesLoadFailed: true }))
+          })
         void fetch(HISTORY_ROUTE, { headers: { accept: 'application/json' } })
           .then(r => r.ok ? r.json() : null)
           .then(d => { if (alive && d && Array.isArray(d.items)) setState(s => ({ ...s, historyItems: d.items, historyReadFailed: d.readFailed === true })) })
@@ -2438,7 +2602,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           .then(d => { if (alive && d && typeof d.snoozeUntil === 'number') setState(s => ({ ...s, snoozeUntil: d.snoozeUntil })) })
           .catch(() => {})
         return () => { alive = false }
-      }, [])
+      }, [reloadTick])
       // 自动保存：只提交"相对磁盘基线真正变化"的字段。两个设置入口同时开着时，
       // 未改过的那个实例不会用旧值覆盖另一个实例刚保存的新值（这是之前不生效的主因）。
       const configFields = (s) => ({
@@ -2454,7 +2618,15 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         language: normalizeUiLanguage(s.language),
       })
       const configSignature = (s) => JSON.stringify(configFields(s))
+      // F15：取 POST 发出时的完整配置快照，作为 409 冲突边界（不能等 409 回执到达再取——请求 RTT 内
+      // 用户继续做的编辑会被并进快照当成被拒旧差量）。override 用于把「调用方即将写入 state 的新值」算进去
+      // （saveCustomSounds/saveMuted 在 setState 同拍调用时 stateRef.current 还是旧值）。
+      const captureSendSnapshot = (override) => {
+        try { return configFields({ ...(stateRef.current || {}), ...(override || {}) }) } catch { return null }
+      }
       const baselineRef = React.useRef(null)
+      // F15 并发版本号：来自最近一次 GET/POST 响应的 rev，随每次写请求带回（宿主不匹配即 409）。
+      const revRef = React.useRef(0)
       const autoSaveRef = React.useRef({ ready: false, last: '', timer: null })
       const changedFields = () => {
         const now = configFields(stateRef.current)
@@ -2507,13 +2679,67 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         }
         return changed
       }
+      // F15 409 重载入口：放弃本轮冲突差量，重拉宿主真值。
+      // - 首次 409：边界是「该 POST 发出时」的本地状态快照（sentSnapshot，调用方在发送前捕获）——
+      //   请求 RTT 内用户继续做的编辑在快照之后，重载时按「快照→当前」差量保留；被拒差量已在快照里，不会复活。
+      // - 已在冲突重载中又收到 409（如 409 后新编辑的保存仍带旧 baseRev）：沿用最初快照边界仅再重拉，
+      //   不能把新编辑并进快照当旧差量丢掉。
+      // - 陈旧回执：revRef 已被更新的成功响应/重载推进 → 不再回滚本地，未入基线的差量按新 rev 自动重试。
+      const beginConflictReload = (sentRev, sentSnapshot) => {
+        if (typeof sentRev === 'number' && revRef.current !== sentRev) {
+          try {
+            if (Object.keys(changedFields()).length) {
+              autoSaveRef.current.last = '' // 让自动保存 effect 重新排一次（下一拍 save() 用新 rev）
+              setState(s => ({ ...s }))
+            }
+          } catch { /* ignore */ }
+          return
+        }
+        if (!conflictReloadRef.current) {
+          let snapshot = sentSnapshot || null
+          if (!snapshot) {
+            try { snapshot = configFields(stateRef.current) } catch { snapshot = null }
+          }
+          conflictReloadRef.current = { snapshot }
+        }
+        dirtyRef.current = false
+        setReloadTick(t => t + 1)
+      }
+      // F14：开启门控后紧跟的那次 /status 往往在 watcher 首探针之前返回（dnd.at===0）。这里每隔
+      // 1.2s 轻量重拉一次（最多 8 次），拿到首个结果（成功或失败都带 at>0）后再刷新状态行并停；
+      // 只在门控仍开启时继续。定时器用 ref 持有，卸载/重新调度前清掉，不引入轮询常驻。
+      const pollStatusForDndSample = (attempt = 0) => {
+        if (dndSamplePollRef.current) { clearTimeout(dndSamplePollRef.current); dndSamplePollRef.current = null }
+        if (!aliveFlag.current) return
+        dndSamplePollRef.current = setTimeout(() => {
+          dndSamplePollRef.current = null
+          if (!aliveFlag.current) return
+          void fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
+            .then(r => r.ok ? r.json() : null)
+            .then(d => {
+              if (!aliveFlag.current) return
+              if (d) setState(s => ({ ...s, selfCheck: d }))
+              // dnd 只在门控开启时出现；dnd.at>0 表示首探针结果（active true/false 或 unknown 失败）已到。
+              const sampled = Boolean(d && d.dnd && typeof d.dnd.at === 'number' && d.dnd.at > 0)
+              const stillOn = !!(stateRef.current && stateRef.current.respectSystemDnd === true)
+              if (!sampled && stillOn && attempt < 7) pollStatusForDndSample(attempt + 1)
+            })
+            .catch(() => {
+              if (aliveFlag.current && attempt < 7 && stateRef.current && stateRef.current.respectSystemDnd === true) pollStatusForDndSample(attempt + 1)
+            })
+        }, 1200)
+      }
       const save = () => {
         const changed = changedFields()
         const keys = Object.keys(changed)
         if (!keys.length) return // 没改动就不 POST，避免旧实例覆盖新值
         dirtyRef.current = true
-        fetch(CONFIG_ROUTE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(changed) })
+        const sentRev = revRef.current
+        const sentSnapshot = captureSendSnapshot(null)
+        fetch(CONFIG_ROUTE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...changed, baseRev: revRef.current }) })
           .then(r => {
+            // F15：另一处界面已改动（rev 过期）→ 重新拉取宿主真值并放弃本轮差量，绝不覆盖。
+            if (r.status === 409) { beginConflictReload(sentRev, sentSnapshot); return null }
             if (!r.ok) throw new Error('HTTP ' + r.status)
             // 2026-11-30 用户模拟复核 P1-5：Host 现在等落盘结果再响应。persisted=false 说明
             // 设置没能写进磁盘（%LOCALAPPDATA% 只读/重定向/磁盘满/杀软锁文件），内存里生效但重启会丢。
@@ -2521,6 +2747,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             return r.json().catch(() => ({}))
           })
           .then(d => {
+            if (!d) return // F15 409：已触发重载
+            if (typeof d.rev === 'number') revRef.current = d.rev
             // 只有真正落盘才推进基线：persisted=false 的字段必须下次重试，不能被当成已保存
             const persisted = !(d && d.persisted === false)
             if (persisted) {
@@ -2579,10 +2807,22 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             // 不重查就会出现「开关开着、状态行却说已关闭」的矛盾（2026-12-11 体验官 P2）。
             // 「系统免打扰时静音」同理（红队 B5）：它决定 DND watcher 是否启动，
             // 不重查状态行会一直显示「系统免打扰门控：关」。
-            if (keys.includes('enabled') || keys.includes('respectSystemDnd') || keys.includes('language')) {
+            // B3：静音起止时间也会改变 Host 的 quietNow，保存 quietStart/quietEnd 后立刻重拉状态行。
+            if (keys.includes('enabled') || keys.includes('respectSystemDnd') || keys.includes('language') ||
+              keys.includes('quietStart') || keys.includes('quietEnd')) {
               void fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
                 .then(r => r.ok ? r.json() : null)
-                .then(d => { if (d) setState(s => ({ ...s, selfCheck: d })) })
+                .then(d => {
+                  if (d) setState(s => ({ ...s, selfCheck: d }))
+                  if (keys.includes('respectSystemDnd')) {
+                    const stillOn = !!(stateRef.current && stateRef.current.respectSystemDnd === true)
+                    if (!stillOn) {
+                      if (dndSamplePollRef.current) { clearTimeout(dndSamplePollRef.current); dndSamplePollRef.current = null }
+                    } else if (!(d && d.dnd && typeof d.dnd.at === 'number' && d.dnd.at > 0)) {
+                      pollStatusForDndSample(0) // 首探针还没到（at===0）：待结果到达后再刷新一次
+                    }
+                  }
+                })
                 .catch(() => {})
             }
           })
@@ -2610,13 +2850,18 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         for (const sub of Object.keys(next || {})) if (next[sub] !== baseCs[sub]) delta[sub] = next[sub]
         for (const sub of Object.keys(baseCs)) if (!((next || {})[sub] !== undefined)) delta[sub] = ''
         if (!Object.keys(delta).length) return
+        const sentRev = revRef.current
+        const sentSnapshot = captureSendSnapshot({ customSounds: { ...(next || {}) } })
         void fetch(CONFIG_ROUTE, {
           method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ customSounds: delta }),
+          body: JSON.stringify({ customSounds: delta, baseRev: revRef.current }),
         }).then(r => {
+          if (r.status === 409) { beginConflictReload(sentRev, sentSnapshot); return null }
           if (!r.ok) throw new Error('HTTP ' + r.status)
           return r.json().catch(() => ({}))
         }).then(d => {
+          if (!d) return // F15 409：已触发重载
+          if (typeof d.rev === 'number') revRef.current = d.rev
           const warnText = (d && Array.isArray(d.warnings) && d.warnings.length) ? d.warnings.join(tUi('ui.save.warnSep')) : ''
           // 死角审查 P3：写盘失败不能当成功——不推进基线、不清错，自动保存/重试按钮还能补发
           if (d && d.persisted === false) {
@@ -2652,13 +2897,18 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         const payload = {}
         if (add.length) payload.mutedAdd = add
         if (remove.length) payload.mutedRemove = remove
+        const sentRev = revRef.current
+        const sentSnapshot = captureSendSnapshot({ mutedSessions: nextList.slice() })
         void fetch(CONFIG_ROUTE, {
           method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(payload),
+          body: JSON.stringify({ ...payload, baseRev: revRef.current }),
         }).then(r => {
+          if (r.status === 409) { beginConflictReload(sentRev, sentSnapshot); return null }
           if (!r.ok) throw new Error('HTTP ' + r.status)
           return r.json().catch(() => ({}))
         }).then(d => {
+          if (!d) return // F15 409：已触发重载
+          if (typeof d.rev === 'number') revRef.current = d.rev
           // 写盘失败不推进基线、不清错：之后自动保存仍会按差量补发
           if (d && d.persisted === false) {
             setState(s => ({ ...s, saveError: tUi('ui.err.mutedPersist') }))
@@ -2687,9 +2937,9 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       // 满额时新增项被静默丢弃（点了没反应）；单组 >200 时永远到不了“全静默”，无法恢复（死锁）。
       function toggleGroupMute(sessions, tFn) {
         const _zh = {
-          'ui.mute.fullRestore': '静音列表已满（最多 200 个会话），已改为恢复本组',
-          'ui.mute.fullBlock': '静音列表已满（最多 200 个会话），请先恢复其他会话',
-          'ui.mute.fullPartial': '静音列表已满（最多 200 个会话），本组只静默了 {n} 个',
+          'ui.mute.fullRestore': '免打扰列表已满（最多 200 个会话），已改为恢复本组',
+          'ui.mute.fullBlock': '免打扰列表已满（最多 200 个会话），请先恢复其他会话',
+          'ui.mute.fullPartial': '免打扰列表已满（最多 200 个会话），本组只静音了 {n} 个',
         }
         const _tr = (key, params) => {
           if (typeof tFn === 'function') return tFn(key, params)
@@ -3021,7 +3271,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
               },
             }, tUi('ui.install.dismiss'))),
         // 自检状态（0.4.2 起由后端 health 驱动）：一眼看到"能不能发、为什么不能发、下一步点什么"
-        state.enabled && h('div', { className: 'dshnotify-row' },
+        state.enabled && h('div', { className: 'dshnotify-row dshnotify-statusrow' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.status.title')),
             h('div', { className: 'dshnotify-rowdesc' },
@@ -3047,7 +3297,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             ((state.selfCheck && state.selfCheck.firstRunWriteFailed === true) || state.firstRunWriteFailed === true)
               ? h('div', { className: 'dshnotify-rowdesc', style: { color: 'var(--dsw-alias-state-warn-label,#b8860b)' } }, tUi('ui.firstRunWriteFailed'))
               : null),
-          h('div', { style: { display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' } },
+          h('div', { style: { display: 'flex', gap: 8, flex: '0 1 auto', flexWrap: 'wrap', justifyContent: 'flex-end', minWidth: 0, maxWidth: '100%', marginLeft: 'auto' } },
             // 宿主身份的通知开关/横幅不归我们改 → 给"打开系统设置"入口（见后端 selfCheckPayload 的动作改写）
             state.selfCheck && state.selfCheck.health && Array.isArray(state.selfCheck.health.actions) &&
               state.selfCheck.health.actions.indexOf('open-settings') >= 0 && h('button', {
@@ -3427,6 +3677,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
               label: tUi('ui.voice.title'),
             }),
             !state.ttsEnabled ? h('div', { className: 'dshnotify-note' }, tUi('ui.voice.disabledHint')) : null)),
+        state.voicesLoadFailed ? h('div', { className: 'dshnotify-note', role: 'alert' }, tUi('ui.voice.listFailed')) : null,
         // B5 系统免打扰：只静音插件自播的语音/自定义音，toast 与审批通知不受影响；
         // 读取系统状态失败时 Host 返回 unknown → 这里照常发声（fail-open）。
         h('div', { className: 'dshnotify-row' },
@@ -3881,3 +4132,4 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
     }
   },
 })
+})()

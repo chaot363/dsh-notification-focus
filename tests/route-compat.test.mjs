@@ -97,7 +97,10 @@ test('action watcher is synced when settings flags change', () => {
 })
 
 test('persistence is the single source of truth for enable/snooze writes', () => {
-  const calls = (src.match(/persistSettings\(\)/g) || []).length
+  // F15：config 写入走带预约参数的 persistSettings({ reserved: hasSettingFields })，其余三处仍无参；
+  // 统计所有 persistSettings( 调用点（函数定义形如 `persistSettings = (` 不匹配），并钉死 config 预约形状。
+  assert.ok(src.includes('hasSettingFields ? await persistSettings({ reserved: hasSettingFields }) : true'), 'config 写入必须走预约版本号的 persistSettings 调用并 await')
+  const calls = (src.match(/persistSettings\(/g) || []).length
   assert.ok(calls >= 4, 'expected config/snooze/quiet/pause-write hooks, got ' + calls)
   // F4：原来的整体早退守卫改为字段级合并门控；enable/snooze 必须仍走该门控
   assert.ok(src.includes('const mergeMode = settingsGeneration !== 0 || dirtySettingFields.size > 0'), 'F4 merge mode gate')

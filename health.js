@@ -79,6 +79,28 @@ export function parseSuppressedSetting(stderr) {
 }
 
 /**
+ * F14：多段提示拼接分隔符按语体选择（中文/繁中/日文用全角分号；英文/俄文/韩文用半角分号+空格）。
+ * 仅用于「原提示 + 新观察提示」这类并列短句，不改变各语言原提示本身的标点。
+ */
+export function clauseSeparator(locale = 'zh') {
+  return (locale === 'zh' || locale === 'zh-Hant' || locale === 'ja') ? '；' : '; '
+}
+
+/**
+ * F14：DND 探针缓存状态 → evaluateHealth 的 dndUnknown 输入。
+ * 只有「门控设置开启 + 当前状态未知 + 已有失败/探针故障证据」才算真正 unknown。
+ * `DND_UNKNOWN_STATE` 初值（ok:false, at:0, error:null）表示 watcher 尚未首次采样：
+ * 刚保存开启门控后的 POST→GET 窗口不得误报“探针失败”；watcher 启动/运行失败会带 at>0 或 error。
+ * fail-open 本体不在本函数：unknown 只影响提示，绝不会被当作 active 静音。
+ */
+export function dndUnknownForHealth({ settingEnabled = false, state = null } = {}) {
+  if (settingEnabled !== true) return false
+  if (!state || typeof state !== 'object') return false
+  if (state.ok === true) return false
+  return Number(state.at) > 0 || Boolean(state.error)
+}
+
+/**
  * 合成探针态的 error 哨兵码 → 显示文案（P1 第二批）。
  * index.js 合成 state 时只写语言中立的码（probe-timeout / autoreg-disabled /
  * powershell-blocked），用户可见处（selfcheck 文案、诊断报告、status.error）
@@ -115,7 +137,7 @@ export const ACTIONS = {
  * @param {boolean} input.enabled      插件总开关
  * @returns {{level:'ok'|'warn'|'error', code:string, title:string, hint:string, actions:string[]}}
  */
-export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enabled = true, install = null }, locale = 'zh') {
+export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enabled = true, install = null, dndUnknown = false }, locale = 'zh') {
   const p = probe || {}
   const setting = String(p.setting || 'Unknown')
   // 投递被拒时 stderr 里的 Setting 是投递那一刻的真值（issue #3）：探针
@@ -135,6 +157,9 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   // 探针给的是 JSON 数字，这里再 Number() 一次：万一中间层把 6 写成 "6"，判定不能漏。
   // null/undefined/'' 明确表示"探针没拿到"，绝不能当成 0（Number(null) === 0 会误判）。
   const quns = p.quns === null || p.quns === undefined || p.quns === '' ? null : Number(p.quns)
+  // F14：系统免打扰探针未知（仅当 Host 确认“已开启门控且有失败/未知证据”才为 true）时，
+  // 不改变 ok/warn 判定（fail-open 本体），但要在所有“其余都正常”的分支把原因说给用户。
+  const dndUnknownHint = dndUnknown ? th(locale, 'host.health.dndUnknownHint') : ''
 
   if (!enabled) {
     return {
@@ -399,7 +424,7 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     return {
       level: 'ok', code: 'ok',
       title: th(locale, 'host.health.installOk.title'),
-      hint: '',
+      hint: dndUnknownHint,
       actions: [ACTIONS.TEST],
     }
   }
@@ -407,7 +432,7 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     return {
       level: 'warn', code: 'never_verified',
       title: th(locale, 'host.health.neverVerified.title'),
-      hint: th(locale, 'host.health.neverVerified.hint'),
+      hint: [th(locale, 'host.health.neverVerified.hint'), dndUnknownHint].filter(Boolean).join(clauseSeparator(locale)),
       actions: [ACTIONS.TEST],
     }
   }
@@ -415,7 +440,7 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     return {
       level: 'warn', code: 'recovered',
       title: th(locale, 'host.health.recovered.title', { n: failStreak }),
-      hint: th(locale, 'host.health.recovered.hint'),
+      hint: [th(locale, 'host.health.recovered.hint'), dndUnknownHint].filter(Boolean).join(clauseSeparator(locale)),
       actions: [ACTIONS.EXPORT],
     }
   }
@@ -426,7 +451,8 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     title: lastDelivery.fallback
       ? th(locale, 'host.health.okFallback.title')
       : th(locale, 'host.health.okNormal.title'),
-    hint: '',
+    // F14：系统免打扰探针失败（unknown）时 fail-open 不静音，但要让用户知道原因，而不是全绿无感。
+    hint: dndUnknownHint,
     actions: [ACTIONS.TEST],
   }
 }

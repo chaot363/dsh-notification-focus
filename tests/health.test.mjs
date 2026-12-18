@@ -6,7 +6,8 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
-import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, buildIssueUrl, ACTIONS, QUNS_NAMES, describeQuns, NOTIFICATION_SETTINGS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting, parseSuppressedSetting } from '../health.js'
+import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, buildIssueUrl, clauseSeparator, ACTIONS, QUNS_NAMES, describeQuns, NOTIFICATION_SETTINGS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting, parseSuppressedSetting, dndUnknownForHealth } from '../health.js'
+import { th } from '../i18n.js'
 import { shouldReprobePowerShell } from '../selfcheck.js'
 import './_test-env.mjs'
 
@@ -201,9 +202,76 @@ test('真发失败 → 报错并带上底层原因（这是 0.4.0 完全看不�
 test('配置对、真发成功 → ok；用兜底脚本时要说明图标可能不对', () => {
   const plain = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0 } })
   assert.equal(plain.code, 'ok')
+  assert.equal(plain.hint, '', '无附加信号时 ok 态没有 hint')
   const fallback = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0, fallback: true } })
   assert.equal(fallback.code, 'ok')
   assert.ok(fallback.title.includes('兜底'))
+})
+
+test('F14: 系统免打扰探针失败（unknown）→ ok 态带提示，不装全绿无感', () => {
+  const h = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0 }, dndUnknown: true })
+  assert.equal(h.code, 'ok', 'unknown 不改变判定（fail-open）')
+  assert.ok(h.hint.includes('系统免打扰状态未知'), '必须提示探针失败：' + h.hint)
+  const en = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0 }, dndUnknown: true }, 'en')
+  assert.ok(/Do Not Disturb state is unknown/.test(en.hint), 'en 也要有提示')
+})
+
+test('F14: dndUnknown 提示覆盖所有“其余正常”的 level=ok / 未验证 / 恢复分支，不只在最终 ok', () => {
+  const HINT = '系统免打扰状态未知'
+  // 重启后 lastDelivery=null 常走 installOk（level=ok）——旧实现只有最终 ok 分支带 hint，这里是主要缺口。
+  const installOk = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: null, install: { ok: true }, dndUnknown: true })
+  assert.equal(installOk.code, 'ok')
+  assert.equal(installOk.level, 'ok')
+  assert.ok(installOk.title.includes('安装时发送脚本没有报错'), '前置：installOk 分支标题')
+  assert.ok(installOk.hint.includes(HINT), 'installOk 必须带 dndUnknown 提示: ' + installOk.hint)
+  // 无 dndUnknown 时 installOk 的 hint 保持空串（旧行为/旧断言不变）
+  assert.equal(evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: null, install: { ok: true } }).hint, '')
+  const installOkEn = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: null, install: { ok: true }, dndUnknown: true }, 'en')
+  assert.ok(/Do Not Disturb state is unknown/.test(installOkEn.hint), 'installOk en 也要有提示')
+  assert.equal(installOk.actions[0], ACTIONS.TEST, 'fail-open 本体：unknown 不改变动作')
+
+  // never_verified（warn）与 recovered（warn）也要带提示，且原 hint 不能被吞掉。
+  const never = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: null, dndUnknown: true })
+  assert.equal(never.code, 'never_verified')
+  assert.ok(never.hint.includes('发送测试通知'), '原 never_verified hint 必须保留: ' + never.hint)
+  assert.ok(never.hint.includes(HINT), 'never_verified 必须带 dndUnknown 提示: ' + never.hint)
+  const neverNoDnd = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: null })
+  assert.ok(!neverNoDnd.hint.includes(HINT), '无 dndUnknown 时不得出现该提示')
+  assert.ok(!neverNoDnd.hint.includes('；'), '无 dndUnknown 时不得多拼分隔符')
+
+  const recovered = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0 }, failStreak: 2, dndUnknown: true })
+  assert.equal(recovered.code, 'recovered')
+  assert.ok(recovered.hint.includes('导出诊断'), '原 recovered hint 必须保留: ' + recovered.hint)
+  assert.ok(recovered.hint.includes(HINT), 'recovered 必须带 dndUnknown 提示: ' + recovered.hint)
+  assert.ok(!evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0 }, failStreak: 2 }).hint.includes(HINT))
+
+  // 最终 ok（成功投递/兜底）仍带提示；dndUnknown=false 时为空。
+  const finalOk = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0 }, dndUnknown: true })
+  assert.equal(finalOk.code, 'ok')
+  assert.ok(finalOk.hint.includes(HINT))
+  assert.equal(evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0 } }).hint, '')
+})
+
+test('F14: dndUnknownForHealth 区分“尚未首次采样”与真正 unknown/失败；初始态/关闭门控不得报警', () => {
+  const INITIAL = { ok: false, active: null, level: null, profile: null, source: 'none', at: 0, error: null }
+  assert.equal(dndUnknownForHealth({ settingEnabled: true, state: INITIAL }), false, 'at===0 且无 error = watcher 尚未首采样，不算探针失败')
+  assert.equal(dndUnknownForHealth({ settingEnabled: false, state: INITIAL }), false, '门控未开启永远不算 unknown')
+  assert.equal(dndUnknownForHealth({ settingEnabled: false, state: { ...INITIAL, at: Date.now(), error: 'boom' } }), false, '门控关闭时即使有失败证据也不提示')
+  // 已成功采样：ok:true（active true/false 都不算 unknown）
+  assert.equal(dndUnknownForHealth({ settingEnabled: true, state: { ok: true, active: true, at: 1700000000000, error: null } }), false)
+  assert.equal(dndUnknownForHealth({ settingEnabled: true, state: { ok: true, active: false, at: 1700000000000, error: null } }), false)
+  // watcher 运行失败 handleFailure：DND_UNKNOWN_STATE + at=Date.now()
+  assert.equal(dndUnknownForHealth({ settingEnabled: true, state: { ...INITIAL, at: Date.now() } }), true, 'at>0 的 unknown = 失败，应提示')
+  // dnd-state.ps1 输出 ok:false + error + at
+  assert.equal(dndUnknownForHealth({ settingEnabled: true, state: { ...INITIAL, at: Date.now(), error: 'probe failed: wnf; com' } }), true)
+  // watcher 启动失败：Host 写入 at>0 + error
+  assert.equal(dndUnknownForHealth({ settingEnabled: true, state: { ...INITIAL, at: Date.now(), error: 'watcher sync failed' } }), true)
+  // 仅有 error（哪怕 at=0）也算失败证据
+  assert.equal(dndUnknownForHealth({ settingEnabled: true, state: { ...INITIAL, error: 'add-type failed' } }), true)
+  // 空/缺失状态：无证据不报警
+  assert.equal(dndUnknownForHealth({ settingEnabled: true, state: null }), false)
+  // fail-open：门控纯函数仍把 unknown 当不静音（unknown 绝不等于 active）
+  assert.equal(dndUnknownForHealth({ settingEnabled: true, state: { ...INITIAL, at: 1 } }), true)
 })
 
 test('失败过又恢复了 → warn，并提示导出报告', () => {
@@ -478,7 +546,7 @@ test('安装自检 ok + MANIFEST 禁用：仍必须报 error，不能拿 install
   })
   assert.equal(h.level, 'error')
   assert.equal(h.code, 'os_disabled_manifest')
-  assert.ok(!h.title.includes('投递脚本没有报错'), '禁用状态下不能再说"已验证"')
+  assert.ok(!h.title.includes('发送脚本没有报错'), '禁用状态下不能再说"已验证"')
 })
 
 test('未来新增枚举值（不在已知集合）→ error + repair/export 兜底，绝不判绿', () => {
@@ -780,4 +848,42 @@ test('zh 路径逐字等价抽样 + en 诊断报告无 CJK 且探针错误码按
 
   const urlEn = buildIssueUrl('x', undefined, 'en')
   assert.ok(decodeURIComponent(urlEn.split('?title=')[1].split('&')[0]).startsWith('[Auto-diagnosis]'), 'issue 标题应按 locale 取词')
+})
+
+test('F14: 多句提示分隔符按 locale（zh/zh-Hant/ja 用「；」，en/ru/ko 用「; 」）；无附加提示时不多拼分隔符', () => {
+  assert.equal(clauseSeparator('zh'), '；')
+  assert.equal(clauseSeparator('zh-Hant'), '；')
+  assert.equal(clauseSeparator('ja'), '；')
+  assert.equal(clauseSeparator('en'), '; ')
+  assert.equal(clauseSeparator('ru'), '; ')
+  assert.equal(clauseSeparator('ko'), '; ')
+  const cases = [
+    ['zh', '；', '; '],
+    ['zh-Hant', '；', '; '],
+    ['ja', '；', '; '],
+    ['en', '; ', '；'],
+    ['ru', '; ', '；'],
+    ['ko', '; ', '；'],
+  ]
+  for (const [locale, sep, forbidden] of cases) {
+    const baseNever = th(locale, 'host.health.neverVerified.hint')
+    const baseRecovered = th(locale, 'host.health.recovered.hint')
+    const dnd = th(locale, 'host.health.dndUnknownHint')
+    const never = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: null, dndUnknown: true }, locale)
+    assert.equal(never.code, 'never_verified')
+    assert.ok(never.hint.startsWith(baseNever), locale + '：原 never_verified 提示必须保留')
+    assert.ok(never.hint.endsWith(dnd), locale + '：dndUnknown 提示必须完整保留')
+    assert.ok(never.hint.includes(sep), locale + '：多句拼接必须用本语体分隔符 ' + JSON.stringify(sep) + '，实际：' + never.hint)
+    assert.ok(!never.hint.includes(forbidden), locale + '：不得混用另一种分隔符 ' + JSON.stringify(forbidden))
+    assert.ok(never.hint.includes(baseNever + sep + dnd), locale + '：拼接形状应为「原提示 + 分隔符 + dnd 提示」')
+
+    const recovered = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0 }, failStreak: 2, dndUnknown: true }, locale)
+    assert.equal(recovered.code, 'recovered')
+    assert.ok(recovered.hint.includes(baseRecovered + sep + dnd), locale + '：recovered 分支同样按语体拼接')
+    assert.ok(!recovered.hint.includes(forbidden), locale + '：recovered 不得混用另一种分隔符')
+
+    const noDnd = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: null }, locale)
+    assert.equal(noDnd.hint, baseNever, locale + '：无 dndUnknown 时原提示逐字不变、不追加分隔符')
+    assert.ok(!noDnd.hint.includes('；') && !noDnd.hint.includes('; '), locale + '：无附加提示不得出现任一拼接分隔符')
+  }
 })

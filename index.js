@@ -31,7 +31,7 @@ const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows'
 const POWERSHELL_EXE = join(SYSTEM_ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 const REG_EXE = join(SYSTEM_ROOT, 'System32', 'reg.exe')
 const EXPLORER_EXE = join(SYSTEM_ROOT, 'explorer.exe')
-import { evaluateHealth, buildDiagnosticReport, buildIssueUrl, ACTIONS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting, localizeProbeError, parseSuppressedSetting } from './health.js'
+import { evaluateHealth, buildDiagnosticReport, buildIssueUrl, ACTIONS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting, localizeProbeError, parseSuppressedSetting, dndUnknownForHealth, clauseSeparator } from './health.js'
 import { decodeBytes } from './bytes-decode.js'
 import { buildRegCommands, shouldAutoFix, shouldAutoFixGlobal, describeRegFix } from './regfix.js'
 import { OWN_AUMID, HOST_AUMID_HINTS, pickIdentity, describeIdentity, parseResolveOutput, buildIdentityInput } from './identity.js'
@@ -501,6 +501,16 @@ export const __test = {
   },
   format: { formatApproval, formatCompletion, formatNeedsInput, formatTurnProblem, formatIdle },
   resolveTtsVoice, pickVoiceForLocale, ttsCulturePrefixForLocale, normalizeInstalledVoices, listInstalledVoicesWithCulture,
+  isUsableProbeState, summarizeVoiceListResult,
+  resetProbeStateForTest() { selfState = null; selfCheckAt = 0 },
+  waitForStartupForTest() { return startupReady },
+  resetVoiceCacheForTest() {
+    cachedVoiceCultures = null
+    cachedVoiceCulturesAt = 0
+    cachedVoiceListError = null
+    lastVoiceListError = null
+    voiceCultureInflight = null
+  },
 }
 
 // 阶段二要用 ctx.webServer / ctx.connection，必须声明 inject（Cordis 护栏：
@@ -560,10 +570,12 @@ function markDirtyFieldsFromConfigBody(body) {
 // 启动期竞态修复：磁盘快照读完之前不写盘，否则会把 env 基线整份覆盖掉，
 // 导致用户之前持久化的 quiet/sounds 等字段丢失（复查 P1）。
 let settingsReady = Promise.resolve()
-const persistSettings = () => {
+// opts.reserved === true：调用方（config POST 的 F15 TOCTOU 预约）已在首个 await 前同步自增过
+// settingsGeneration，这里只落盘、不再二次 bump（版本号每次成功写入只前进 1）。
+const persistSettings = (opts = {}) => {
   // 🔴 竞态修复：generation 必须同步自增，否则启动期 load().then 会先跑（generation 仍为 0），
   // 用磁盘旧值覆盖用户刚改的设置，随后又把被覆盖的值写回盘。
-  settingsGeneration++
+  if (!(opts && opts.reserved === true)) settingsGeneration++
   return settingsReady.then(() => {
     try {
       return settingsStore.save({
@@ -643,6 +655,8 @@ let dndWatcher = null
 let dndLastActive = null
 // apply(ctx, hooks) 的测试注入点：生产恒为 null（用 createDndWatcher）。
 let dndWatcherFactory = null
+// task-27（F5）：测试可注入 /test 的探针（仅 /test 使用；生产不传 = 真实只读探针）。
+let testProbeOverride = null
 // 卸载后禁止再起 watcher：config POST 可能在卸载瞬间还在飞的 Promise 里到达。
 let applyDisposed = false
 
@@ -685,6 +699,11 @@ function syncDndWatcher() {
   } catch (e) {
     // fail-open：监视器起不来只影响"免打扰时是否静音"，绝不影响通知本身
     diag('dnd watcher sync failed: ' + (e && e.message ? e.message : e))
+    // F14：启动失败也是“探针失败”的实证（at>0）；否则仍留初值 at:0，会被当成“尚未首次采样”永不提示。
+    if (RESPECT_SYSTEM_DND) {
+      dndState = { ...DND_UNKNOWN_STATE, at: Date.now(), error: String((e && e.message) || e || 'watcher sync failed').slice(0, 160) }
+      dndLastActive = null
+    }
   }
 }
 
@@ -844,6 +863,9 @@ const DIAG_PATH = '/api/dsh-notify/diag'
 const SNOOZE_PATH = '/api/dsh-notify/snooze'
 const CONFIG_PATH = '/api/dsh-notify/config'
 const IDLE_PATH = '/api/dsh-notify/idle'
+// config POST 里会真正改动设置快照、需要落盘的字段（report-only 的 languageEffective 不在列）。
+// F15：放在模块级供「首个 await 前预约版本号」与「是否调用 persistSettings」共用同一份名单。
+const SETTING_FIELDS = ['enabled', 'types', 'typesMode', 'typesDelta', 'sounds', 'idleEnabled', 'idleMs', 'quietStart', 'quietEnd', 'approvalGraceMs', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'language', 'customSounds', 'historyEnabled', 'respectSystemDnd', 'mutedSessions', 'mutedAdd', 'mutedRemove']
 const clientDiag = [] // client 上报的诊断（ring buffer，最多 50 条）
 const FOCUS_FRESH_MS = 5 * 60 * 1000 // 上报超过 5 分钟视为陈旧，退化为 fail-open
 
@@ -1553,26 +1575,73 @@ function previewSound(sound) {
   }
 }
 
-// 枚举本机已安装语音（TTS 下拉用）。读 stdout，超时 4s，失败返回空数组（fail-open）。
+/**
+ * F12c：语音枚举结果分类（纯函数，便于单测）。
+ * 输入 { lines, code, timedOut, signal }；ok = 进程正常结束(code===0)且未超时、未被信号终止。
+ * 空 lines 即便 ok 也视为 degraded（UI 仍显示系统默认，但需要可诊断并提示用户）。
+ * 返回 { ok, degraded, error }；error 仅 null 或 'timeout' | 'exit-N' | 'empty'。
+ */
+export function summarizeVoiceListResult(result) {
+  const lines = result && Array.isArray(result.lines) ? result.lines : []
+  const code = result && Number.isInteger(result.code) ? result.code : null
+  const timedOut = Boolean(result && result.timedOut === true)
+  const signal = result && result.signal ? String(result.signal) : null
+  const ok = code === 0 && !timedOut && !signal
+  let error = null
+  if (!ok) {
+    if (timedOut) error = 'timeout'
+    else error = 'exit-' + (code === null ? 'null' : code)
+  } else if (lines.length === 0) error = 'empty'
+  return { ok, degraded: error !== null, error }
+}
+
+// 枚举本机已安装语音（TTS 下拉 + 门控用）。读 stdout，超时 4s；始终 resolve（fail-open），
+// 但把退出码/超时/信号/空结果作为结果对象返回，供 /voices 透出 error 与 actionDiag 诊断。
 // -List 与 -ListCulture 共用这一个 spawn 点；下拉仍只取名列表（-List 旧输出不变）。
 function runSpeakList(scriptArg) {
+  if (typeof voiceListRunnerOverride === 'function') {
+    return Promise.resolve().then(() => voiceListRunnerOverride(scriptArg))
+  }
   return new Promise((resolve) => {
     let settled = false
-    const finish = (lines) => { if (!settled) { settled = true; resolve(lines) } }
+    let out = ''
+    let timedOut = false
+    const linesFromOut = () => String(out).split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, 32)
+    const finish = (result) => { if (!settled) { settled = true; resolve(result) } }
+    const logDegraded = (result) => {
+      try {
+        if (!summarizeVoiceListResult(result).degraded) return
+        actionDiag('voice list degraded: ' + scriptArg + ' code=' + (result.code === null || result.code === undefined ? 'null' : result.code) +
+          ' timedOut=' + (result.timedOut === true) + ' signal=' + (result.signal || 'null') + ' lines=' + result.lines.length)
+      } catch { /* ignore */ }
+    }
     try {
       const child = spawn(POWERSHELL_EXE, [
         '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SPEAK_SCRIPT, scriptArg,
       ], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: psEnv() })
-      let out = ''
       child.stdout?.on('data', (c) => { out += c; if (out.length > 8192) child.kill() })
-      const timer = setTimeout(() => { try { child.kill() } catch { /* ignore */ } }, 4000)
-      child.on('error', (e) => { clearTimeout(timer); try { actionDiag('voice list spawn failed: ' + String((e && e.message) || e).slice(0, 200)) } catch { /* ignore */ } finish([]) })
-      child.on('close', () => {
+      const timer = setTimeout(() => { timedOut = true; try { child.kill() } catch { /* ignore */ } }, 4000)
+      child.on('error', (e) => {
         clearTimeout(timer)
-        const lines = String(out).split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, 32)
-        finish(lines)
+        try { actionDiag('voice list spawn failed: ' + String((e && e.message) || e).slice(0, 200)) } catch { /* ignore */ }
+        finish({ lines: linesFromOut(), ok: false, code: null, timedOut, signal: null, error: 'spawn-failed' })
       })
-    } catch (e) { try { actionDiag('voice list spawn failed: ' + String((e && e.message) || e).slice(0, 200)) } catch { /* ignore */ } finish([]) }
+      child.on('close', (code, signal) => {
+        clearTimeout(timer)
+        const lines = linesFromOut()
+        const normalizedCode = Number.isInteger(code) ? code : null
+        const normalizedSignal = signal ? String(signal) : null
+        const result = {
+          lines, ok: normalizedCode === 0 && !timedOut && !normalizedSignal, code: normalizedCode,
+          timedOut, signal: normalizedSignal, error: null,
+        }
+        logDegraded(result)
+        finish(result)
+      })
+    } catch (e) {
+      try { actionDiag('voice list spawn failed: ' + String((e && e.message) || e).slice(0, 200)) } catch { /* ignore */ }
+      finish({ lines: [], ok: false, code: null, timedOut, signal: null, error: 'spawn-failed' })
+    }
   })
 }
 function listVoices() {
@@ -1587,6 +1656,10 @@ const VOICE_CACHE_TTL_MS = 5 * 60 * 1000
 let cachedVoiceCultures = null
 let cachedVoiceCulturesAt = 0
 let voiceCultureInflight = null
+let cachedVoiceListError = null
+let lastVoiceListError = null
+// task-27（F12c）：测试可注入语音列表结果（仅替换 runSpeakList 的返回；生产为 null）。
+let voiceListRunnerOverride = null
 
 export function normalizeVoiceEntry(entry) {
   if (typeof entry === 'string') {
@@ -1674,22 +1747,33 @@ export const resolveTtsGate = resolveTtsVoice
 
 async function listInstalledVoicesWithCulture() {
   const now = Date.now()
-  if (cachedVoiceCultures && now - cachedVoiceCulturesAt < VOICE_CACHE_TTL_MS) return cachedVoiceCultures
+  if (cachedVoiceCultures && now - cachedVoiceCulturesAt < VOICE_CACHE_TTL_MS) {
+    lastVoiceListError = cachedVoiceListError
+    return cachedVoiceCultures
+  }
   if (voiceCultureInflight) return voiceCultureInflight
   voiceCultureInflight = (async () => {
     try {
-      const parsed = normalizeInstalledVoices(await runSpeakList('-ListCulture'))
+      const cultureResult = await runSpeakList('-ListCulture')
+      const parsed = normalizeInstalledVoices(cultureResult && cultureResult.lines)
       if (parsed.some((v) => v.culture)) {
         cachedVoiceCultures = parsed
         cachedVoiceCulturesAt = Date.now()
+        cachedVoiceListError = summarizeVoiceListResult(cultureResult).error
+        lastVoiceListError = cachedVoiceListError
         return parsed
       }
       // 失败回退旧列表（纯名、culture 未知）：门控按「无文化信息」fail-open，TTL 内不重复 spawn。
-      const fallback = (await listVoices()).map((name) => ({ name, culture: '' }))
+      const fallbackResult = await listVoices()
+      const fallbackLines = fallbackResult && Array.isArray(fallbackResult.lines) ? fallbackResult.lines : []
+      const fallback = fallbackLines.map((name) => ({ name, culture: '' }))
       cachedVoiceCultures = fallback
       cachedVoiceCulturesAt = Date.now()
+      cachedVoiceListError = summarizeVoiceListResult(fallbackResult).error
+      lastVoiceListError = cachedVoiceListError
       return fallback
     } catch {
+      lastVoiceListError = cachedVoiceCultures ? cachedVoiceListError : 'exit-null'
       return cachedVoiceCultures || []
     } finally {
       voiceCultureInflight = null
@@ -2104,6 +2188,7 @@ let systemSettingInstallAttempted = false
 const IDENTITY_OVERRIDE = String(process.env.DSH_NOTIFICATION_IDENTITY || 'auto').toLowerCase()
 let identity = { mode: 'unknown', aumid: OWN_AUMID, source: '', zeroWrites: false, matched: 'none' }
 let identityReady = null
+let startupReady = Promise.resolve()
 let identityResolvedAt = 0
 
 function activeAumid() { return identity.aumid || OWN_AUMID }
@@ -2421,6 +2506,15 @@ export function shouldReuseProbeShortcut({
   if (parsedShortcut || !prevShortcut || parsedError || alreadyReused) return false
   if (prevAumid && currentAumid && prevAumid !== currentAumid) return false
   return true
+}
+
+/**
+ * F5：判断本次只读探针结果是否可用（可采信并覆盖缓存）。
+ * - 必须含字符串 setting；合法 'Unknown'（无 error、未超时）也是有效新数据，不能当坏数据退回陈旧缓存。
+ * - error 或 timedOut 是合成失败态，不可覆盖缓存。
+ */
+export function isUsableProbeState(fresh) {
+  return Boolean(fresh) && typeof fresh === 'object' && !fresh.error && fresh.timedOut !== true && typeof fresh.setting === 'string'
 }
 
 async function probeNotificationState() {
@@ -2755,7 +2849,7 @@ function selfCheckPayload() {
   const repair = selfState?.repair || { done: [] }
   const desc = describeSelfCheck(state || {}, repair, effectiveLanguage)
   const plan = decideRepairs(state || {})
-  const health = evaluateHealth({ probe: state, psOk, lastDelivery, failStreak, enabled, install: readFirstRun() }, effectiveLanguage)
+  const health = evaluateHealth({ probe: state, psOk, lastDelivery, failStreak, enabled, install: readFirstRun(), dndUnknown: dndUnknownForHealth({ settingEnabled: RESPECT_SYSTEM_DND, state: dndState }) }, effectiveLanguage)
   // 2026-11-29：用宿主身份时，"本应用通知/横幅被关掉"动的是 **DSH 自己的**设置。
   // 我们不替用户改别人的应用条目 —— 把动作换成"打开 Windows 设置"，并说清楚原因。
   // 否则界面会给一个点了也不动的「自动修复」按钮（独立审查指出的坑）。
@@ -2792,6 +2886,10 @@ function selfCheckPayload() {
     repaired: repair.done || [],
     checkedAt: selfCheckAt || null,
     trigger: repair.trigger || null,
+    // B3/F13：静音时段当前是否生效——与投递门控共享同一个 isQuietNow(now, QUIET_START, QUIET_END) 语义
+    // （含跨午夜；配置为空/非法时 fail-open false）。客户端状态行 deliveryStateLine 读顶层 quietNow；
+    // /status、/repair、/test 的 check、/export、/report 都复用 selfCheckPayload，字段一处齐处处齐。
+    quietNow: isQuietNow(Date.now(), QUIET_START, QUIET_END),
     setting: state?.setting || 'Unknown',
     shortcut: Boolean(state?.shortcut),
     protocolOk: Boolean(state?.protocolOk),
@@ -2859,6 +2957,9 @@ export function identityFailureReason(state, locale = 'zh') {
 export function apply(ctx, hooks = {}) {
   // 测试可注入假 DND watcher 工厂（不注入时用生产 createDndWatcher）
   dndWatcherFactory = hooks && typeof hooks.createDndWatcher === 'function' ? hooks.createDndWatcher : null
+  // task-27：测试注入只读 /test 探针与语音枚举结果；生产不传时走真实实现
+  testProbeOverride = hooks && typeof hooks.probeNotificationState === 'function' ? hooks.probeNotificationState : null
+  voiceListRunnerOverride = hooks && typeof hooks.runSpeakList === 'function' ? hooks.runSpeakList : null
   applyDisposed = false
   rotatePluginLogs()
   cleanupStaleToastScripts()
@@ -2903,10 +3004,11 @@ export function apply(ctx, hooks = {}) {
   // 2026-11-29：先解析"用哪个通知身份"——优先复用 DSH 自带的身份（零写入、零编译）。
   // 异步、不阻塞加载；失败只写日志，绝不抛进 cordis fiber。
   identityReady = resolveIdentity('startup')
-  void identityReady
+  startupReady = identityReady
     .then(() => (disposed ? undefined : ensureNotificationReady('startup')))
     .then(() => (disposed ? undefined : firstRunSetup()))
     .catch((e) => { diag('selfcheck failed: ' + (e?.message || e)) })
+  void startupReady
   // 启动时加载持久化设置：文件不存在/损坏时用 env 当前值作基线（对抗审查 P0 修复）。
   const envBaseline = {
     enabled,
@@ -3484,7 +3586,7 @@ export function apply(ctx, hooks = {}) {
   ctx.effect(() => routeRegister({
     kind: 'exact',
     path: CONFIG_PATH,
-    handler: (req, res) => {
+    handler: async (req, res) => {
       try {
         const rejection = gateRequest(req)
         if (req.method === 'POST') {
@@ -3506,6 +3608,8 @@ export function apply(ctx, hooks = {}) {
             ttsEnabled: TTS_ENABLED, ttsVoice: TTS_VOICE, customSounds: { ...CUSTOM_SOUNDS },
             historyEnabled: HISTORY_ENABLED, mutedSessions: [...MUTED_SESSIONS],
             respectSystemDnd: RESPECT_SYSTEM_DND, language: LANGUAGE_SETTING,
+            // 并发版本号（F15）：client 每次 POST 带回它看到的 rev；不匹配即 409，不让旧视图的差量覆盖新值。
+            rev: settingsGeneration,
             ...(loadFailure ? { settingsLoadFailure: { reason: loadFailure.reason, at: loadFailure.at } } : {}),
             // F12 合同字段（仅失败时出现）：设置应用失败 / first-run 写失败，客户端按名消费。
             ...(settingsApplyFailed ? { settingsApplyFailed: true } : {}),
@@ -3513,9 +3617,17 @@ export function apply(ctx, hooks = {}) {
           }
         }
         if (req.method === 'GET') {
-          res.statusCode = 200
-          res.setHeader('content-type', 'application/json')
-          res.end(JSON.stringify(snapshot()))
+          // F4：等启动加载链读完设置再快照（旧同步 snapshot 在慢盘窗口会先回 env 默认值）。
+          // settingsReady 链自带失败处理（load fail-open / load-chain 留痕）；这里再加一层兜底，异常也按当前内存态回 200。
+          try { await settingsReady } catch { /* fail-open：仍按当前内存快照回 200 */ }
+          try {
+            const body = JSON.stringify(snapshot())
+            res.statusCode = 200
+            res.setHeader('content-type', 'application/json')
+            res.end(body)
+          } catch {
+            try { res.statusCode = 200; res.setHeader('content-type', 'application/json'); res.end('{}') } catch { /* ignore */ }
+          }
           return
         }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
@@ -3527,9 +3639,31 @@ export function apply(ctx, hooks = {}) {
         req.on('end', async () => {
           try {
             const body = JSON.parse(raw)
+            if (body === null || typeof body !== 'object') { res.statusCode = 400; res.end(); return }
+            // F15 并发守卫：baseRev 字段存在但非 number → 400（旧客户端从不发送该键，兼容不受影响；
+            // 绝不能把 "1" 这样的字符串当作「没带 baseRev」静默放行）。
+            const hasBaseRev = Object.prototype.hasOwnProperty.call(body, 'baseRev')
+            if (hasBaseRev && typeof body.baseRev !== 'number') {
+              actionDiag('config POST rejected: non-number baseRev type=' + (typeof body.baseRev))
+              res.statusCode = 400
+              res.end()
+              return
+            }
+            // F15 并发守卫：client 带 baseRev 时校验（不带则维持旧行为，如 languageEffective 上报）。
+            // 旧视图（另一处挂载的设置页）拿着过期基线发 mutedRemove 等差量时，这里直接拒绝，
+            // 由 client 重新拉取真值，避免两个视图互相覆盖（2026-12-16 实证的静音列表来回打）。
+            if (hasBaseRev && body.baseRev !== settingsGeneration) {
+              actionDiag('config POST conflict: baseRev=' + body.baseRev + ' rev=' + settingsGeneration)
+              res.statusCode = 409
+              res.setHeader('content-type', 'application/json')
+              res.end(JSON.stringify({ ok: false, conflict: true, rev: settingsGeneration }))
+              return
+            }
             // F4：脏字段须在任何 await（自定义音校验）之前同步记录，
             // 否则加载回调可能在校验空隙整份覆盖本次改动；languageEffective 不记录。
             markDirtyFieldsFromConfigBody(body)
+            // F15/P2-1：是否含会落盘的设置字段（report-only 的 languageEffective / 空体不算）。
+            const hasSettingFields = SETTING_FIELDS.some((k) => Object.prototype.hasOwnProperty.call(body, k))
             const VALID = ['success', 'approval', 'needs-input', 'error', 'idle']
             if (typeof body.enabled === 'boolean') enabled = body.enabled
             // 生效语言上报（i18n P1/P3-1）：统一走 resolveLocale(raw, null)，映射命中
@@ -3628,6 +3762,10 @@ export function apply(ctx, hooks = {}) {
             syncActionWatcher() // 开关变化时立即注册/注销动作文件监听
             // B5：DND 开关变化时立即起/停常驻探针（其余字段的保存不产生额外进程）
             syncDndWatcher()
+            // F15 TOCTOU：版本校验已在同步段完成；凡会落盘的 POST 必须在首个 await（下方自定义音
+            // validatePlayableFileAsync I/O）之前同步占用版本号，同 baseRev 的并发请求之后到达只能 409。
+            // report-only 不占号、不落盘、不 bump。
+            if (hasSettingFields) settingsGeneration++
             // 自定义音路径保存时即校验（体验官 P3-7）：填错不再静默，响应带 warnings，
             // 界面在保存反馈里告诉用户「这条通知将改用默认声」。
             const KIND_KEY = { success: 'host.config.kindSuccess', approval: 'host.config.kindApproval', 'needs-input': 'host.config.kindNeedsInput', error: 'host.config.kindError' }
@@ -3638,16 +3776,14 @@ export function apply(ctx, hooks = {}) {
                 warnings.push(th(effectiveLanguage, 'host.config.warningInvalidAudio', { kind: kindLabel }))
               }
             }
-            const keys = Object.keys(body).join(',')
+            const keys = Object.keys(body).filter((k) => k !== 'baseRev').join(',')
             // P2-1：report-only POST（仅 languageEffective / 无任何设置字段）只改内存生效语言，
             // 跳过 persistSettings——不得 bump settingsGeneration 整份回写（消启动竞态覆盖）。
             // 含任一既有设置字段（含 language）才落盘；响应形状不变（report-only 时 persisted=true：
             // 无需落盘即视为已持久，client 以 persisted===false 判失败，口径一致）。
-            const SETTING_FIELDS = ['enabled', 'types', 'typesMode', 'typesDelta', 'sounds', 'idleEnabled', 'idleMs', 'quietStart', 'quietEnd', 'approvalGraceMs', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'language', 'customSounds', 'historyEnabled', 'respectSystemDnd', 'mutedSessions', 'mutedAdd', 'mutedRemove']
-            const hasSettingFields = SETTING_FIELDS.some((k) => Object.prototype.hasOwnProperty.call(body, k))
             // await：落盘结果必须随响应告诉界面（旧字段保持原样，只新增 persisted；
-            // 写盘失败时 persisted=false，client 会提示"重启后可能丢失"）。
-            const persisted = hasSettingFields ? await persistSettings() : true
+            // 写盘失败时 persisted=false，client 会提示"重启后可能丢失"）。版本号已在首个 await 前预约，不再二次 bump。
+            const persisted = hasSettingFields ? await persistSettings({ reserved: hasSettingFields }) : true
             actionDiag('config persist ok=' + persisted + ' keys=' + keys)
             actionDiag('config POST keys: ' + keys + ' sounds=' + JSON.stringify(AUDIO_MAP))
             res.statusCode = 200
@@ -3686,15 +3822,22 @@ export function apply(ctx, hooks = {}) {
         let state = selfState?.state || null
         // 探针不会抛错：脚本失败时它返回合成 state（setting:'Unknown' + error），
         // 所以这里按内容判断"这次探针可不可信"，不可信就退回上次缓存，别用坏数据覆盖好数据。
-        const fresh = await probeNotificationState().catch(() => null)
-        const probeOk = Boolean(fresh) && !fresh.error && fresh.setting !== 'Unknown'
+        // F5：合法的 Unknown（无 error、未超时）是新数据，必须采信并刷新 selfState/selfCheckAt；
+        // 不可用（error/timedOut）时才退回缓存尝试发送，并用 probeFresh/probeStale/probeCheckedAt 如实回执。
+        const probe = typeof testProbeOverride === 'function' ? testProbeOverride : probeNotificationState
+        const fresh = await probe().catch(() => null)
+        const probeOk = isUsableProbeState(fresh)
+        const probeAt = Date.now()
         if (probeOk) {
           state = fresh
-          selfState = { state, repair: { done: [], at: Date.now(), trigger: 'test-button' } }
-          selfCheckAt = Date.now()
+          selfState = { state, repair: { done: [], at: probeAt, trigger: 'test-button' } }
+          selfCheckAt = probeAt
         } else {
           diag('test probe unusable, fall back to cached state: ' + ((fresh && fresh.error) || 'no state'))
         }
+        const probeFresh = probeOk
+        const probeStale = !probeOk && Boolean(state)
+        const probeCheckedAt = probeFresh ? probeAt : (probeStale && typeof selfCheckAt === 'number' && selfCheckAt > 0 ? selfCheckAt : null)
         if (!state) {
           // 探针超时/不可用且没有缓存状态：返回 200 + 可读原因，不要 500。
           // 设置页把 note 显示给用户；高负载下也不会再把"探针超时"误判成"发送失败"（测试稳定性同理）。
@@ -3706,6 +3849,9 @@ export function apply(ctx, hooks = {}) {
             delivered: false,
             note: th(effectiveLanguage, 'host.test.noteProbeUnavailable'),
             check: null,
+            probeFresh: false,
+            probeStale: false,
+            probeCheckedAt: null,
           }))
           return
         }
@@ -3763,9 +3909,16 @@ export function apply(ctx, hooks = {}) {
               (identity.zeroWrites ? th(effectiveLanguage, 'host.test.noteSentHostIdentity') : '')
           }
         }
+        if (probeStale) {
+          const staleNote = th(effectiveLanguage, 'host.test.noteProbeStale')
+          if (note) {
+            const trimmed = String(note).replace(/[\s。．.!！?？;；:：,，、]+$/u, '')
+            note = trimmed ? trimmed + clauseSeparator(effectiveLanguage) + staleNote : staleNote
+          } else note = staleNote
+        }
         res.statusCode = 200
         res.setHeader('content-type', 'application/json')
-        res.end(JSON.stringify({ ok: true, delivered, setting: testSetting, note, aumid: activeAumid(), identity: { mode: identity.mode || '', aumid: identity.aumid || '', source: identity.source || '', zeroWrites: Boolean(identity.zeroWrites), matched: identity.matched || '', setting: identity.setting || '' }, check: selfCheckPayload() }))
+        res.end(JSON.stringify({ ok: true, delivered, setting: testSetting, note, aumid: activeAumid(), identity: { mode: identity.mode || '', aumid: identity.aumid || '', source: identity.source || '', zeroWrites: Boolean(identity.zeroWrites), matched: identity.matched || '', setting: identity.setting || '' }, check: selfCheckPayload(), probeFresh, probeStale, probeCheckedAt }))
       } catch (e) {
         try {
           res.statusCode = 500
@@ -3791,7 +3944,7 @@ export function apply(ctx, hooks = {}) {
         let effectiveTtl = SELF_TTL_MS
         if (selfState) {
           try {
-            const h = evaluateHealth({ probe: selfState.state || null, psOk, lastDelivery, failStreak, enabled, install: readFirstRun() }, effectiveLanguage)
+            const h = evaluateHealth({ probe: selfState.state || null, psOk, lastDelivery, failStreak, enabled, install: readFirstRun(), dndUnknown: dndUnknownForHealth({ settingEnabled: RESPECT_SYSTEM_DND, state: dndState }) }, effectiveLanguage)
             if (h && h.level === 'ok') effectiveTtl = SELF_TTL_MS_HEALTHY
           } catch { /* ignore：判定失败按原 TTL */ }
         }
@@ -3983,14 +4136,24 @@ export function apply(ctx, hooks = {}) {
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
         let raw = ''
         req.on('data', (c) => { raw += c; if (raw.length > 512) req.destroy() })
-        req.on('end', () => {
-          try {
-            const body = JSON.parse(raw || '{}')
-            if (body.op !== 'clear') { res.statusCode = 400; res.end(); return }
-            void historyStore.clear()
+        req.on('end', async () => {
+          let body
+          try { body = JSON.parse(raw || '{}') } catch { res.statusCode = 400; res.end(); return }
+          if (!body || body.op !== 'clear') { res.statusCode = 400; res.end(); return }
+          // B4/F8：必须 await 并检查 clear() 的 Promise<boolean>——旧实现 void 后立刻回 items:[]，
+          // 写失败时客户端以为已清空（persisted===false 分支永远到不了），随后 GET 旧记录复活。
+          // 失败：clear 不修改内存项，回真实列表 + persisted:false；诊断只记条数，不含任何标题/会话 id。
+          let cleared = false
+          try { cleared = (await historyStore.clear()) === true } catch { cleared = false }
+          if (cleared) {
             res.statusCode = 200
-            res.end(JSON.stringify({ enabled: HISTORY_ENABLED, items: [] }))
-          } catch { res.statusCode = 400; res.end() }
+            res.end(JSON.stringify({ enabled: HISTORY_ENABLED, items: [], persisted: true }))
+            return
+          }
+          const kept = historyStore.list()
+          try { actionDiag('history clear failed: persisted=false kept=' + kept.length) } catch { /* ignore */ }
+          res.statusCode = 200
+          res.end(JSON.stringify({ enabled: HISTORY_ENABLED, items: kept, persisted: false }))
         })
       } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
     },
@@ -4024,11 +4187,20 @@ export function apply(ctx, hooks = {}) {
         const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
-        void listInstalledVoicesWithCulture().then((installed) => installed.map((v) => v.name)).then((voices) => {
+        void listInstalledVoicesWithCulture().then((installed) => {
+          try {
+            const payload = { voices: installed.map((v) => v.name) }
+            // F12c：枚举失败/超时/退出码非 0/空列表仍 200 返回（fail-open），但带可判的 error 供界面提示。
+            if (lastVoiceListError) payload.error = lastVoiceListError
+            res.statusCode = 200
+            res.setHeader('content-type', 'application/json')
+            res.end(JSON.stringify(payload))
+          } catch { /* ignore */ }
+        }).catch(() => {
           try {
             res.statusCode = 200
             res.setHeader('content-type', 'application/json')
-            res.end(JSON.stringify({ voices }))
+            res.end(JSON.stringify({ voices: [], error: 'exit-null' }))
           } catch { /* ignore */ }
         })
       } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
@@ -4730,6 +4902,8 @@ export function apply(ctx, hooks = {}) {
     disposed = true
     applyDisposed = true
     dndWatcherFactory = null
+    testProbeOverride = null
+    voiceListRunnerOverride = null
     // B5：卸载时必须停掉常驻 DND 探针（幂等；失败也不影响卸载）
     try { if (dndWatcher) { dndWatcher.stop(); dndWatcher = null } } catch { /* ignore */ }
     bg.clear() // 让所有待触发的后台重试回调失效

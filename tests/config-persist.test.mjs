@@ -150,11 +150,36 @@ test('死角 P2: client 只发差量（typesDelta/mutedAdd/saveCustomSounds delt
   const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
   assert.ok(client.includes('changed.typesDelta = delta'), '自动保存必须按种类发差量')
   assert.ok(client.includes('changed.mutedAdd = add'), '自动保存必须按增量发免打扰')
-  assert.ok(client.includes('JSON.stringify({ customSounds: delta })'), 'saveCustomSounds 只发差量子键')
+  assert.ok(client.includes('JSON.stringify({ customSounds: delta, baseRev: revRef.current })'), 'saveCustomSounds 只发差量子键（带并发版本号）')
   assert.ok(!client.includes('JSON.stringify({ customSounds: next })'), '整对象发送必须消失')
   assert.ok(client.includes('payload.mutedAdd = add'), 'saveMuted 只发增删差量')
   assert.ok(client.includes("d.persisted === false"), '即时保存必须查写盘结果')
   assert.ok(client.includes('重试保存'), '保存失败必须给手动重试入口')
+})
+
+test('F15 并发守卫: baseRev 过期 → 409 且不改设置；带当前 rev 才生效并前进', async () => {
+  const handler = routes.get('/api/dsh-notify/config')
+  const getRes = await new Promise((done) => {
+    const req = new EventEmitter(); req.method = 'GET'; req.headers = {}
+    let out = ''
+    const res = { statusCode: 200, setHeader() { }, end(chunk) { if (chunk) out += String(chunk); done({ status: this.statusCode, body: out }) } }
+    handler(req, res)
+  })
+  const rev0 = JSON.parse(getRes.body).rev
+  assert.equal(typeof rev0, 'number', 'GET 快照必须带 rev')
+  // 旧视图（另一处挂载的设置页）拿过期 rev 发差量：必须 409 且不生效
+  const stale = await postConfig({ enabled: false, baseRev: rev0 - 1 })
+  assert.equal(stale.status, 409, '过期 baseRev 必须被拒')
+  assert.equal(JSON.parse(stale.body).conflict, true)
+  // 带当前 rev 的同一次写入应成功，并让 rev 前进
+  const ok = await postConfig({ enabled: false, baseRev: rev0 })
+  assert.equal(ok.status, 200)
+  const j = JSON.parse(ok.body)
+  assert.equal(j.enabled, false, '带当前 rev 才生效')
+  assert.ok(j.rev > rev0, '成功写入后 rev 必须前进')
+  // 还原 enabled，避免影响后续用例
+  const back = await postConfig({ enabled: true, baseRev: j.rev })
+  assert.equal(back.status, 200)
 })
 
 test('config POST 写盘失败：返回 persisted=false（不再静默假装已保存）', async () => {

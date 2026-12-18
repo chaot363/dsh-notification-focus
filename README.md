@@ -5,11 +5,11 @@
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 
-DSH Desktop 的 Windows 原生通知插件：任务完成、需要批准、等你回答、执行出错时弹出中文系统通知；可选空闲提醒、本地通知历史、按会话免打扰、语音播报/自定义提示音，以及默认关闭的通知内操作按钮。
+DSH Desktop 的 Windows 原生通知插件：任务完成、需要批准、等你回答、执行出错时弹出六语系统通知；可选空闲提醒、本地通知历史、按会话免打扰、语音播报/自定义提示音，以及默认关闭的通知内操作按钮。
 
-> **0.6.1**：文档更新版（功能与上一版相同）；兼容 DSH 0.3.0-rc.1。
+> **当前发布 0.6.3**（2026-12-18）：**六语机器复核版**——按外部公开语料逐键对照，落地 **163 条高/中高置信度修订**（用户已接受；编辑分级复核，**不是母语者签署或统计精度**）；修复客户端**热重载同步报错**（以 IIFE 隔离顶层声明），并收口 F5 探针缓存与提示、错误横幅操作、语音诊断与失败提示、设置加载健壮性、静音时段保存后即时刷新，以及非中文全局设置页状态行挤压/按钮溢出。六语界面：简体中文 / English / 日本語 / 한국어 / Русский / 繁體中文；需要 DSH Desktop **0.3.0-rc.1 及以上**（已在 DSH 0.3.0-rc.3 与 0.3.0-rc.4 实测；0.6 起不再支持 0.2.x）。
 >
-> **30 秒版**：插件页装 `dsh-notification-focus@0.6.1` → 完全重启 DSH → 设置 →「通知提醒」→ 点「发送测试通知」。不需要管理员。
+> **30 秒版**：插件页装 `dsh-notification-focus@0.6.3` → 完全重启 DSH → 设置 →「通知提醒」→ 点「发送测试通知」。不需要管理员。
 
 ![审批通知：拒绝 / 去 DSH 确认 / 批准一次](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/screenshot-approval.png)
 ![任务完成通知](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/screenshot-complete.png)
@@ -18,21 +18,21 @@ DSH Desktop 的 Windows 原生通知插件：任务完成、需要批准、等�
 
 ## 快速开始
 
-前置条件：**Windows 10 / 11** + **DSH Desktop**（兼容 0.2.x / 0.3.x，0.3.0-rc.1 实测）。不需要管理员权限。
+前置条件：**Windows 10 / 11** + **DSH Desktop 0.3.0-rc.1 及以上**（0.6 起不再支持 0.2.x）。不需要管理员权限。
 
 1. 在 DSH 里点侧栏「插件」→「添加插件」→ 输入：
 
 ```
-dsh-notification-focus@0.6.1
+dsh-notification-focus@0.6.3
 ```
 
-> 请带上 `@0.6.1`。DSH 自带 pnpm 11 的 `minimumReleaseAge=1440` 会让刚发布 24 小时内的裸包名解析到旧版本；装完在插件页确认版本号。
+> 请带上 `@0.6.3`（当前 latest）。DSH 自带 pnpm 11 的 `minimumReleaseAge=1440` 会让刚发布 24 小时内的裸包名解析到旧版本；装完在插件页确认版本号。
 
 2. **完全退出并重启 DSH。**
 
 3. 打开 设置 →「通知提醒」，看「通知状态」并点「发送测试通知」：
-   - 绿色「通知正常」= 身份已注册、最近一次投递脚本没有报错；
-   - 黄色/红色会直接写原因，并给出「自动修复」「打开系统通知」「重新检查」等对应按钮；
+   - 绿色「通知正常」= 身份已注册、最近一次发送脚本没有报错（Windows 是否实际显示无法确认）；
+   - 黄色/红色会直接写原因，并给出「自动修复」「开启系统通知」「重新检查」等对应按钮；横幅另提供「打开 Windows 通知设置」；
    - 想知道 Windows 到底显不显示，点「发送测试通知」最直接。
 
 设置、通知历史和按会话免打扰名单保存在 `%LOCALAPPDATA%\dsh-notification\`，升级或重装不会丢。
@@ -40,7 +40,7 @@ dsh-notification-focus@0.6.1
 ## 你会得到什么
 
 - **四类提醒**：任务完成、需要批准、等你回答、执行出错；另有可选空闲提醒（每轮最多一次）。
-- **中文三行人话**：不堆术语，不把模型/用户原文直接塞进通知。
+- **三行结构化文案（六语）**：不堆术语，不把模型/用户原文直接塞进通知。
 - **焦点感知**：你正看着相关会话时不打扰；切走窗口或无法判断焦点时照常提醒。
 - **审批通知**：可显示「拒绝 / 去 DSH 确认」；「批准一次」默认关闭，开启后也只在实际命令可见时出现，令牌 120 秒、只能用一次。
 - **声音**：9 种提示音选中即试听；可开中文语音播报、也可用自己的音频文件；两者同时开启时只播语音。可选「系统免打扰时静音语音/自定义提示音」（默认关）。
@@ -54,13 +54,13 @@ dsh-notification-focus@0.6.1
 
 | 开关 | 作用 |
 |---|---|
-| 启用通知 | 总开关（关掉后四类与空闲提醒都不弹） |
+| 启用通知提醒 | 总开关（关掉后四类与空闲提醒都不弹） |
 | 任务完成 / 需要批准 / 等你回答 / 出错 | 四类提醒各自的开关；四个都关 = 这四类都不提醒（不是全开） |
 | 在场也提醒 | 你正看着会话时也弹；静音时段仍优先 |
 | 启用空闲提醒 | 一轮结束后一段时间没输入且无后台任务时提醒一次 |
 | 点通知回到 DSH | 点正文切回 DSH 并尝试跳到对应会话（首次加载自动注册点击协议） |
 | 审批通知显示操作按钮 | 显示「拒绝 / 去 DSH 确认」 |
-| 允许通知内「批准一次」（高级） | 默认关闭；开启且能看到实际命令时才显示，带小字风险须知 |
+| 允许通知内批准一次（高级） | 默认关闭；开启且能看到实际命令时才显示，带小字风险须知 |
 | 语音播报 | 中文读出摘要；审批只念标题和摘要，不念命令预览 |
 | 系统免打扰时静音语音/自定义提示音 | Windows 进入免打扰/专注助手时只跳声音，通知照常；读取失败时不静音 |
 | 记录通知 | 本地历史开关 |
@@ -122,4 +122,4 @@ MIT 许可证（见随包 `LICENSE`）；第三方组件许可见 `THIRD_PARTY_N
 
 ## English summary
 
-Native Windows toast notifications for DSH Desktop: task finished, approval needed, waiting for input, and errors — plus an optional idle reminder, local history, per-session mute, sound/TTS options, and opt-in approval buttons (approve-once is disabled by default, single-use 120-second token). Compatible with DSH 0.2.x / 0.3.x, Windows only, no admin rights required. Install `dsh-notification-focus@0.6.1` (pin the version) in DSH's plugin page, restart DSH, then use Settings → Notifications → Send test notification.
+Native Windows toast notifications for DSH Desktop: task finished, approval needed, waiting for input, and errors — plus an optional idle reminder, local history, per-session mute, sound/TTS options, and opt-in approval buttons (approve-once is disabled by default, single-use 120-second token). Current release 0.6.3 (six UI languages; 2026-12-18) includes a machine-reviewed localization pass against external public corpora (163 high / medium-high confidence refinements accepted by the user; editor-graded review, not native-speaker sign-off or statistical accuracy), a fix for client hot-reload sync failures (IIFE scoping), probe/cache and voice-diagnostics improvements, and non-Chinese settings layout fixes; it requires DSH Desktop 0.3.0-rc.1 or later (tested on 0.3.0-rc.3 and 0.3.0-rc.4) — 0.2.x is no longer supported. Windows only, no admin rights required. Install `dsh-notification-focus@0.6.3` (pin the version) in DSH's plugin page, restart DSH, then use Settings → Notifications → Send test notification.
