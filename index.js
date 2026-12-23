@@ -44,6 +44,11 @@ const DIAG_LOG = join(process.env.TEMP || process.cwd(), 'dsh-notification-host-
 // 所以不会往通知中心留卡片。播放脚本用 PS 5.1 的 WinRT，和 toast 的 audio src 同源。
 const PREVIEW_PATH = '/api/dsh-notify/preview'
 const PREVIEW_SCRIPT = fileURLToPath(new URL('./preview-sound.ps1', import.meta.url))
+// 本插件目录：toast 子进程的 cwd 不再用 %TEMP%（见 runToastScript）。
+const PLUGIN_DIR = fileURLToPath(new URL('.', import.meta.url))
+// 静态 toast 脚本（纯 ASCII 无 BOM）：每条通知不必再把脚本写到 %TEMP%。
+// 文件缺失时 runToastScript fail-open 回退内联 TOAST_SCRIPT。
+const SEND_TOAST_SCRIPT = fileURLToPath(new URL('./send-toast.ps1', import.meta.url))
 // 连按方向键翻下拉时合并成一次，避免多个播放进程叠在一起。
 const PREVIEW_MIN_GAP_MS = 250
 let lastPreviewAt = 0
@@ -179,9 +184,10 @@ function dismissInAppApproval(req, gateway = typertGateway) {
 // 默认按行业惯例：用户正看着该会话时不弹 OS toast（应用内卡片照常显示，不静默丢弃请求）。
 let ALWAYS_NOTIFY = process.env.DSH_NOTIFICATION_ALWAYS_NOTIFY === '1'
 
-// 点击回跳（实验性，默认关）：设 DSH_NOTIFICATION_CLICK=1 开启 toast 点击→dsh:// 协议。
-// 非打包 AUMID 的协议激活行为需真机验证，默认关避免影响已稳定通知。
-let CLICK_ENABLED = process.env.DSH_NOTIFICATION_CLICK === '1'
+// 点击回跳（issue #4 用户拍板 2026-12-23：新用户默认开启）：toast 点击→dsh:// 协议。
+// DSH_NOTIFICATION_CLICK=0 可显式关闭（测试/排障）；=1 或未设置即开启。
+// 已持久化的旧配置若显式保存过 false，设置加载时仍会把它恢复为 false（尊重用户选择）。
+let CLICK_ENABLED = process.env.DSH_NOTIFICATION_CLICK !== '0'
 
 // toast 暂停按钮（默认关）：dshnotify:// → handler → 文件动作通道。
 let PAUSE_BUTTONS = isPauseButtonsEnabled(process.env)
@@ -303,6 +309,10 @@ let MUTED_SESSIONS = normalizeMutedSessions(process.env.DSH_NOTIFICATION_MUTED, 
 // 等价于"审批赢"但零定时器、零延迟。非完成类一律立即投递、不受此限。
 const highPriorityAt = new Map() // sid -> timestamp(ms)
 const COOLDOWN_MS = 5 * 1000
+// 记账 Map 的 TTL/容量上限（Host 加固）：高优先级时间戳只在 5s 冷却窗内有用，
+// 但 Map 本身会随会话数无限增长。剪枝在写入时惰性执行，不起定时器。
+const HIGH_PRIORITY_TTL_MS = 5 * 60 * 1000
+const HIGH_PRIORITY_CAP = 1024
 // 重复出错冷却（2026-12-15 实证：单会话失败循环时错误通知可达每秒数条）：
 // 按“会话 + 报错签名”去重——同一报错 60 秒内只放行第一条，不同报错互不影响、照常弹；
 // 只管 error 类，其余类型节奏不变。
@@ -326,9 +336,28 @@ function capLedger(map, cap = ERROR_GOVERNOR_CAP) {
     map.delete(oldest)
   }
 }
+// 通用惰性剪枝（Host 加固）：先按 TTL 删过期，再按容量上限删最旧。
+// 只在这些 Map 被写入时调用，不引入定时器（Host 不该为记账多跑任务）。
+// getAt 默认取数字值或 value.at；未来时间戳（时钟回拨）视为过期，避免负差恒小于 TTL 永不过期。
+function pruneLedger(map, { now = Date.now(), maxAgeMs = Infinity, cap = Infinity, getAt = (v) => (typeof v === 'number' ? v : v && v.at) } = {}) {
+  if (!(map instanceof Map) || map.size === 0) return
+  if (Number.isFinite(maxAgeMs)) {
+    for (const [k, v] of [...map]) {
+      const at = Number(getAt(v))
+      if (!Number.isFinite(at) || at > now || now - at >= maxAgeMs) map.delete(k)
+    }
+  }
+  while (map.size > cap) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
 // 被焦点门控抑制的审批：挂起，等用户离开(away=true)时补发——修审计"漏报"bug。
 // 静音(quiet/snooze)抑制的不入队（用户显式静音不该被绕过）。key -> {formatted, sid, at}
 const suppressedApprovals = new Map()
+const SUPPRESSED_APPROVAL_TTL_MS = 30 * 60 * 1000
+const SUPPRESSED_APPROVAL_CAP = 256
 function diag(line) {
   if (!DIAGNOSTICS) return
   try { appendFileSync(DIAG_LOG, `[${new Date().toISOString()}] ${line}\n`, 'utf8') } catch { /* ignore */ }
@@ -431,6 +460,26 @@ const dropWaitersOwnedBy = (map, askedId) => {
   }
   map.delete(askedId)
 }
+// 精确摘除某一个 waiter（按对象 identity），不碰同键的其它审批。
+// 用于 approval/request 的 finally：race 结算后本次推入的 waiter 必须立刻离场，
+// 否则会留在池里被后续点击兑现（迟到点击收错卡）或挡住同 callId 的认领。
+const removeWaiter = (map, key, waiter) => {
+  const arr = map.get(key)
+  if (!Array.isArray(arr) || !waiter) return
+  const i = arr.indexOf(waiter)
+  if (i >= 0) arr.splice(i, 1)
+  if (arr.length === 0 && map.get(key) === arr) map.delete(key)
+}
+// 让 waiter 彻底退役：先置 done（即使还挂在别的数组里也不会被 takeWaiter 兑现），
+// 再从它登记时的键和后来认领到的 owner 键两处摘除（claimWaiter 会把同一对象挂进 askedId 池）。
+const retireWaiter = (map, key, waiter) => {
+  if (!waiter) return
+  waiter.done = true
+  removeWaiter(map, key, waiter)
+  if (typeof waiter.owner === 'string' && waiter.owner && waiter.owner !== key) {
+    removeWaiter(map, waiter.owner, waiter)
+  }
+}
 // 同会话 askedId 变更：旧 askedId 的 waiter 转给新 askedId（旧令牌已吊销，旧 toast 点不动）。
 const reassignWaiters = (map, fromId, toId) => {
   const own = map.get(fromId)
@@ -473,6 +522,9 @@ export const __test = {
   get TOOL_ARGS_TTL_MS() { return TOOL_ARGS_TTL_MS },
   buildApprovalToast(pendingKey) { return buildApprovalToastHook ? buildApprovalToastHook(pendingKey) : null },
   onAction() { return onActionHook ? onActionHook() : false },
+  // issue #4：点击回跳默认值与最近一次点击摘要（只读，便于回归测试）。
+  get CLICK_ENABLED() { return CLICK_ENABLED },
+  get lastClickAction() { return lastClickAction ? { ...lastClickAction } : null },
   get monotonicNow() { return monotonicNow },
   xmlSafe, createGenerationGate,
   dedupeKey, isQuietNow, isSnoozed, priorityOf, shouldNotifyNow, shouldSkipAsCompletion, shouldSuppressRepeatedError, errorSignature,
@@ -481,6 +533,8 @@ export const __test = {
   SOUND_CHOICES, DEFAULT_AUDIO_MAP,
   dismissInAppApproval, // 仅测试：验证卡片卸载只依赖网关那一个形状
   psEnv, // 仅测试：验证子进程环境里不会带外部编译器的库路径
+  readJsonBody, // 仅测试：POST 路由共用的请求体读取器（按字节计、超限 413）
+  createLimiter, // 仅测试：有界并发队列（toast 投递上限 4）
   get TOAST_SCRIPT() { return TOAST_SCRIPT }, // getter：TOAST_SCRIPT 在本对象之后才初始化
   get TOAST_SCRIPT_BASIC() { return TOAST_SCRIPT_BASIC }, // 兜底脚本（不含 C# 编译段）
   // 仅供测试：模拟一次已通过令牌校验的拒绝点击，验证 prepend answerer 的 veto 真的生效
@@ -640,6 +694,13 @@ let approvalAskedIdChangeCount = 0
 const navVerifier = createTokenVerifier({ now: monotonicNow })
 const pendingNavigation = { sessionId: '', at: 0 }
 
+// 最近一次点击/动作摘要（issue #4 诊断）：只记事件名与时刻，绝不存 sessionId/令牌/命令。
+// 导出诊断里用来回答"用户点了通知，是排了队、被开关拦下，还是令牌过期"。
+let lastClickAction = null
+function recordClickAction(event) {
+  try { lastClickAction = { event: String(event || 'unknown').slice(0, 40), at: Date.now() } } catch { /* ignore */ }
+}
+
 // 缺口 4/6：本地历史 + 语音播报/自定义音（均默认安全，历史只存固定模板结果）。
 const historyStore = createHistoryStore()
 let TTS_ENABLED = process.env.DSH_NOTIFICATION_TTS === '1'
@@ -659,6 +720,12 @@ let dndWatcherFactory = null
 let testProbeOverride = null
 // 卸载后禁止再起 watcher：config POST 可能在卸载瞬间还在飞的 Promise 里到达。
 let applyDisposed = false
+// 生命周期 epoch：每次 apply / dispose 各推进一次。异步任务在关键 await 之后比对 epoch，
+// 旧生命周期的结果绝不写进新生命周期（测试会反复 apply；生产 dispose 后也不再投递/写注册表）。
+let applyEpoch = 0
+function lifecycleStale(epoch) {
+  return applyDisposed || epoch !== applyEpoch
+}
 
 // 状态变化才写常开诊断（5s 一次采样，不能每拍都刷日志）。
 function applyDndState(next) {
@@ -770,6 +837,15 @@ function normalizeToolArgsRaw(raw) {
     return rawStr
   } catch { return null }
 }
+function rawTooLarge(raw) {
+  try {
+    let s
+    if (typeof raw === 'string') s = raw
+    else if (raw !== null && typeof raw === 'object') s = JSON.stringify(raw)
+    else return false
+    return typeof s === 'string' && Buffer.byteLength(s, 'utf8') > TOOL_ARGS_MAX_BYTES
+  } catch { return false }
+}
 // 尾参扩展签名：(callId, raw, sessionId?, origin?, toolName?)。入口先惰性过期同键再判冲突。
 function rememberToolArgs(callId, raw, sessionId, origin, toolName) {
   try {
@@ -779,7 +855,16 @@ function rememberToolArgs(callId, raw, sessionId, origin, toolName) {
     const key = toolArgsKey(sessionId, callId)
     if (toolArgsTombstones.has(key)) return // tombstone 期内拒写
     const rawStr = normalizeToolArgsRaw(raw)
-    if (rawStr === null) return
+    if (rawStr === null) {
+      // 新参数超 64KB/非法且同键已有旧记录：旧参数已不能代表本次调用（参数变了），
+      // 继续留着会被审批预览/批准绑定当成当前参数用 → 删旧并置 tombstone。
+      if (rawTooLarge(raw) && toolArgs.has(key)) {
+        toolArgs.delete(key)
+        toolArgsTombstones.set(key, { at: now })
+        evictToolArgsOverflow()
+      }
+      return
+    }
     const existing = toolArgs.get(key)
     if (existing) {
       if (semanticArgsKey(existing.raw) === semanticArgsKey(rawStr)) return // 语义相等：忽略，保留首条 at
@@ -821,13 +906,25 @@ function sliceUtf16Safe(text, maxUnits) {
   if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1) // 去掉被切开的代理对前半
   return cut
 }
+// 轻量脱敏：命令预览会显示在 toast 上（可能被截图/被旁人看到），常见密钥形态先抹掉。
+// 保守替换，不追求完备；宁可多抹一个参数值，也不要漏出 token。
+const SECRET_FLAG_RE = /(--?(?:token|password|passwd|secret|api[-_]?key|access[-_]?key|auth|credential)(?:=|\s+))("[^"]*"|'[^']*'|\S+)/gi
+const SECRET_BEARER_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi
+const SECRET_PREFIX_RE = /\b(?:sk|ghp|gho|ghu|ghs|npm|github_pat|xox[abp])[-_][A-Za-z0-9_-]{6,}/g
+function redactSecrets(text) {
+  return String(text ?? '')
+    .replace(SECRET_FLAG_RE, '$1***')
+    .replace(SECRET_BEARER_RE, '$1***')
+    .replace(SECRET_PREFIX_RE, '***')
+}
 // 只展示净化后的命令摘要；模型/用户原文绝不直接进 toast XML。
 // 直连非 run_code 逐字沿用此路径（command/cmd/input，不含 code）。
 function commandPreview(raw) {
   try {
     const obj = JSON.parse(String(raw || '{}'))
     const cmd = obj.command ?? obj.cmd ?? obj.input ?? ''
-    return typeof cmd === 'string' ? sanitizeForToast(cmd).slice(0, 80) : ''
+    // 先脱敏再按码点截断：截断恰好落在密钥中间时也不能留下半个可识别前缀。
+    return typeof cmd === 'string' ? sliceCodePoints(redactSecrets(sanitizeForToast(cmd)), 80) : ''
   } catch { return '' }
 }
 // PTC 预览与直连同一口径：源字段逐字选（内层 command/cmd/input；外层仅加 code 回退）→
@@ -1055,7 +1152,9 @@ function makeApprovalAnswerer(send, log) {
 }
 
 // 状态：按会话缓冲最后一轮回复文本（turn/end 不带文本，必须从 assistant/message 取）
-const drafts = new Map() // sessionId -> { turn, text }
+const drafts = new Map() // sessionId -> { turn, text, at }
+const DRAFTS_TTL_MS = 30 * 60 * 1000
+const DRAFTS_CAP = 512
 // 去重账本：key = done:<sessionId>:<turn>，带 TTL + 容量上限
 const seen = new Map() // key -> timestamp(ms)
 const DEDUPE_TTL_MS = 30 * 60 * 1000
@@ -1465,12 +1564,13 @@ async function deliverTyped(formatted, opts = {}) {
     try { resolvedActions = formatActionXml(buildToastActions({ token: actionVerifier.issue() })) } catch { /* fail-open */ }
   }
   // 历史：只记录固定人话模板的结果，禁止把模型/用户原文、token、凭据写进文件。
+  const historyTs = Date.now()
   if (HISTORY_ENABLED && process.env.DSH_NOTIFICATION_NO_TOAST !== '1') {
     try {
       // 写失败不再静默（死角审查 P3-5）：条目在内存基线里本就不存在，至少留一行诊断，
       // 下一次 add 会重试直读恢复；这里不重试以免放大故障。
       void historyStore.add({
-        ts: Date.now(),
+        ts: historyTs,
         kind: formatted.kind,
         title: String(formatted.title || '').slice(0, 200),
         subtitle: String(formatted.subtitle || '').slice(0, 300),
@@ -1538,7 +1638,21 @@ async function deliverTyped(formatted, opts = {}) {
     ...((canPlayFile || speakReady) ? { fallbackAudio: selectedSound } : {}),
     ...(tts ? { tts } : {}),
   })
+  // 卸载/热重载时被 clear() 结算的排队投递不是失败：不写审计、不补录历史。
+  if (deliverResult && deliverResult.aborted) return deliverResult
   auditLine(formatted.kind, sid, deliverResult?.ok ? 'delivered' : deliverResult?.timeout ? 'timeout' : deliverResult?.suppressed ? 'suppressed' : 'failed', deliverResult && deliverResult.code != null ? 'code=' + deliverResult.code : undefined)
+  // 补录真实投递结果到历史条目（可选字段 result，旧文件/旧条目没有它，向后兼容）：
+  // add 发生在投递前、还不知道成败；这里在 deliver 返回后按 ts+kind(+sessionId) 回填。
+  if (HISTORY_ENABLED && process.env.DSH_NOTIFICATION_NO_TOAST !== '1' && deliverResult) {
+    const historyResult = deliverResult.ok ? 'delivered'
+      : deliverResult.timeout ? 'timeout'
+        : deliverResult.suppressed ? 'suppressed' : 'failed'
+    void historyStore.updateResult({
+      ts: historyTs,
+      kind: formatted.kind,
+      sessionId: typeof sid === 'string' ? sid : undefined,
+    }, historyResult).catch(() => { /* fail-open：历史补录失败不影响通知 */ })
+  }
   return deliverResult
 }
 
@@ -1991,16 +2105,18 @@ function spawnExternalAudio(opts, onFail) {
   if (jobs.length) pumpAudioQueue()
 }
 
-// 清掉上次进程异常退出留下的 toast 脚本（审计 #21）。只删 24 小时前的，
+// 清掉上次进程异常退出留下的 toast 脚本/动作临时文件（审计 #21）。只删 24 小时前的，
 // 避免误删同机另一个实例正在解析的文件。
 function cleanupStaleToastScripts() {
   try {
     const dir = process.env.TEMP || process.cwd()
     // toast 临时脚本 + PowerShell 探针临时脚本（2026-11-30 复核顺手项）：
     // 两者都是 24h 前遗留就清掉；探针脚本正常路径会在 finally 里删，进程被杀才会残留。
+    // dsh-notify-action.json.tmp.<pid>：handler 原子写动作文件的中间产物，进程崩溃才会留下。
     const staleName = /^dsh-notification-(?:toast-\d+-[a-z0-9]+|psprobe-\d+)-[a-f0-9]{8}\.ps1$/
+    const staleActionTmp = /^dsh-notify-action\.json\.tmp\./
     for (const name of readdirSync(dir)) {
-      if (!staleName.test(name)) continue
+      if (!staleName.test(name) && !staleActionTmp.test(name)) continue
       const p = join(dir, name)
       try {
         if (Date.now() - statSync(p).mtimeMs > 86400000) unlinkSync(p)
@@ -2012,34 +2128,92 @@ function cleanupStaleToastScripts() {
 // 收子进程输出：PowerShell 5.1 的中文报错是**系统 ANSI（GBK）**编码，直接按 UTF-8 解会变成一堆 ◆◆。
 // 解码实现统一放在 bytes-decode.js（toast 的 stderr 与探针的 stdout/stderr 共用一份，P2-8）。
 
-// 跑一次 toast 脚本：独立临时文件 → spawn → 收 stderr → 清理。
-// 抽出来是为了"失败后用不含 C# 的脚本再发一次"这条兜底路径（见 deliver）。
+// 有界并发队列：toast 投递是 spawn 一个 PowerShell，进程启动不便宜。多会话同时爆发
+// （一个 turn 结束、多个子代理/审批齐响）时不能无上限地起进程。上限内直接跑，满了排队。
+// 纯逻辑、可单测；clear() 供卸载时丢弃排队项（正在跑的由子进程自身超时收尾）。
+export function createLimiter(max = 4) {
+  const limit = Number.isFinite(max) && max >= 1 ? Math.floor(max) : 1
+  let running = 0
+  const queue = []
+  function next() {
+    if (running >= limit) return
+    const entry = queue.shift()
+    if (!entry) return
+    running += 1
+    entry.start()
+  }
+  return {
+    get running() { return running },
+    get pending() { return queue.length },
+    get limit() { return limit },
+    run(task) {
+      return new Promise((resolve, reject) => {
+        const entry = {
+          start: () => {
+            Promise.resolve()
+              .then(task)
+              .then(resolve, reject)
+              .finally(() => { running -= 1; next() })
+          },
+          // clear() 的结算方式：排队项永远不会开始，用约定结果 resolve（不 reject），
+          // 调用方无需额外 catch，也不会产生 unhandledRejection。
+          abort: () => resolve({ ok: false, code: null, aborted: true }),
+        }
+        queue.push(entry)
+        next()
+      })
+    },
+    // 卸载/热重载时丢弃排队项：每一项都必须 settle，否则等待中的 Promise 永久挂起。
+    clear() {
+      while (queue.length) {
+        const entry = queue.shift()
+        try { entry.abort() } catch { /* ignore */ }
+      }
+    },
+  }
+}
+const TOAST_MAX_CONCURRENCY = 4
+const toastLimiter = createLimiter(TOAST_MAX_CONCURRENCY)
+
+// 跑一次 toast 脚本：优先用静态 send-toast.ps1（cwd=插件目录），缺失时回退
+// 「写临时脚本 + 执行 + 清理」。抽出来是为了一处管理脚本路径与 stderr 收集。
 async function runToastScript(scriptText, env) {
   let scriptPath
+  let tempScript = false
   try {
-    // 🔴 每次投递一个独立脚本文件（审计 #3）：共用文件名时，后一条会截断前一条正在被
+    // 🔴 静态脚本优先（纯 ASCII 无 BOM，PS 5.1 不会按 GBK 误解码）。只有脚本内容不是
+    //    当前的 TOAST_SCRIPT（未来变体）或文件缺失时才退回临时脚本。
+    // 🔴 临时脚本每次用独立文件名（审计 #3）：共用文件名时后一条会截断前一条正在被
     //    PowerShell 解析的脚本，先退出的 finally 又会删掉后一条还要用的文件。
-    scriptPath = join(
-      process.env.TEMP || process.cwd(),
-      `dsh-notification-toast-${process.pid}-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}.ps1`,
-    )
-    // 🔴 PS 5.1 无 BOM + 非 ASCII 会按 GBK 解码：脚本里含中文注释时后面的 $launchXml /
-    //    $audioXml 会被破坏（实测 launch 消失 = 点击回跳一直没生效）。必须写 UTF-8 BOM。
-    writeFileSync(scriptPath, '\uFEFF' + scriptText, 'utf8')
+    // 🔴 PS 5.1 无 BOM + 非 ASCII 会按 GBK 解码，临时脚本必须写 UTF-8 BOM。
+    if (scriptText === TOAST_SCRIPT && existsSync(SEND_TOAST_SCRIPT)) {
+      scriptPath = SEND_TOAST_SCRIPT
+    } else {
+      scriptPath = join(
+        process.env.TEMP || process.cwd(),
+        `dsh-notification-toast-${process.pid}-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}.ps1`,
+      )
+      writeFileSync(scriptPath, '\uFEFF' + scriptText, 'utf8')
+      tempScript = true
+    }
     const child = spawn(
       POWERSHELL_EXE,
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
       {
-        cwd: process.env.TEMP || process.cwd(),
+        env, // 最小环境白名单（见 psEnv）
+        // cwd 用插件目录而不是 %TEMP%：TEMP 目录用户可写，cd 在那里会让裸名可执行文件
+        // 有被同名假 exe 劫持的面（C1-2 F2 的同类问题）；插件目录是安装目录、可信。
+        cwd: PLUGIN_DIR,
         // 2026-11-29：原来 stdio:'ignore' 把 PowerShell 的报错整个吞掉，"没弹"永远查不出原因。
         stdio: ['ignore', 'ignore', 'pipe'],
         windowsHide: true,
-        env,
       },
     )
-    let stderrTail = ''
+    const stderrChunks = []
     try {
-      child.stderr.on('data', (d) => { stderrTail = (stderrTail + decodeBytes(d)).slice(-2000) })
+      // 与 runPsFile 同一手法：先累积原始 Buffer，进程结束后一次 decode。
+      // 按 chunk 单独 decode 会把跨 chunk 的 GBK/UTF-8 多字节字符劈成替换符。
+      child.stderr.on('data', (d) => { stderrChunks.push(Buffer.isBuffer(d) ? d : Buffer.from(String(d))) })
     } catch { /* ignore */ }
     const result = await new Promise((resolve) => {
       // 超时必须杀掉子进程：否则 PowerShell 与临时脚本会一直挂着（C1-1）
@@ -2051,12 +2225,12 @@ async function runToastScript(scriptText, env) {
       // 'close' 而非 'exit'：exit 先于 stdio 关闭结算会丢尾部 stderr chunk（死角审查 P3-2）
       child.on('close', (code) => { diag('spawn exit code=' + code); clearTimeout(timer); resolve({ ok: code === 0, code }) })
     })
-    result.stderrTail = stderrTail
+    result.stderrTail = decodeBytes(Buffer.concat(stderrChunks)).slice(-2000)
     return result
   } catch (e) {
     return { ok: false, code: null, error: String(e?.message || e), stderrTail: String(e?.message || e).slice(0, 800) }
   } finally {
-    if (scriptPath) {
+    if (tempScript && scriptPath) {
       try {
         unlinkSync(scriptPath)
       } catch {
@@ -2101,18 +2275,10 @@ async function deliver(title, subtitle, body, opts = {}) {
   // 否则 Host 会 fatal load failure（已踩两次坑：inject 缺失、subprocess spec 形状）。
   try {
     diag('deliver spawn: ' + title.slice(0, 60))
-    // TTS / 本地自定义音：与 toast 并行、不等待；音频由脚本自己校验，失败不影响通知。
-    spawnExternalAudio(opts, (why) => {
-      // 旁路播放失败且 toast 已被静音（fallbackAudio 存在）时，用默认音效重投一条，
-      // 避免通知完全无声。重投不带 audioFile/tts（不会再触发旁路），actionsXml 原样
-      // 复用（令牌仍在库里，点任意一条都能兑现，兑现后另一条的票自动失效）。
-      if (!opts.fallbackAudio || opts._fallbackDone) return
-      actionDiag('external audio failed (' + why + '), redelivering toast with default sound')
-      void deliver(title, subtitle, body, {
-        ...opts, audio: opts.fallbackAudio, audioFile: undefined, tts: undefined, _fallbackDone: true,
-      })
-    })
-    let result = await runToastScript(TOAST_SCRIPT, env)
+    const result = await toastLimiter.run(() => runToastScript(TOAST_SCRIPT, env))
+    // 卸载/热重载时排队项被 clear() 结算为 aborted：这不是一次真实投递，
+    // 不更新 lastDelivery/failStreak，直接把约定结果还给调用方。
+    if (result && result.aborted) return result
     // 兜底重试已取消（2026-11-29）：脚本不再现场编译 C#，同样的脚本再跑一次不会变好。
     // 2026-11-30 再钉一次：即使未来恢复"脚本编译/执行类错误"的兜底，也**绝不为退出码 3
     // （Windows 明确禁用、脚本在 Show 前主动退出）回退**——那是确定性失败，重试只会再被拒，
@@ -2133,8 +2299,12 @@ async function deliver(title, subtitle, body, opts = {}) {
     // 证据面：成功清零、失败累加；spawn 层面直接失败（找不到 powershell / 被拦）时记下来，
     // 免得自检还去跑注册脚本、然后报一堆误导性的错误。
     // P2-9：投递成功本身就证明 PowerShell 可用 → 恢复 psOk（并记时间供 30s 限频逻辑使用）。
-    if (result.ok) { failStreak = 0; psOk = true; psOkAt = Date.now() } else { failStreak += 1 }
-    if (!result.ok && result.code === null) {
+    // _keepFailStreak：旁路音频失败后的"默认音重投"不是一次新的用户可见投递，
+    // 不能把主投递刚累加的失败计数清零/再加一（否则健康判定被重投掩盖或放大）。
+    if (!opts._keepFailStreak) {
+      if (result.ok) { failStreak = 0; psOk = true; psOkAt = Date.now() } else { failStreak += 1 }
+    }
+    if (!result.ok && result.code === null && !opts._keepFailStreak) {
       const why = String(result.stderrTail || '') + ' ' + String(result.error || '')
       if (/ENOENT|EPERM|EACCES|spawn/i.test(why)) { psOk = false; psOkAt = Date.now() }
     }
@@ -2145,6 +2315,27 @@ async function deliver(title, subtitle, body, opts = {}) {
         (result.error ? ' error=' + String(result.error).replace(/\s+/g, ' ').slice(0, 200) : ''))
     } else if (result.fallback) {
       deliveryLog('delivered via fallback (AUMID 段编译失败，已退化发送)')
+    }
+    // 旁路音频（TTS/自定义音）只在 toast 真的走了 Show 之后再启动：
+    // Windows 明确拒发（exit 3）时用户根本看不到通知，此时再放语音/音效只会让人莫名其妙。
+    if (!suppressed) {
+      spawnExternalAudio(opts, (why) => {
+        // 旁路播放失败且 toast 已被静音（fallbackAudio 存在）时，用默认音效重投一条，
+        // 避免通知完全无声。重投不带 audioFile/tts（不会再触发旁路），actionsXml 原样
+        // 复用（令牌仍在库里，点任意一条都能兑现，兑现后另一条的票自动失效）。
+        if (!opts.fallbackAudio || opts._fallbackDone) return
+        // 重投前复核现场：卸载/关总开关/进入静音或免打扰会话/审批已裁决，都不该再弹。
+        if (applyDisposed || !enabled) return
+        const now = Date.now()
+        if (isQuietNow(now, QUIET_START, QUIET_END) || isSnoozed(now, snoozeUntil)) return
+        if (typeof opts.sessionId === 'string' && MUTED_SESSIONS.includes(opts.sessionId)) return
+        if (opts._approvalKey && !pendingApprovals.has(opts._approvalKey)) return
+        actionDiag('external audio failed (' + why + '), redelivering toast with default sound')
+        void deliver(title, subtitle, body, {
+          ...opts, audio: opts.fallbackAudio, audioFile: undefined, tts: undefined,
+          _fallbackDone: true, _keepFailStreak: true,
+        })
+      })
     }
     return result
   } catch (e) {
@@ -2334,15 +2525,35 @@ function auditSuppressed(kind, sid, result, reason) {
 }
 
 // 跑一个 ps1，收 stdout/stderr/退出码。超时就 kill，绝不让自检把 Host 挂住。
-// 每个 PowerShell 子进程都用的干净环境：摘掉外部编译器的库路径。
-// 为什么在宿主侧也做一次：脚本里的清理要等脚本跑起来才生效，而"起不来"也要防。
+// 每个 PowerShell 子进程都用的干净环境：最小 Windows 系统白名单（不再整份透传 process.env）。
+// 为什么：DSH 进程里带着 API Key / Token 等凭据，整份透传给 PowerShell（以及它再拉起的
+// 一切子进程）等于把凭据暴露给每次通知投递。只保留跑脚本真正需要的系统变量。
+// 按 key.toUpperCase() 大小写无关查找/复制/剥离：Windows 环境变量名不区分大小写，
+// 只删小写键名（旧实现）在 Path/Lib 之类混合大小写下会漏。
+const PS_ENV_ALLOWLIST = Object.freeze([
+  'SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'LOCALAPPDATA', 'APPDATA', 'ProgramData',
+  'USERPROFILE', 'PATHEXT', 'COMSPEC', 'PROCESSOR_ARCHITECTURE', 'SESSIONNAME', 'USERNAME',
+  'USERDOMAIN', 'SystemDrive', 'HOMEDRIVE', 'HOMEPATH', 'NUMBER_OF_PROCESSORS', 'OS',
+  'DSH_NOTIFICATION_NO_TOAST', 'DSH_NOTIFICATION_NO_AUTOREG', 'DSH_NOTIFICATION_STATE_DIR',
+])
+const PS_ENV_STRIP = Object.freeze(['LIB', 'INCLUDE', 'LIBPATH', 'CL', '_CL_'])
 function psEnv(extra = {}) {
-  const e = { ...process.env }
-  for (const k of ['LIB', 'INCLUDE', 'LIBPATH', 'CL', '_CL_']) {
-    delete e[k]
-    delete e[k.toLowerCase()]
+  const e = {}
+  for (const wanted of PS_ENV_ALLOWLIST) {
+    const upper = wanted.toUpperCase()
+    for (const key of Object.keys(process.env)) {
+      if (key.toUpperCase() !== upper) continue
+      if (process.env[key] !== undefined) e[key] = process.env[key]
+      break
+    }
   }
-  return { ...e, ...extra }
+  for (const [k, v] of Object.entries(extra || {})) {
+    if (v !== undefined) e[k] = v
+  }
+  for (const k of Object.keys(e)) {
+    if (PS_ENV_STRIP.includes(k.toUpperCase())) delete e[k]
+  }
+  return e
 }
 
 function runPsFile(file, args = [], timeoutMs = 25000, extraEnv = null) {
@@ -2395,6 +2606,44 @@ function runPsFile(file, args = [], timeoutMs = 25000, extraEnv = null) {
     } catch { /* ignore */ }
     child.on('error', (e) => { clearTimeout(timer); finish((t) => ({ code: -1, out: t.out, err: t.err + '\n' + String(e?.message || e) })) })
     child.on('close', (code) => { clearTimeout(timer); finish((t) => ({ code, out: t.out, err: t.err })) })
+  })
+}
+
+// 读取 HTTP 请求体（9 条 POST 路由共用）。旧实现是 `raw += chunk`（字符串拼接）：
+// ① 按 UTF-16 字符数计长度，多字节 UTF-8 正文的实际字节数被低估，上限形同虚设；
+// ② chunk 是 Buffer，`raw += chunk` 隐式 toString('utf8')，多字节字符跨 chunk 时会被劈成替换符。
+// 现在按 Buffer 累计字节、超限立即停止接收（返回 tooLarge，由路由回 413），结束时一次性 UTF-8 解码。
+// 永不 reject：路由只需要 { ok, tooLarge, text }。
+function readJsonBody(req, maxBytes = 65536) {
+  const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : 65536
+  return new Promise((resolve) => {
+    const chunks = []
+    let bytes = 0
+    let done = false
+    const finish = (result) => {
+      if (done) return
+      done = true
+      resolve(result)
+    }
+    try {
+      req.on('data', (chunk) => {
+        if (done) return
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+        bytes += buf.length
+        if (bytes > limit) {
+          // 不 destroy：destroy 会复位 socket，路由随后写的 413 可能根本发不出去。
+          // 只标记超限并停止缓存；后续 chunk 继续被本监听器消费（drain），由路由回 413。
+          finish({ ok: false, tooLarge: true, text: '' })
+          return
+        }
+        chunks.push(buf)
+      })
+      req.on('end', () => finish({ ok: true, tooLarge: false, text: Buffer.concat(chunks).toString('utf8') }))
+      req.on('error', () => finish({ ok: false, tooLarge: false, text: '' }))
+      req.on('close', () => finish({ ok: false, tooLarge: false, text: '' }))
+    } catch {
+      finish({ ok: false, tooLarge: false, text: '' })
+    }
   })
 }
 
@@ -2517,11 +2766,13 @@ export function isUsableProbeState(fresh) {
   return Boolean(fresh) && typeof fresh === 'object' && !fresh.error && fresh.timedOut !== true && typeof fresh.setting === 'string'
 }
 
-async function probeNotificationState() {
+// aumidOverride：只探指定身份、不改模块级 identity（宿主回退确认时用）。
+async function probeNotificationState(aumidOverride) {
   // 死角审查 P3-9：顺带复清 >24h 的残留临时脚本（过去只在 apply 跑一次，长运行进程永不复清）
   cleanupStaleToastScripts()
+  const probeAumid = typeof aumidOverride === 'string' && aumidOverride ? aumidOverride : activeAumid()
   // -Aumid：探针要检查"当前实际使用的这个身份"的开关与快捷方式，不再写死 DshNotification。
-  const run = await runPsFile(STATE_SCRIPT, ['-Aumid', activeAumid()], 20000)
+  const run = await runPsFile(STATE_SCRIPT, ['-Aumid', probeAumid], 20000)
   const parsed = extractJson(run.out)
   if (!parsed) {
     // 2026-11-30 用户模拟复核 P1-4：超时（kill 后 code=null + err 里带 (timeout)）必须与
@@ -2530,7 +2781,7 @@ async function probeNotificationState() {
     const timedOut = run.code === null && /\(timeout\)/.test(String(run.err || ''))
     const rawErr = (run.err || run.out || 'probe produced no output').replace(/\s+/g, ' ').slice(0, 200)
     return {
-      aumid: activeAumid(), shortcut: null, setting: 'Unknown', protocolOk: false,
+      aumid: probeAumid, shortcut: null, setting: 'Unknown', protocolOk: false,
       timedOut,
       error: timedOut ? 'probe-timeout' : rawErr,
     }
@@ -2546,7 +2797,7 @@ async function probeNotificationState() {
     prevShortcut: selfState?.state?.shortcut,
     alreadyReused: shortcutCacheReused,
     prevAumid: selfState?.state?.aumid,
-    currentAumid: activeAumid(),
+    currentAumid: probeAumid,
   })) {
     parsed.shortcut = selfState.state.shortcut
     shortcutCacheReused = true
@@ -2566,21 +2817,33 @@ async function ensureNotificationReady(trigger) {
     if (trigger === 'repair') selfQueuedRepair = true
     return selfRunning
   }
-  selfRunning = runSelfCheck(trigger)
-    .finally(() => { selfRunning = null })
-    .then(async (result) => {
-      if (selfQueuedRepair) {
+  // 单个 async 生命周期内串行执行：补跑的修复全部跑完才清 selfRunning，
+  // 返回**最后一次**（修复后）的结果。旧实现把补跑挂在 .then 里，后完成的旧结果
+  // 会覆盖新结果，而且 finally 先于补跑清锁，第三个调用者又能插进来。
+  const run = async () => {
+    try {
+      let result = await runSelfCheck(trigger)
+      while (selfQueuedRepair) {
         selfQueuedRepair = false
-        await ensureNotificationReady('repair')
+        result = await runSelfCheck('repair')
       }
       return result
-    })
-  return selfRunning
+    } finally {
+      selfQueuedRepair = false
+    }
+  }
+  // 防 dispose 重入误清锁：finally 只清"自己"那一个 promise。卸载会先置 selfRunning = null，
+  // 旧生命周期结束时不能把新生命周期刚设的锁清掉。
+  const p = run().finally(() => { if (selfRunning === p) selfRunning = null })
+  selfRunning = p
+  return p
 }
 
 async function runSelfCheck(trigger) {
+  const epoch = applyEpoch
   // 身份先定下来：探针、投递、注册决策全部依赖"当前用的是哪个 AUMID"。
   await ensureIdentity()
+  if (lifecycleStale(epoch)) return selfState
   if (!AUTOREG) {
     psOk = null // 合成态不代表真实探针结论：清掉残留 psOk，避免 health 先报 powershell_blocked 盖过 test_mode
     const state = { aumid: activeAumid(), setting: 'Unknown', shortcut: null, protocolOk: false, testMode: true, error: 'autoreg-disabled' }
@@ -2603,6 +2866,7 @@ async function runSelfCheck(trigger) {
   // 而且会给出误导性的"注册失败"。这里先探一次，直接给用户正确的原因。
   // P2-9：psOk=false 不再永久粘滞 —— 超过 30s 会重探一次（失败也限频）。
   await refreshPsOk()
+  if (lifecycleStale(epoch)) return selfState
   if (psOk === false) {
     const state = { aumid: activeAumid(), setting: 'Unknown', shortcut: null, protocolOk: false, error: 'powershell-blocked' }
     selfState = { state, repair: { done: [], at: Date.now(), trigger, psBlocked: true } }
@@ -2611,6 +2875,7 @@ async function runSelfCheck(trigger) {
     return selfState
   }
   let state = await probeNotificationState()
+  if (lifecycleStale(epoch)) return selfState
   // 探针超时 ≠ 缺身份：慢机/大开始菜单下正常也会超时。此时绝不能继续跑注册脚本
   // 原样把 timedOut 交给 health 报"自检超时"（2026-11-30 用户模拟复核 P1-4）。
   if (abortOnTimeout(state)) return selfState
@@ -2628,31 +2893,50 @@ async function runSelfCheck(trigger) {
   const fallbackToOwn = shouldFallbackToOwnIdentity({ identityMode: identity.mode, probe: state })
   if (fallbackToOwn) {
     deliveryLog('host identity unusable (setting=' + String(state.setting) + ') -> fall back to own identity (do not touch DSH switch)')
-    identity = {
-      ...identity, mode: 'none', aumid: null, zeroWrites: false,
-      matched: 'host-disabled-fallback', source: identity.source, reason: '宿主通知身份不可用（' + String(state.setting || 'Unknown') + '），改用本插件自己的身份',
-    }
-    state = await probeNotificationState() // 这次探的是自己的 AUMID
-    if (abortOnTimeout(state)) return selfState
-    // 复核 V1：如果自有身份**其实已经注册过**（快捷方式在、系统并非 NoIdentity），身份必须如实变回 own。
-    // 否则 identity 定格在 {mode:'none',aumid:null}：activeAumid 退回自己的身份、通知能发，
-    // 但状态行会显示"没有找到可用的通知身份"，与绿色"通知正常"自相矛盾。
-    if (state.shortcut && String(state.setting) !== 'NoIdentity') {
+    // 直接用自己的 AUMID 探（aumidOverride），**不在 await 期间改模块级 identity**：
+    // 旧实现先临时写 mode:'none'，探针在飞时并发的投递/状态读取都会拿到错误身份；
+    // 确认结果可用后才真正覆盖，瞬态超时/失败绝不让 mode 被锁死成 none。
+    const ownState = await probeNotificationState(OWN_AUMID)
+    if (lifecycleStale(epoch)) return selfState
+    const prevState = state
+    state = ownState
+    if (!ownState || ownState.timedOut === true || ownState.error) {
+      deliveryLog('host fallback probe unusable (' + String((ownState && (ownState.error || (ownState.timedOut ? 'timeout' : ''))) || 'no state') + ') -> keep previous identity')
+      if (abortOnTimeout(state)) return selfState // 超时仍中止本轮（合成 state 不能拿去跑注册脚本）
+      state = prevState // 非超时的失败：继续用上一份可用状态（identity 从未被改动）
+    } else if (state.shortcut && String(state.setting) !== 'NoIdentity') {
+      // 复核 V1：如果自有身份**其实已经注册过**（快捷方式在、系统并非 NoIdentity），身份必须如实变回 own。
+      // 否则 identity 定格在 {mode:'none',aumid:null}：activeAumid 退回自己的身份、通知能发，
+      // 但状态行会显示"没有找到可用的通知身份"，与绿色"通知正常"自相矛盾。
       identity = { ...identity, mode: 'own', aumid: OWN_AUMID, zeroWrites: false, matched: 'host-disabled-fallback-existing' }
       deliveryLog('host fallback: own identity already registered -> mode=own')
+    } else {
+      // 自有身份确实不可用（探针可用但没有快捷方式/NoIdentity）：才定格为 none，
+      // 后续 decideRepairs 会去注册我们自己的身份。
+      identity = {
+        ...identity, mode: 'none', aumid: null, zeroWrites: false,
+        matched: 'host-disabled-fallback', source: identity.source,
+        reason: '宿主通知身份不可用（' + String(state.setting || 'Unknown') + '），改用本插件自己的身份',
+      }
     }
   }
   // 系统把本应用的通知关掉了？这个开关在 HKCU 下，插件自己就能打开 —— 不必让用户去设置页找。
   // （2026-11-29 起 regfix 的 'app' 模式同时补 ShowBanner=1：横幅被关掉时通知只进通知中心、
   //   屏幕上看不到，这是用户报"没弹"最常见的一种。）
   // 🔴 只在"这个身份是我们自己的"时才自动改；宿主身份的开关绝不代用户翻动。
+  // 🔴 enabled 必须严格尊重：插件自己关着时绝不写 HKCU 注册表（旧代码的 banner 分支漏了这个判断）。
+  // 横幅（ShowBanner=0）只在用户手动点「自动修复」（trigger='repair'）时才改：有人就是只要
+  // 通知中心、不要横幅，常规自检静默改写等于抹掉用户的主动选择（与 regfix.shouldAutoFix 同策略）。
   if (identity.mode !== 'host') {
     const needApp = shouldAutoFix(state, { enabled })
-    const needBanner = state.appShowBanner === 0
+    const needBanner = enabled && trigger === 'repair' && state.appShowBanner === 0
     if (needApp || needBanner) {
+      if (lifecycleStale(epoch)) return selfState
       const fix = await applyRegFix(needApp ? 'app' : 'banner')
+      if (lifecycleStale(epoch)) return selfState
       if (fix.ok.length) done.push(needApp ? 'osapp' : 'banner')
       state = await probeNotificationState()
+      if (lifecycleStale(epoch)) return selfState
       if (abortOnTimeout(state)) return selfState
     }
   }
@@ -2668,7 +2952,9 @@ async function runSelfCheck(trigger) {
       deliveryLog('autoreg aumid skipped: persistent system setting, already attempted once this process')
     } else {
       if (plan.needsAumidReason === 'system') systemSettingInstallAttempted = true
+      if (lifecycleStale(epoch)) return selfState
       const run = await runPsFile(INSTALL_AUMID_SCRIPT, [], 30000)
+      if (lifecycleStale(epoch)) return selfState
       const parsed = parseInstallOutput(run.out)
       if (parsed.registered) {
         done.push('aumid')
@@ -2680,6 +2966,7 @@ async function runSelfCheck(trigger) {
         (run.err ? ' err=' + run.err.replace(/\s+/g, ' ').slice(0, 200) : ''))
       state = await probeNotificationState()
       if (abortOnTimeout(state)) return selfState
+      if (lifecycleStale(epoch)) return selfState
       plan = decideRepairs(state)
     }
   }
@@ -2694,7 +2981,9 @@ async function runSelfCheck(trigger) {
       deliveryLog('autoreg protocol skipped: refused recently, backoff ' +
         Math.ceil((PROTOCOL_REFUSED_BACKOFF_MS - (Date.now() - protocolRefusedAt)) / 1000) + 's left')
     } else {
+      if (lifecycleStale(epoch)) return selfState
       const run = await runPsFile(INSTALL_PROTOCOL_SCRIPT, [], 20000)
+      if (lifecycleStale(epoch)) return selfState
       const parsed = parseProtocolOutput(run.out)
       if (parsed.registered) done.push('protocol')
       // P2 候选：`dshnotify:` 被别的程序占用时脚本会 REFUSED（保护用户已有协议，绝不覆盖）。
@@ -2706,6 +2995,7 @@ async function runSelfCheck(trigger) {
         (run.err ? ' err=' + run.err.replace(/\s+/g, ' ').slice(0, 200) : ''))
       state = await probeNotificationState()
       if (abortOnTimeout(state)) return selfState
+      if (lifecycleStale(epoch)) return selfState
     }
   }
   selfState = {
@@ -2775,6 +3065,7 @@ export function shouldRunSetupAgain(marker, { enabled = true, noToast = false, n
 // 本进程内只尝试一次，失败留给下一次启动。
 let firstRunAttemptedThisProcess = false
 async function firstRunSetup() {
+  const epoch = applyEpoch
   const marker = readFirstRun()
   const noToast = process.env.DSH_NOTIFICATION_NO_TOAST === '1'
   if (!shouldRunSetupAgain(marker, { enabled, noToast, version: PLUGIN_VERSION })) return
@@ -2787,6 +3078,7 @@ async function firstRunSetup() {
   const steps = [...new Set(repairDone.filter((x) => typeof x === 'string' && x))]
   // P2-9：同样走 30s 限频重探（瞬时失败恢复后，安装体检不该继续误报"PowerShell 被拦"）。
   await refreshPsOk()
+  if (lifecycleStale(epoch)) return
   if (psOk === false) {
     writeFirstRun({
       testedAt: Date.now(), ok: false, steps: ['powershell-blocked'],
@@ -2799,6 +3091,7 @@ async function firstRunSetup() {
     return
   }
   let state = await probeNotificationState()
+  if (lifecycleStale(epoch)) return
   // 探针超时：不要据此"验证"（会把慢机记成失败并重试 3 次）。如实记一条超时，等下次再测。
   if (state.timedOut) {
     writeFirstRun({
@@ -2815,10 +3108,14 @@ async function firstRunSetup() {
   // 并在安装报告里写明——用户随时可以在 Windows 设置里关回去。
   if (shouldAutoFixGlobal(state, { enabled, everDelivered: Boolean(lastDelivery && lastDelivery.ok), marker })) {
     const fix = await applyRegFix('global')
+    if (lifecycleStale(epoch)) return
     if (fix.ok.length) steps.push('global-on')
     state = await probeNotificationState()
+    if (lifecycleStale(epoch)) return
   }
+  if (lifecycleStale(epoch)) return
   const r = await deliver(th(effectiveLanguage, 'host.firstRun.title'), th(effectiveLanguage, 'host.firstRun.subtitle'), th(effectiveLanguage, 'host.firstRun.body'))
+  if (lifecycleStale(epoch)) return
   const report = {
     testedAt: Date.now(),
     // 🔴 2026-11-30 用户模拟复核 P1-1：install.ok 只是"投递脚本退出码 0"，
@@ -2865,7 +3162,7 @@ function selfCheckPayload() {
   const protocolRefused = repair.protocolRefused && typeof repair.protocolRefused.reason === 'string'
     ? { reason: repair.protocolRefused.reason, at: Number(repair.protocolRefused.at) || null }
     : null
-  if (protocolRefused && (health.code === 'no_protocol' || health.code === 'protocol_target_missing')) {
+  if (protocolRefused && (health.code === 'no_protocol' || health.code === 'protocol_target_missing' || health.code === 'protocol_target_stale')) {
     health.hint = String(health.hint || '') + th(effectiveLanguage, 'host.health.protocolRefusedHint', { reason: protocolRefused.reason.slice(0, 160) })
   }
   // 死角审查 P3-11：卡片取消失败不再只写临时日志——状态行给一行计数提示，
@@ -2878,8 +3175,10 @@ function selfCheckPayload() {
     // 用户真正需要的：一眼看到「能不能发、为什么不能发、下一步点什么」
     health,
     evidence: { failStreak, psOk, lastDelivery, dismissFailures },
-    // 能不能"一键修好"由后端判定：缺身份/缺协议=能修；系统禁用=只能告诉用户去开
-    repairable: Boolean(plan.actionable),
+    // 能不能"一键修好"由后端判定：缺身份/缺协议=能修；系统禁用=只能告诉用户去开。
+    // 宿主身份下恒为 false：修复动作会注册**我们自己的**身份/开关，而界面此时已把动作
+    // 换成「打开 Windows 设置」（hostMode），说"可修复"会给出点了也没用的按钮。
+    repairable: hostMode ? false : Boolean(plan.actionable),
     level: desc.level,
     text: desc.text,
     hint: desc.hint || '',
@@ -2961,6 +3260,7 @@ export function apply(ctx, hooks = {}) {
   testProbeOverride = hooks && typeof hooks.probeNotificationState === 'function' ? hooks.probeNotificationState : null
   voiceListRunnerOverride = hooks && typeof hooks.runSpeakList === 'function' ? hooks.runSpeakList : null
   applyDisposed = false
+  applyEpoch += 1
   rotatePluginLogs()
   cleanupStaleToastScripts()
   wireOptionalGateway(ctx)
@@ -3000,6 +3300,14 @@ export function apply(ctx, hooks = {}) {
   }
   // 卸载标志：异步启动链在插件销毁后不得继续写注册表/弹 toast（C1-1 P2）
   let disposed = false
+  // config POST 串行队列：异步校验（自定义音 I/O）窗口里不允许两个请求交错改内存/版本号，
+  // 否则响应里的 rev/snapshot 可能属于另一次写入（TOCTOU 检查仍在每个请求的开头做）。
+  let configPostTail = Promise.resolve()
+  const configPost = (task) => {
+    const job = configPostTail.then(task)
+    configPostTail = job.catch(() => true)
+    return job
+  }
   // 启动即自检：缺通知身份 / 缺协议就自动补，用户不用先问"怎么开始用"。
   // 2026-11-29：先解析"用哪个通知身份"——优先复用 DSH 自带的身份（零写入、零编译）。
   // 异步、不阻塞加载；失败只写日志，绝不抛进 cordis fiber。
@@ -3035,6 +3343,8 @@ export function apply(ctx, hooks = {}) {
   }
   settingsReady = settingsStore.load(envBaseline)
     .then((s) => {
+      // 卸载后迟到的加载结果不得再写运行期状态（apply 重入时新生命周期会自己加载）。
+      if (disposed) return
       // B10：设置文件损坏/读失败时记一条常开诊断（fail-open 本身不变，界面另有常驻提示）。
       const lf = settingsStore.loadFailure
       if (lf) actionDiag('settings load failed: ' + lf.reason)
@@ -3147,14 +3457,10 @@ export function apply(ctx, hooks = {}) {
           res.end()
           return
         }
-        let raw = ''
-        req.on('data', (chunk) => {
-          raw += chunk
-          if (raw.length > 8192) req.destroy() // 防滥用
-        })
-        req.on('end', () => {
+        void readJsonBody(req, 8192).then((payload) => {
+          if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
           try {
-            const body = JSON.parse(raw)
+            const body = JSON.parse(payload.text)
             focusState = {
               away: body.away === true,
               sessionId: typeof body.sessionId === 'string' && SESSION_ID_RE.test(body.sessionId) ? body.sessionId : undefined,
@@ -3169,7 +3475,10 @@ export function apply(ctx, hooks = {}) {
                 if (Date.now() - item.at > 5 * 60 * 1000 || !pendingApprovals.has(k)) { suppressedApprovals.delete(k); continue }
                 // 🔴 审计 #4：补发前必须再判一次总开关/静音。用户可能在这段时间里关掉了通知、
                 //    或进了静音时段——原来这条路径直接 deliverTyped，会出现"我明明关了它还在弹"。
-                if (!enabled || isQuietNow(Date.now(), QUIET_START, QUIET_END) || isSnoozed(Date.now(), snoozeUntil)) {
+                //    免打扰会话/类型白名单同样重判：不然会为一条投递必被丢弃的审批签发令牌。
+                if (!enabled || isQuietNow(Date.now(), QUIET_START, QUIET_END) || isSnoozed(Date.now(), snoozeUntil)
+                  || (typeof item.sid === 'string' && MUTED_SESSIONS.includes(item.sid))
+                  || !isTypeAllowed('approval', ALLOWED_TYPES, TYPES_MODE)) {
                   suppressedApprovals.delete(k)
                   continue
                 }
@@ -3183,6 +3492,8 @@ export function apply(ctx, hooks = {}) {
                   sticky: true, // 补发的审批同样驻留
                   sessionId: item.sid,
                   launch,
+                  // 旁路音频失败重投前复核"审批是否仍未决"（与首次投递同口径）。
+                  _approvalKey: k,
                   ...(actionsXml ? { actionsXml } : {}),
                 })
                 suppressedApprovals.delete(k)
@@ -3243,11 +3554,10 @@ export function apply(ctx, hooks = {}) {
           return
         }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
-        let raw = ''
-        req.on('data', (chunk) => { raw += chunk; if (raw.length > 2048) req.destroy() })
-        req.on('end', async () => {
+        void readJsonBody(req, 2048).then(async (payload) => {
+          if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
           try {
-            const body = JSON.parse(raw)
+            const body = JSON.parse(payload.text)
             const minutes = body.minutes === 0 ? 0 : Number(body.minutes)
             if (!Number.isFinite(minutes) || minutes < 0 || minutes > 1440) { res.statusCode = 400; res.end(); return }
             snoozeUntil = minutes === 0 ? 0 : Date.now() + minutes * 60 * 1000
@@ -3272,6 +3582,8 @@ export function apply(ctx, hooks = {}) {
   // 按需注册 watcher（设置页开关可即时生效，不用重启）；测试模式 NO_TOAST 下不注册，
   // 否则 watchFile 的定时器会把测试进程挂住。绝不为外部 handler 新增无 gateRequest 的 HTTP 路由。
   const actionFile = actionFilePath({ temp: process.env.TEMP || process.cwd() })
+  // 本实例的动作文件归属 id：带 iid 的动作只由写它的实例处理，其它实例跳过且不删文件。
+  const actionInstanceId = randomUUID()
   let lastActionHash = ''
   let actionWatcherDispose = null
   // 批准动作的 binding 字段不在 pause-actions 的归一化里，单独严格解析。
@@ -3354,17 +3666,54 @@ export function apply(ctx, hooks = {}) {
       approveWaiters.delete(wk)
     }
   }
+  // pendingApprovals 的 TTL/容量护栏（Host 加固）：一条审批挂 30 分钟后拒绝票也过期了，
+  // 再留着只会让 /state 与 waiter 池无限增长。剪枝时连带清理 suppressed/参数捕获/令牌/waiter，
+  // 与 approval/decided、session/disposed 的清理口径一致。
+  const PENDING_APPROVAL_TTL_MS = 35 * 60 * 1000
+  const PENDING_APPROVAL_CAP = 512
+  const dropPendingApproval = (key, p) => {
+    pendingApprovals.delete(key)
+    suppressedApprovals.delete(key)
+    if (typeof p?.askedId === 'string' && p.askedId) pendingToolArgsCapture.delete(p.askedId)
+    cleanupApprovalWaitersFor(p?.askedId, [p?.callId, p?.key])
+  }
+  const prunePendingApprovals = (now = Date.now()) => {
+    for (const [key, p] of [...pendingApprovals]) {
+      const at = Number(p && p.at)
+      // 未来时间戳（时钟回拨）不删：它可能真是刚写入的；TTL 用负差判定会立刻误删。
+      if (Number.isFinite(at) && now >= at && now - at < PENDING_APPROVAL_TTL_MS) continue
+      dropPendingApproval(key, p)
+    }
+    while (pendingApprovals.size > PENDING_APPROVAL_CAP) {
+      const oldest = pendingApprovals.keys().next().value
+      if (oldest === undefined) break
+      dropPendingApproval(oldest, pendingApprovals.get(oldest))
+    }
+  }
   const onAction = () => {
     if (!PAUSE_BUTTONS && !APPROVAL_BUTTONS && !CLICK_ENABLED) return // 都关时不消费任何动作文件
     let raw
     try { raw = readFileSync(actionFile, 'utf8') } catch { return }
     const hash = raw.length + ':' + raw
     if (hash === lastActionHash) return
+    // 多实例归属（可选字段）：动作带 iid/instanceId 且不是本实例写的 → 跳过且**不删文件**
+    // （另一实例还要消费它）。旧 handler 不写 iid → 向后兼容，单实例行为完全不变。
+    let actionIid = ''
+    try {
+      const meta = JSON.parse(raw)
+      if (meta && typeof meta.iid === 'string') actionIid = meta.iid
+      else if (meta && typeof meta.instanceId === 'string') actionIid = meta.instanceId
+    } catch { /* 不是 JSON 就交给下面的 parseActionFile 按原逻辑处理 */ }
+    if (actionIid && actionIid !== actionInstanceId) {
+      lastActionHash = hash // 记哈希：同一文件不反复解析；新动作写入后哈希变化会再处理
+      return
+    }
     const parsed = parseActionFile(raw)
     // 审批拒绝：只在原 waterfall 内兑现 rejected；绝不产生授权，也不调用 decide/request
     if (parsed && parsed.op === 'reject') {
       if (!APPROVAL_BUTTONS) {
         actionDiag('reject click ignored: approval buttons are off')
+        recordClickAction('reject-ignored-off')
         lastActionHash = hash
         try { unlinkSync(actionFile) } catch { /* ignore */ }
         return
@@ -3392,12 +3741,14 @@ export function apply(ctx, hooks = {}) {
         try { waiter.resolve('rejected') } catch { /* ignore */ }
         if (!rejectWaiters.get(wKey)?.length) rejectWaiters.delete(wKey)
         actionDiag(`reject delivered: asked=${String(verdict.key).slice(0, 24)} waiters=${pending}`)
+        recordClickAction('reject-delivered')
       } else {
         // 令牌过期 / 键不匹配 / waiter 已被消费：这里过去完全静默，用户点了按钮却毫无反应
         actionDiag(`reject dropped: verdict=${verdict.ok ? 'ok' : verdict.reason} waiters=${pending}` + (verdict.ok && !waiter && unclaimed > 1 ? ' ambiguous=1 (no cross-approval delivery)' : '') + (peeked.ok && !waiter ? ' token-kept=1 (waiter unavailable)' : ''))
         // 死角审查 P3-3：拒绝票过期/不可兑现时镜像批准兜底，跳回会话看卡片（绝不授权）
         if (!verdict.ok && verdict.reason === 'token-invalid') queueNavigationForAsked(parsed.key, 'reject expired')
         else if (peeked.ok && !waiter) queueNavigationForAsked(peeked.key, 'reject waiter unavailable')
+        recordClickAction('reject-dropped')
       }
       lastActionHash = hash
       try { unlinkSync(actionFile) } catch { /* ignore */ }
@@ -3411,6 +3762,7 @@ export function apply(ctx, hooks = {}) {
       // 双闸门：审批按钮 + 用户单独开启的高级批准开关。默认都不产生授权。
       if (!APPROVAL_BUTTONS || !APPROVE_ENABLED) {
         actionDiag('approve click ignored: approval buttons or approve opt-in are off')
+        recordClickAction('approve-ignored-off')
         lastActionHash = hash
         try { unlinkSync(actionFile) } catch { /* ignore */ }
         return
@@ -3436,6 +3788,7 @@ export function apply(ctx, hooks = {}) {
         try { waiter.resolve('allowed-once') } catch { /* ignore */ }
         if (!approveWaiters.get(wKey)?.length) approveWaiters.delete(wKey)
         actionDiag(`approve delivered: asked=${String(verdict.key).slice(0, 24)} waiters=${pending}`)
+        recordClickAction('approve-delivered')
       } else {
         actionDiag(`approve dropped: verdict=${verdict.ok ? 'ok' : verdict.reason} waiters=${pending}` + (verdict.ok && !waiter && unclaimed > 1 ? ' ambiguous=1 (no cross-approval delivery)' : '') + (peekedA.ok && !waiter ? ' token-kept=1 (waiter unavailable)' : ''))
         // 🔴 审计 #6：批准令牌 TTL 120s，但审批 toast 是驻留的。用户 2 分钟后才点「批准」时
@@ -3444,6 +3797,7 @@ export function apply(ctx, hooks = {}) {
         // 死角审查 P3-2：票有效但 waiter 不可兑现时同样跳回（票未被烧，日后可再点）。
         if (!verdict.ok && verdict.reason === 'token-invalid') queueNavigationForAsked(parsed.key, 'approve expired')
         else if (peekedA.ok && !waiter) queueNavigationForAsked(peekedA.key, 'approve waiter unavailable')
+        recordClickAction('approve-dropped')
       }
       lastActionHash = hash
       try { unlinkSync(actionFile) } catch { /* ignore */ }
@@ -3454,6 +3808,7 @@ export function apply(ctx, hooks = {}) {
     if (parsed && parsed.op === 'open') {
       if (!CLICK_ENABLED) {
         actionDiag('open click ignored: click-back is off')
+        recordClickAction('open-ignored-off')
         lastActionHash = hash
         try { unlinkSync(actionFile) } catch { /* ignore */ }
         return
@@ -3466,8 +3821,10 @@ export function apply(ctx, hooks = {}) {
         pendingNavigation.sessionId = key
         pendingNavigation.at = Date.now()
         actionDiag('navigation target queued: session=' + String(key).slice(0, 24))
+        recordClickAction('open-queued')
       } else {
         actionDiag('navigation dropped: bad-key=' + !okKey + ' bad-token=' + !okToken)
+        recordClickAction('open-dropped-token')
       }
       lastActionHash = hash
       try { unlinkSync(actionFile) } catch { /* ignore */ }
@@ -3478,6 +3835,7 @@ export function apply(ctx, hooks = {}) {
       // 死角审查 P3-4：过去直接 return 不记哈希不删文件——残留占单槽，
       // 下一次真实点击要等 handler 的 3 秒到期才覆盖。留痕后删（与三路一致）。
       actionDiag('pause action dropped: reason=' + (res.reason || 'invalid'))
+      recordClickAction('action-dropped')
       lastActionHash = hash
       try { unlinkSync(actionFile) } catch { /* ignore */ }
       return // fail-closed：非法/重放一律忽略
@@ -3496,6 +3854,7 @@ export function apply(ctx, hooks = {}) {
     }
     // 校验通过、应用之后才删：避免误删非法文件或并发写入的新动作。
     try { unlinkSync(actionFile) } catch { /* ignore */ }
+    recordClickAction('pause-applied')
     persistSettings() // 与设置页共用同一快照，off 才能跨重启真正永久
   }
   onActionHook = onAction
@@ -3533,11 +3892,10 @@ export function apply(ctx, hooks = {}) {
         const rejection = gateRequest(req)
         if (rejection !== undefined) { idleDiag('rejected ' + rejection); res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
-        let raw = ''
-        req.on('data', (chunk) => { raw += chunk; if (raw.length > 2048) req.destroy() })
-        req.on('end', () => {
+        void readJsonBody(req, 2048).then((payload) => {
+          if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
           try {
-            const body = JSON.parse(raw)
+            const body = JSON.parse(payload.text)
             const sid = typeof body.sessionId === 'string' && SESSION_ID_RE.test(body.sessionId) ? body.sessionId : undefined
             idleDiag('recv active=' + body.active + ' sid=' + sid + ' idleEnabled=' + idleEnabled)
             if (body.active === true) {
@@ -3631,37 +3989,40 @@ export function apply(ctx, hooks = {}) {
           return
         }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
-        let raw = ''
-        // 🔔 免打扰列表最多 200 个 sessionId（单个最长 200 字符），放宽上限避免多会话保存被截断
-        req.on('data', (chunk) => { raw += chunk; if (raw.length > 65536) req.destroy() })
         // 2026-11-30 用户模拟复核 P1-5：旧版先回 200 + 快照、再异步落盘，写盘失败只进日志，
         // 界面永远显示"已保存"，重启后设置悄悄回默认。现在等落盘结果再响应，并带上 persisted。
-        req.on('end', async () => {
-          try {
-            const body = JSON.parse(raw)
-            if (body === null || typeof body !== 'object') { res.statusCode = 400; res.end(); return }
-            // F15 并发守卫：baseRev 字段存在但非 number → 400（旧客户端从不发送该键，兼容不受影响；
-            // 绝不能把 "1" 这样的字符串当作「没带 baseRev」静默放行）。
-            const hasBaseRev = Object.prototype.hasOwnProperty.call(body, 'baseRev')
-            if (hasBaseRev && typeof body.baseRev !== 'number') {
-              actionDiag('config POST rejected: non-number baseRev type=' + (typeof body.baseRev))
-              res.statusCode = 400
-              res.end()
-              return
-            }
-            // F15 并发守卫：client 带 baseRev 时校验（不带则维持旧行为，如 languageEffective 上报）。
-            // 旧视图（另一处挂载的设置页）拿着过期基线发 mutedRemove 等差量时，这里直接拒绝，
-            // 由 client 重新拉取真值，避免两个视图互相覆盖（2026-12-16 实证的静音列表来回打）。
-            if (hasBaseRev && body.baseRev !== settingsGeneration) {
-              actionDiag('config POST conflict: baseRev=' + body.baseRev + ' rev=' + settingsGeneration)
-              res.statusCode = 409
-              res.setHeader('content-type', 'application/json')
-              res.end(JSON.stringify({ ok: false, conflict: true, rev: settingsGeneration }))
-              return
-            }
-            // F4：脏字段须在任何 await（自定义音校验）之前同步记录，
-            // 否则加载回调可能在校验空隙整份覆盖本次改动；languageEffective 不记录。
-            markDirtyFieldsFromConfigBody(body)
+        // 请求体先按字节读完（超限 413），再排进串行队列：同一时刻只有一个 config 写请求在跑，
+        // 它的 rev 预约 → 异步校验 → 落盘 → 响应 全程不被另一个请求插入，
+        // 响应里的 rev/snapshot 永远对应本轮写入（不再因异步校验窗口错位）。
+        // 🔔 免打扰列表最多 200 个 sessionId（单个最长 200 字符），上限放宽到 64KB 避免多会话保存被截断。
+        void readJsonBody(req, 65536).then((payload) => {
+          if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
+          void configPost(async () => {
+            try {
+              const body = JSON.parse(payload.text)
+              if (body === null || typeof body !== 'object') { res.statusCode = 400; res.end(); return }
+              // F15 并发守卫：baseRev 字段存在但非 number → 400（旧客户端从不发送该键，兼容不受影响；
+              // 绝不能把 "1" 这样的字符串当作「没带 baseRev」静默放行）。
+              const hasBaseRev = Object.prototype.hasOwnProperty.call(body, 'baseRev')
+              if (hasBaseRev && typeof body.baseRev !== 'number') {
+                actionDiag('config POST rejected: non-number baseRev type=' + (typeof body.baseRev))
+                res.statusCode = 400
+                res.end()
+                return
+              }
+              // F15 并发守卫：client 带 baseRev 时校验（不带则维持旧行为，如 languageEffective 上报）。
+              // 旧视图（另一处挂载的设置页）拿着过期基线发 mutedRemove 等差量时，这里直接拒绝，
+              // 由 client 重新拉取真值，避免两个视图互相覆盖（2026-12-16 实证的静音列表来回打）。
+              if (hasBaseRev && body.baseRev !== settingsGeneration) {
+                actionDiag('config POST conflict: baseRev=' + body.baseRev + ' rev=' + settingsGeneration)
+                res.statusCode = 409
+                res.setHeader('content-type', 'application/json')
+                res.end(JSON.stringify({ ok: false, conflict: true, rev: settingsGeneration }))
+                return
+              }
+              // F4：脏字段须在任何 await（自定义音校验）之前同步记录，
+              // 否则加载回调可能在校验空隙整份覆盖本次改动；languageEffective 不记录。
+              markDirtyFieldsFromConfigBody(body)
             // F15/P2-1：是否含会落盘的设置字段（report-only 的 languageEffective / 空体不算）。
             const hasSettingFields = SETTING_FIELDS.some((k) => Object.prototype.hasOwnProperty.call(body, k))
             const VALID = ['success', 'approval', 'needs-input', 'error', 'idle']
@@ -3789,10 +4150,11 @@ export function apply(ctx, hooks = {}) {
             res.statusCode = 200
             res.setHeader('content-type', 'application/json')
             res.end(JSON.stringify({ ...snapshot(), persisted, warnings }))
-          } catch {
-            actionDiag('config POST parse FAILED rawLen=' + raw.length)
-            res.statusCode = 400; res.end()
-          }
+            } catch {
+              actionDiag('config POST parse FAILED rawLen=' + payload.text.length)
+              res.statusCode = 400; res.end()
+            }
+          })
         })
       } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
     },
@@ -3849,6 +4211,9 @@ export function apply(ctx, hooks = {}) {
             delivered: false,
             note: th(effectiveLanguage, 'host.test.noteProbeUnavailable'),
             check: null,
+            clickEnabled: CLICK_ENABLED,
+            probeSetting: null,
+            deliverySetting: null,
             probeFresh: false,
             probeStale: false,
             probeCheckedAt: null,
@@ -3859,6 +4224,8 @@ export function apply(ctx, hooks = {}) {
         let delivered = false
         let note = ''
         let testSetting = state.setting
+        // issue #4：回执分开报告探针值与本次投递解析出的拒发 Setting，便于分辨"探针缓存 vs 投递真因"。
+        let deliverySetting = null
         if (!enabled) {
           note = th(effectiveLanguage, 'host.test.noteDisabled')
         } else if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') {
@@ -3893,7 +4260,7 @@ export function apply(ctx, hooks = {}) {
             const ldSuppressedSetting = ldSuppressed
               ? (ld.suppressedSetting || parseSuppressedSetting(ld.stderr || ld.stderrTail || ''))
               : null
-            if (ldSuppressedSetting) testSetting = ldSuppressedSetting
+            if (ldSuppressedSetting) { testSetting = ldSuppressedSetting; deliverySetting = ldSuppressedSetting }
             const spawnFailed = !ldSuppressed && !ld.timeout && ld.code === null && !(ld.stderr || ld.stderrTail)
             const why = ldSuppressed
               ? th(effectiveLanguage, 'host.test.noteRejected', { setting: (ldSuppressedSetting || state.setting) })
@@ -3918,7 +4285,7 @@ export function apply(ctx, hooks = {}) {
         }
         res.statusCode = 200
         res.setHeader('content-type', 'application/json')
-        res.end(JSON.stringify({ ok: true, delivered, setting: testSetting, note, aumid: activeAumid(), identity: { mode: identity.mode || '', aumid: identity.aumid || '', source: identity.source || '', zeroWrites: Boolean(identity.zeroWrites), matched: identity.matched || '', setting: identity.setting || '' }, check: selfCheckPayload(), probeFresh, probeStale, probeCheckedAt }))
+        res.end(JSON.stringify({ ok: true, delivered, setting: testSetting, probeSetting: state.setting, deliverySetting, clickEnabled: CLICK_ENABLED, note, aumid: activeAumid(), identity: { mode: identity.mode || '', aumid: identity.aumid || '', source: identity.source || '', zeroWrites: Boolean(identity.zeroWrites), matched: identity.matched || '', setting: identity.setting || '' }, check: selfCheckPayload(), probeFresh, probeStale, probeCheckedAt }))
       } catch (e) {
         try {
           res.statusCode = 500
@@ -3967,17 +4334,12 @@ export function apply(ctx, hooks = {}) {
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
         // 可选 body：{ mode: 'global' } = 用户点「打开系统通知」，需要改全局开关（影响整机，只在明确点击时做）
-        const raw = await new Promise((resolve) => {
-          let buf = ''
-          try {
-            req.on('data', (c) => { buf += c; if (buf.length > 2048) req.destroy() })
-            req.on('end', () => resolve(buf))
-            req.on('error', () => resolve(''))
-          } catch { resolve('') }
-        })
+        const payload = await readJsonBody(req, 2048)
+        if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
         let mode = ''
-        try { mode = String(JSON.parse(raw || '{}').mode || '') } catch { /* ignore */ }
-        selfState = null
+        try { mode = String(JSON.parse(payload.text || '{}').mode || '') } catch { /* ignore */ }
+        // 不清空 selfState：旧实现开跑前置 null，一旦本轮超时/失败，界面就只剩空白，
+        // 连上一次的诊断（身份/协议/投递证据）都丢了。新结果成功后会自然覆盖旧值。
         // 整体超时保护：任何一步（探针/注册脚本/reg）挂住，都必须给界面一个答复，
         // 否则按钮永远停在"修复中…"（2026-11-29 用户真机遇到）
         const withTimeout = (p) => Promise.race([
@@ -4050,10 +4412,14 @@ export function apply(ctx, hooks = {}) {
           nodeVersion: process.version,
           checkedAt: selfCheckAt || null,
           osBuild: selfState?.state?.osBuild || null,
+          // issue #4 诊断盲区：开关摘要 / 最近点击 / 身份来源都进报告（脱敏，不含 sessionId）。
+          settingsSummary: { clickEnabled: CLICK_ENABLED, approvalButtons: APPROVAL_BUTTONS, approveEnabled: APPROVE_ENABLED },
+          lastClickAction,
+          identity: { mode: identity.mode, aumid: identity.aumid, source: identity.source, matched: identity.matched },
         }, effectiveLanguage)
         res.statusCode = 200
         res.setHeader('content-type', 'application/json')
-        res.end(JSON.stringify({ ok: true, url: buildIssueUrl(text, undefined, effectiveLanguage) }))
+        res.end(JSON.stringify({ ok: true, url: buildIssueUrl(text, undefined, effectiveLanguage, payload.health) }))
       } catch (e) {
         try { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: String(e?.message || e) })) } catch { /* ignore */ }
       }
@@ -4083,6 +4449,10 @@ export function apply(ctx, hooks = {}) {
           nodeVersion: process.version,
           checkedAt: selfCheckAt || null,
           osBuild: selfState?.state?.osBuild || null,
+          // issue #4 诊断盲区：开关摘要 / 最近点击 / 身份来源都进报告（脱敏，不含 sessionId）。
+          settingsSummary: { clickEnabled: CLICK_ENABLED, approvalButtons: APPROVAL_BUTTONS, approveEnabled: APPROVE_ENABLED },
+          lastClickAction,
+          identity: { mode: identity.mode, aumid: identity.aumid, source: identity.source, matched: identity.matched },
         }, effectiveLanguage)
         res.statusCode = 200
         res.setHeader('content-type', 'application/json')
@@ -4102,11 +4472,10 @@ export function apply(ctx, hooks = {}) {
         const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
-        let raw = ''
-        req.on('data', (c) => { raw += c; if (raw.length > 1024) req.destroy() })
-        req.on('end', () => {
+        void readJsonBody(req, 1024).then((payload) => {
+          if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
           try {
-            const body = JSON.parse(raw || '{}')
+            const body = JSON.parse(payload.text || '{}')
             const sound = String(body.sound || '')
             if (!SOUND_CHOICES.includes(sound)) { res.statusCode = 400; res.end(); return }
             const played = previewSound(sound)
@@ -4134,11 +4503,10 @@ export function apply(ctx, hooks = {}) {
           return
         }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
-        let raw = ''
-        req.on('data', (c) => { raw += c; if (raw.length > 512) req.destroy() })
-        req.on('end', async () => {
+        void readJsonBody(req, 512).then(async (payload) => {
+          if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
           let body
-          try { body = JSON.parse(raw || '{}') } catch { res.statusCode = 400; res.end(); return }
+          try { body = JSON.parse(payload.text || '{}') } catch { res.statusCode = 400; res.end(); return }
           if (!body || body.op !== 'clear') { res.statusCode = 400; res.end(); return }
           // B4/F8：必须 await 并检查 clear() 的 Promise<boolean>——旧实现 void 后立刻回 items:[]，
           // 写失败时客户端以为已清空（persisted===false 分支永远到不了），随后 GET 旧记录复活。
@@ -4216,11 +4584,10 @@ export function apply(ctx, hooks = {}) {
         const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
-        let raw = ''
-        req.on('data', (c) => { raw += c; if (raw.length > 4096) req.destroy() })
-        req.on('end', () => {
+        void readJsonBody(req, 4096).then((payload) => {
+          if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
           try {
-            const body = JSON.parse(raw || '{}')
+            const body = JSON.parse(payload.text || '{}')
             const msg = String(body.msg || '').replace(/[\r\n]+/g, ' ').slice(0, 2000)
             if (msg) {
               const now = Date.now()
@@ -4257,11 +4624,10 @@ export function apply(ctx, hooks = {}) {
           return
         }
         if (req.method === 'POST') {
-          let raw = ''
-          req.on('data', (c) => { raw += c; if (raw.length > 4096) req.destroy() })
-          req.on('end', () => {
+          void readJsonBody(req, 4096).then((payload) => {
+            if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
             try {
-              const b = JSON.parse(raw)
+              const b = JSON.parse(payload.text)
               clientDiag.push(String(b.msg || '').replace(/[\r\n]+/g, ' ').slice(0, 200))
               if (clientDiag.length > 50) clientDiag.shift()
               diag('CLIENT: ' + String(b.msg || '').slice(0, 200))
@@ -4300,7 +4666,11 @@ export function apply(ctx, hooks = {}) {
     return !isQuietNow(now, QUIET_START, QUIET_END) && !isSnoozed(now, snoozeUntil)
   }
   // 高优先级活动投递前打时间戳（审批/needs-input/错误），供完成通知冷却窗判断。
-  const markHighPriority = (sid) => { if (sid) highPriorityAt.set(sid, Date.now()) }
+  const markHighPriority = (sid) => {
+    if (!sid) return
+    highPriorityAt.set(sid, Date.now())
+    pruneLedger(highPriorityAt, { maxAgeMs: HIGH_PRIORITY_TTL_MS, cap: HIGH_PRIORITY_CAP })
+  }
 
   // 后台未排空抑制（DSH 版 held-back Stop）：问 workspace/session-activity，
   // 若有 turn 以外的活动（subagent/job/schedule）说明后台还在跑 → 压住完成通知，
@@ -4467,6 +4837,7 @@ export function apply(ctx, hooks = {}) {
       }
     }
     diag('approval notice fired: ' + JSON.stringify({ key: baseKey, sessionId: info.sessionId || '', toolName: info.toolName }))
+    prunePendingApprovals()
     const record = {
       key: baseKey,
       callId: typeof info.callId === 'string' ? info.callId : '',
@@ -4498,11 +4869,22 @@ export function apply(ctx, hooks = {}) {
         const quietActive = isQuietNow(now, QUIET_START, QUIET_END)
         if (isFocusSuppressed(now, focusState, quietActive, snoozeUntil, ALWAYS_NOTIFY, sid, monotonicNow())) {
           suppressedApprovals.set(liveKey, { formatted, sid, at: now, locale: record.locale })
+          pruneLedger(suppressedApprovals, { maxAgeMs: SUPPRESSED_APPROVAL_TTL_MS, cap: SUPPRESSED_APPROVAL_CAP })
           diag('approval toast parked (in-session), will deliver on away')
         }
         return
       }
       // 审批按钮（默认关）：拒绝 + 去 DSH 确认；拿到实际参数时才追加「批准一次」。
+      // 🔔 懒签发：先确认这条不会被按会话免打扰/类型白名单拦截（deliverTyped 会直接丢弃），
+      // 否则会为一条永远不显示的 toast 签发一次性令牌，白占存储还把票烧在无人可见的地方。
+      if (typeof sid === 'string' && MUTED_SESSIONS.includes(sid)) {
+        diag('approval toast skipped: muted session ' + sid.slice(0, 40))
+        return
+      }
+      if (!isTypeAllowed(formatted.kind, ALLOWED_TYPES, TYPES_MODE)) {
+        diag('approval toast skipped: type filtered')
+        return
+      }
       const { actionsXml, launch, preview, previewPrefix } = buildApprovalToast(liveKey)
       const shown = preview ? { ...formatted, body: sliceUtf16Safe(formatted.body + ' · ' + (previewPrefix || th(record.locale, 'host.approval.previewExec')) + preview, 140) } : formatted
       void deliverTyped(shown, {
@@ -4510,6 +4892,8 @@ export function apply(ctx, hooks = {}) {
         sticky: true, // 审批：驻留到用户处理，别几秒就滑走
         sessionId: sid,
         launch,
+        // 旁路音频失败重投前要复核"审批是否仍未决"（pendingApprovals 键）。
+        _approvalKey: liveKey,
         ...(actionsXml ? { actionsXml } : {}),
       })
     }
@@ -4560,23 +4944,34 @@ export function apply(ctx, hooks = {}) {
       const waiterKey = askedId || key
       const ui = Promise.resolve().then(next) // 只调一次 next()
       const veto = new Promise((resolve) => { pushWaiter(rejectWaiters, waiterKey, resolve, askedId || null) })
+      const vetoWaiter = (rejectWaiters.get(waiterKey) || []).at(-1) || null
       // 🔴 无条件创建 waiter：审批请求到达时 toast 还没弹（6s 宽限），不能在这时用
       // "是否已签发令牌"做时序闸门，否则批准承诺会被丢弃、按钮点了无效。
       // 真正的闸门是 onAction 里的 validateApproveAction（令牌只在双开关+绑定合法时签发）。
       const grant = new Promise((resolve) => { pushWaiter(approveWaiters, waiterKey, resolve, askedId || null) })
+      const grantWaiter = (approveWaiters.get(waiterKey) || []).at(-1) || null
+      // settled 守卫：race 结算后（如 ui 先返回），败者 promise 仍可能被迟到的点击兑现，
+      // 没有它会二次 dismissInAppApproval（收错卡/重复计数）。
+      let settled = false
       return Promise.race([
         ui,
         veto.then(() => {
           // 通知里点了拒绝：顺手把已经弹出来的应用内卡片收掉（否则它挂着等一次永远不会发生的点击）
-          dismissInAppApproval(req)
+          if (!settled) dismissInAppApproval(req)
           return 'rejected'
         }),
         grant.then(() => {
           // 通知里点了「批准一次」：同样收掉应用内卡片；裁决只在原 waterfall 内兑现。
-          dismissInAppApproval(req)
+          if (!settled) dismissInAppApproval(req)
           return 'allowed-once'
         }),
-      ])
+      ]).finally(() => {
+        // race 结算后让本次 waiter 彻底退役：置 done 并从登记键/owner 键两处摘除，
+        // 不留在池里被后续点击兑现，也不挡同 callId 的认领。
+        settled = true
+        retireWaiter(rejectWaiters, waiterKey, vetoWaiter)
+        retireWaiter(approveWaiters, waiterKey, grantWaiter)
+      })
     } catch { return next() } // fail-open：异常一律透传
   }, { prepend: true })
 
@@ -4825,7 +5220,8 @@ export function apply(ctx, hooks = {}) {
         const prev = drafts.get(sid)
         // 同一轮多条 assistant/message 取最后一个有文本的（与官方折叠逻辑一致）
         if (!prev || prev.turn !== turn || text.length >= prev.text.length) {
-          drafts.set(sid, { turn, text })
+          drafts.set(sid, { turn, text, at: Date.now() })
+          pruneLedger(drafts, { maxAgeMs: DRAFTS_TTL_MS, cap: DRAFTS_CAP })
         }
         return
       }
@@ -4901,6 +5297,28 @@ export function apply(ctx, hooks = {}) {
   ctx.effect(() => () => {
     disposed = true
     applyDisposed = true
+    applyEpoch += 1 // 让所有在飞的异步自检/安装体检判定为过期
+    // 单飞锁与排队修复：卸载后不再补跑
+    selfRunning = null
+    selfQueuedRepair = false
+    // 旁路音频队列：丢弃未播放的，正在跑的由 30s 强杀自己收尾
+    audioJobQueue.length = 0
+    audioJobRunning = false
+    // toast 有界队列：丢弃排队项（正在跑的由子进程超时收尾）
+    toastLimiter.clear()
+    pendingNavigation.sessionId = ''
+    pendingNavigation.at = 0
+    lastClickAction = null
+    typertGateway = null
+    dismissFailures = 0
+    lastRenderErrorMsg = ''
+    lastRenderErrorAt = 0
+    renderErrorSuppressed = 0
+    // 一次性令牌全部作废（verifier 没有 clear()，用过期时间烧掉；approval store 按 key 吊销）
+    try { for (const t of actionVerifier.pending()) actionVerifier.consume(t, Number.MAX_SAFE_INTEGER) } catch { /* ignore */ }
+    try { for (const t of navVerifier.pending()) navVerifier.consume(t, Number.MAX_SAFE_INTEGER) } catch { /* ignore */ }
+    try { for (const rec of rejectStore.snapshot()) rejectStore.revokeKey(rec.key) } catch { /* ignore */ }
+    try { for (const rec of approveStore.snapshot()) approveStore.revokeKey(rec.key) } catch { /* ignore */ }
     dndWatcherFactory = null
     testProbeOverride = null
     voiceListRunnerOverride = null

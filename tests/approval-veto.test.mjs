@@ -90,3 +90,23 @@ test('late second veto is a no-op after the decision', async () => {
   await pending
   assert.equal(mod.__test.triggerReject('U-LATE'), false, 'waiter already consumed')
 })
+
+test('waterfall settles via downstream: this request\'s veto/grant waiters are removed', async () => {
+  fireAsked('U-CLEAN', 'C-CLEAN')
+  const r = await waterfall({ callId: 'C-CLEAN', toolName: 'Bash', reason: 'x' })
+  assert.equal(r.outcome, 'allowed-once')
+  // 修复前：race 结算后 waiter 仍留在池里，迟到点击会兑现一个已结束的审批。
+  assert.equal(mod.__test.triggerReject('U-CLEAN'), false, '结算后不得留下可兑现的 veto waiter')
+  assert.equal(mod.__test.triggerApprove('U-CLEAN'), false, '结算后不得留下可兑现的 grant waiter')
+})
+
+test('answerer-first: waiter claimed by askedId is retired from both pools after settlement', async () => {
+  const pending = waterfall({ callId: 'C-RETIRE', toolName: 'Bash', reason: 'x' })
+  // answerer 先建裸 callId waiter；asked 到达后同一对象被认领进 askedId 池（两个数组都挂着它）。
+  fireAsked('U-RETIRE', 'C-RETIRE')
+  const r = await pending
+  assert.equal(r.outcome, 'allowed-once')
+  // finally 必须置 done 并从 owner 键也摘掉：否则 askedId 池里还留着一张可兑现的死票。
+  assert.equal(mod.__test.triggerReject('U-RETIRE'), false, 'askedId 池不得留下可兑现 waiter')
+  assert.equal(mod.__test.triggerApprove('U-RETIRE'), false)
+})

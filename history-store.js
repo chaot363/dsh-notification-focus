@@ -20,7 +20,9 @@ const TITLE_LIMIT = 200
 const SUBTITLE_LIMIT = 300
 const TS_FUTURE_SLACK = 60 * 1000
 const SESSION_RE = /^[A-Za-z0-9_.:-]{1,200}$/
-const ALLOWED_KEYS = Object.freeze(['ts', 'kind', 'title', 'subtitle', 'sessionId'])
+// 投递结果（可选字段，向后兼容）：旧文件没有它，读出来就是 undefined。
+export const VALID_RESULTS = Object.freeze(['delivered', 'suppressed', 'failed', 'timeout'])
+const ALLOWED_KEYS = Object.freeze(['ts', 'kind', 'title', 'subtitle', 'sessionId', 'result'])
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -76,6 +78,9 @@ function sanitizeItem(item, upperTs) {
   if (typeof item.sessionId === 'string' && SESSION_RE.test(item.sessionId)) {
     out.sessionId = item.sessionId
   }
+  if (typeof item.result === 'string' && VALID_RESULTS.includes(item.result)) {
+    out.result = item.result
+  }
   // 只输出白名单键，天然挡掉 token / apiKey / password / __proto__ 等。
   for (const k of Object.keys(out)) {
     if (!ALLOWED_KEYS.includes(k)) delete out[k]
@@ -96,6 +101,8 @@ export function createHistoryStore(options = {}) {
     maxItems,
     retentionDays,
     pid = process.pid,
+    // Windows rename 覆盖目标时可能被短暂占用（EPERM/EBUSY/EACCES）：短退避重试。测试可注入 sleep。
+    sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   } = options
   const target = filePath || resolveDefaultPath(path, process.env, process.platform)
 
@@ -109,6 +116,20 @@ export function createHistoryStore(options = {}) {
   const renameFn = pickFn(fs, 'rename', 'renameSync')
   const mkdirFn = pickFn(fs, 'mkdir', 'mkdirSync')
   const unlinkFn = pickFn(fs, 'unlink', 'unlinkSync')
+
+  const RENAME_RETRY_DELAYS_MS = [20, 60, 150]
+  const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+  async function renameWithRetry(from, to) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await renameFn(from, to)
+      } catch (err) {
+        const code = String((err && err.code) || '')
+        if (attempt >= RENAME_RETRY_DELAYS_MS.length || !TRANSIENT_RENAME_CODES.has(code)) throw err
+        await sleep(RENAME_RETRY_DELAYS_MS[attempt])
+      }
+    }
+  }
 
   let seq = 0
   let items = []
@@ -144,7 +165,7 @@ export function createHistoryStore(options = {}) {
     try {
       await ensureDir()
       await writeFn(tmp, json, { encoding: 'utf8', mode: 0o600, flush: true })
-      await renameFn(tmp, target)
+      await renameWithRetry(tmp, target)
       return true
     } catch {
       try { if (unlinkFn) await unlinkFn(tmp) } catch { /* ignore */ }
@@ -241,15 +262,41 @@ export function createHistoryStore(options = {}) {
     return job
   }
 
+  // 补录投递结果（可选字段，向后兼容）：add 时还不知道真实结果，投递结束后再回填。
+  // 用 ts+kind(+sessionId) 定位条目；找不到（被截断/已清空/损坏保护）返回 false，绝不 throw。
+  function updateResult(match, result) {
+    const ref = match && typeof match === 'object' ? match : {}
+    if (!Number.isInteger(ref.ts) || !VALID_KINDS.includes(ref.kind)) return Promise.resolve(false)
+    if (!VALID_RESULTS.includes(String(result))) return Promise.resolve(false)
+    const job = queue.then(async () => {
+      if (readFailed) {
+        await readFromDisk() // 与 add 同口径：读失败时绝不用空基线覆盖磁盘历史
+        if (readFailed) return false
+      }
+      const matchSid = typeof ref.sessionId === 'string' && SESSION_RE.test(ref.sessionId) ? ref.sessionId : undefined
+      const idx = items.findIndex((it) => it.ts === ref.ts && it.kind === ref.kind
+        && (matchSid === undefined || it.sessionId === matchSid))
+      if (idx < 0) return false
+      const next = items.slice()
+      next[idx] = { ...next[idx], result }
+      const ok = await writeItems(next)
+      if (ok) items = next
+      return ok
+    })
+    queue = job.catch(() => true)
+    return job
+  }
+
   // 当前内存项的降序副本；外部修改返回值不会影响存储内部。
   // 展示侧同样过滤过期项（内存基线可能来自数天前的 load）。
+  // 条目本身也浅拷贝：调用方改 it.title 之类的字段不能污染内部账本。
   function list() {
     const cutoff = currentTime() - retention * DAY_MS
-    return items.filter((it) => it.ts >= cutoff)
+    return items.filter((it) => it.ts >= cutoff).map((it) => ({ ...it }))
   }
 
   return {
-    filePath: target, load, add, clear, list,
+    filePath: target, load, add, clear, list, updateResult,
     // 诊断用：最近一次读盘是否失败（损坏/被锁）。调用方据此把"空历史"与"读失败"分开显示。
     get readFailed() { return readFailed },
   }

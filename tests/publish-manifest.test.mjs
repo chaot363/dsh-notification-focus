@@ -54,6 +54,17 @@ test('自检：比较器语义与 DSH 实测一致——旧范围 >=0.3.0 排除
   assert.ok(compareSemver(parseVersion('0.3.0-rc.3'), parseVersion('0.3.0-rc.1')) > 0)
 })
 
+test('发布元数据：六语描述、i18n 关键词、版本与源码清单一致', (t) => {
+  if (!manifest) { t.skip('package.publish.json absent (public mirror) - publish manifest assertions skipped'); return }
+  const local = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  assert.equal(manifest.version, local.version, '发布清单与 package.json 版本必须一致（本任务不 bump）')
+  assert.match(String(manifest.description), /six UI languages|multilingual/i, '描述必须体现多语言口径')
+  assert.ok(!/readable Chinese alerts/i.test(String(manifest.description)), '过期的"仅中文"表述必须移除')
+  for (const k of ['i18n', 'multilingual']) {
+    assert.ok(Array.isArray(manifest.keywords) && manifest.keywords.includes(k), 'keywords 缺少 ' + k)
+  }
+})
+
 test('P1：package.publish.json engines.dsh 接受当前 0.3.0-rc.3 与正式 0.3.0，拒绝 0.2.2-rc.5', (t) => {
   if (!manifest) { t.skip('package.publish.json absent (public mirror) - publish manifest assertions skipped'); return }
   const range = manifest.engines && manifest.engines.dsh

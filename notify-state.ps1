@@ -3,10 +3,11 @@
 # ASCII ONLY on purpose: no BOM needed, no codepage trap. Do NOT add non-ASCII here.
 # (2026-11-29: a Chinese comment in a BOM-less .ps1 was decoded as GBK by PS 5.1 and the
 #  process enumeration silently returned 0. Keep this file 7-bit.)
-# Fields: aumid, shortcut, shortcutConflict, setting, toastEnabled, appEnabled,
-#         appShowBanner, globalToastsEnabled, quns, qunsName,
-#         protocolCommand, protocolOk, protocolTargetExists, psVersion, osBuild, sessionName, sessionId,
-#         explorerInSession, languageMode, error
+# Fields: aumid, shortcut, shortcutConflict, setting, settingSource, toastEnabled, appEnabled,
+#         appShowBanner, globalToastsEnabled, iconTargetExists, quns, qunsName,
+#         protocolCommand, protocolOk, protocolTargetExists, dshOpenCommand, dshOpenTargetExists,
+#         wscriptExists, psVersion, osBuild, sessionName, sessionId,
+#         explorerInSession, languageMode, vbsOk, wshDisabled, wshDisabledReason, error
 #
 # -Aumid lets the caller probe another notification identity without editing this file.
 # Called with no argument it behaves exactly as before ('DshNotification').
@@ -49,10 +50,12 @@ $r = [ordered]@{
   shortcut         = $null
   shortcutConflict = $false
   setting          = 'Unknown'
+  settingSource    = 'unknown'
   toastEnabled     = $null
   appEnabled       = $null
   appShowBanner    = $null
   globalToastsEnabled = $null
+  iconTargetExists = $null
   quns             = $null
   qunsName         = $null
   protocolCommand  = $null
@@ -64,6 +67,9 @@ $r = [ordered]@{
   sessionId        = $mySid
   explorerInSession = $hasExplorer
   languageMode     = $langMode
+  vbsOk            = $null
+  wshDisabled      = $null
+  wshDisabledReason = $null
   error            = $null
 }
 
@@ -82,17 +88,27 @@ try {
   # recursive scan remains as fallback when none of them match.
   try {
     foreach ($d in $dirs) {
-      if (-not (Test-Path $d)) { continue }
-      foreach ($name in @('DSH Notification.lnk', 'DSH.lnk', 'DeepSeek Harness.lnk')) {
-        $cand = Join-Path $d $name
-        if (-not (Test-Path -LiteralPath $cand)) { continue }
-        $cid = $null
-        try {
-          $citem = $shell.Namespace($d).ParseName($name)
-          $cid = $citem.ExtendedProperty('System.AppUserModel.ID')
-        } catch { $cid = $null }
-        if ($name -eq 'DSH.lnk' -and $cid -and $cid -ne $Aumid) { $r.shortcutConflict = $true }
-        if ($cid -eq $Aumid -and -not $r.shortcut) { $r.shortcut = $cand }
+      if (-not (Test-Path -LiteralPath $d)) { continue }
+      # Cover Start Menu subfolders too (e.g. Programs\DeepSeek Harness\DSH.lnk):
+      # listing one level of directory names is cheap, unlike the full COM scan below.
+      $fastDirs = @($d)
+      try {
+        $fastDirs += @(Get-ChildItem -LiteralPath $d -Directory -ErrorAction SilentlyContinue |
+          Where-Object { -not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) } |
+          ForEach-Object { $_.FullName })
+      } catch { }
+      foreach ($fd in $fastDirs) {
+        foreach ($name in @('DSH Notification.lnk', 'DSH.lnk', 'DeepSeek Harness.lnk')) {
+          $cand = Join-Path $fd $name
+          if (-not (Test-Path -LiteralPath $cand)) { continue }
+          $cid = $null
+          try {
+            $citem = $shell.Namespace($fd).ParseName($name)
+            $cid = $citem.ExtendedProperty('System.AppUserModel.ID')
+          } catch { $cid = $null }
+          if ($name -eq 'DSH.lnk' -and $cid -and $cid -ne $Aumid) { $r.shortcutConflict = $true }
+          if ($cid -eq $Aumid -and -not $r.shortcut) { $r.shortcut = $cand }
+        }
       }
     }
   } catch { }
@@ -134,15 +150,34 @@ try {
 } catch { if (-not $r.error) { $r.error = 'shell: ' + $_.Exception.Message } }
 
 # 2) WinRT verdict: what does Windows think of this AUMID right now
+#    A freshly registered identity can return $null, an empty string, or throw once.
+#    Issue #3 showed that treating a single miss as Unknown suppresses the banner,
+#    so retry once after a short wait before believing it.
 try {
   [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
-  $n = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($Aumid)
-  if (-not $n) {
+  $settingValue = $null
+  $settingError = $null
+  $noIdentity = $false
+  for ($attempt = 0; $attempt -lt 2; $attempt++) {
+    if ($attempt -gt 0) { Start-Sleep -Milliseconds 200 }
+    try {
+      $n = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($Aumid)
+      if (-not $n) { $noIdentity = $true; break }
+      $settingValue = $n.Setting
+    } catch {
+      if (-not $settingError) { $settingError = $_ }
+      $settingValue = $null
+    }
+    # A freshly registered identity may still report $null or '' here; do not assume Enabled.
+    if ($null -ne $settingValue -and ([string]$settingValue) -ne '') { break }
+  }
+  if ($noIdentity) {
     $r.setting = 'NoIdentity'
+  } elseif ($null -eq $settingValue -or ([string]$settingValue) -eq '') {
+    $r.setting = 'Unknown'
+    if ($settingError -and -not $r.error) { $r.error = 'winrt: ' + $settingError.Exception.Message }
   } else {
-    # A freshly registered identity may still report $null here; do not assume Enabled.
-    $settingValue = $n.Setting
-    if ($null -eq $settingValue) { $r.setting = 'Unknown' } else { $r.setting = [string]$settingValue }
+    $r.setting = [string]$settingValue
   }
 } catch {
   $r.setting = 'Unknown'
@@ -152,8 +187,9 @@ try {
 # 3) Registry toggles (null = not set = system default)
 function Get-RegValue([string]$path, [string]$name) {
   try {
-    if (-not (Test-Path $path)) { return $null }
-    return (Get-ItemProperty -Path $path -Name $name -ErrorAction Stop).$name
+    # LiteralPath: registry keys are data, never wildcard patterns.
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    return (Get-ItemProperty -LiteralPath $path -Name $name -ErrorAction Stop).$name
   } catch { return $null }
 }
 $r.toastEnabled = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications' 'ToastEnabled'
@@ -165,6 +201,49 @@ $r.appEnabled = Get-RegValue $appKey 'Enabled'
 $r.appShowBanner = Get-RegValue $appKey 'ShowBanner'
 # Global toast switch (Notifications\Settings root, *without* an AUMID).
 $r.globalToastsEnabled = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings' 'NOC_GLOBAL_SETTING_TOASTS_ENABLED'
+
+# 3b) Where the 'setting' value came from (diagnostics only; 'setting' is never rewritten).
+#     'winrt'    = WinRT returned a real enum string;
+#     'registry' = WinRT said Unknown but a registry switch is explicitly off (0), which
+#                  explains the suppression even though WinRT gave no verdict;
+#     'unknown'  = neither source is conclusive.
+try {
+  $knownSettings = @('Enabled', 'DisabledForApplication', 'DisabledForUser', 'DisabledByGroupPolicy', 'DisabledByManifest')
+  if ($knownSettings -contains [string]$r.setting) {
+    $r.settingSource = 'winrt'
+  } elseif ([string]$r.setting -eq 'Unknown') {
+    if ([string]$r.toastEnabled -eq '0' -or [string]$r.globalToastsEnabled -eq '0') {
+      $r.settingSource = 'registry'
+    } else {
+      $r.settingSource = 'unknown'
+    }
+  } else {
+    $r.settingSource = 'unknown'
+  }
+} catch { $r.settingSource = 'unknown' }
+
+# IconUri points at a file that can disappear after an upgrade (pnpm dirs get cleaned).
+# null = no IconUri / unreadable; false = IconUri set but the file is gone (broken icon chain).
+# install-aumid.ps1 writes IconUri under AppUserModelId\<AUMID>; Notifications\Settings is only
+# a legacy fallback (very old installs), so the primary key MUST be read first.
+function Get-IconTargetExists([string]$Aumid, [string]$AppKey) {
+  $iconUri = $null
+  $iconKey = 'HKCU:\Software\Classes\AppUserModelId\' + $Aumid
+  try { $iconUri = (Get-ItemProperty -LiteralPath $iconKey -Name 'IconUri' -ErrorAction SilentlyContinue).IconUri } catch { }
+  if (-not $iconUri) {
+    try { $iconUri = (Get-ItemProperty -LiteralPath $AppKey -Name 'IconUri' -ErrorAction SilentlyContinue).IconUri } catch { }
+  }
+  if (-not $iconUri) { return $null }
+  $iconPath = [string]$iconUri
+  if ($iconPath.StartsWith('file:///')) {
+    try { $iconPath = ([System.Uri]$iconPath).LocalPath } catch { }
+  }
+  if (-not $iconPath) { return $null }
+  return [bool](Test-Path -LiteralPath $iconPath)
+}
+try {
+  $r.iconTargetExists = Get-IconTargetExists $Aumid $appKey
+} catch { $r.iconTargetExists = $null }
 
 # 4) Shell notification state (SHQueryUserNotificationState) -- best effort only.
 #    It is the only way to see quiet hours / focus assist, fullscreen D3D, presentation
@@ -268,10 +347,84 @@ try {
   $r.wscriptExists = [bool](Test-Path -LiteralPath (Join-Path $env:WINDIR 'System32\wscript.exe'))
 } catch { $r.wscriptExists = $null }
 
+# 5d) VBScript/WSH liveness. wscript.exe existing is not enough: WSH can be disabled
+#     by policy and vbscript.dll can be missing, in which case every toast button
+#     silently does nothing. Write a harmless probe .vbs, run it with a time limit,
+#     require exit code 0, then always delete it.
+try {
+  $r.vbsOk = $null
+  $r.wshDisabled = $null
+  $r.wshDisabledReason = $null
+  $wshReason = $null
+  $sysRoot = $env:SystemRoot
+  if (-not $sysRoot) { $sysRoot = 'C:\Windows' }
+  $wscriptExe = Join-Path $sysRoot 'System32\wscript.exe'
+  if (-not (Test-Path -LiteralPath (Join-Path $sysRoot 'System32\vbscript.dll'))) { $wshReason = 'vbscript.dll missing' }
+  if (-not $wshReason) {
+    foreach ($hive in @('HKLM:\SOFTWARE\Microsoft\Windows Script Host\Settings', 'HKCU:\SOFTWARE\Microsoft\Windows Script Host\Settings')) {
+      try {
+        if (Test-Path -LiteralPath $hive) {
+          $wshEnabled = (Get-ItemProperty -LiteralPath $hive -Name 'Enabled' -ErrorAction SilentlyContinue).Enabled
+          if ($null -ne $wshEnabled -and [int]$wshEnabled -eq 0) { $wshReason = 'WSH disabled by policy'; break }
+        }
+      } catch { }
+    }
+  }
+  if (-not $wshReason -and -not (Test-Path -LiteralPath $wscriptExe)) { $wshReason = 'wscript.exe missing' }
+  if (-not $wshReason -and $env:TEMP) {
+    $probeFile = Join-Path $env:TEMP ('dsh-wsh-probe-' + [guid]::NewGuid().ToString('N') + '.vbs')
+    try {
+      [System.IO.File]::WriteAllText($probeFile, "WScript.Quit 0`r`n", (New-Object System.Text.ASCIIEncoding))
+      $psi = New-Object System.Diagnostics.ProcessStartInfo
+      $psi.FileName = $wscriptExe
+      $psi.Arguments = '//B //Nologo "' + $probeFile + '"'
+      $psi.UseShellExecute = $false
+      $psi.CreateNoWindow = $true
+      $proc = [System.Diagnostics.Process]::Start($psi)
+      if ($null -eq $proc) {
+        $wshReason = 'vbs probe failed'
+      } else {
+        try {
+          if (-not $proc.WaitForExit(5000)) {
+            try { $proc.Kill() } catch { }
+            $wshReason = 'vbs probe timeout'
+          } elseif ($proc.ExitCode -ne 0) {
+            $wshReason = 'vbs probe exit ' + $proc.ExitCode
+          }
+        } finally {
+          try { $proc.Dispose() } catch { }
+        }
+      }
+    } catch {
+      $wshReason = 'vbs probe failed'
+    } finally {
+      try { Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue } catch { }
+    }
+    $r.vbsOk = [bool]($null -eq $wshReason)
+    $r.wshDisabled = [bool]($null -ne $wshReason)
+  } elseif (-not $wshReason) {
+    # No TEMP: the probe could not run at all. That is "unknown", NOT a policy
+    # failure - never claim WSH is disabled when we did not observe it.
+    $r.vbsOk = $null
+    $r.wshDisabled = $null
+  } else {
+    $r.vbsOk = $false
+    $r.wshDisabled = $true
+  }
+  $r.wshDisabledReason = $wshReason
+} catch {
+  $r.vbsOk = $null
+  $r.wshDisabled = $null
+  $r.wshDisabledReason = $null
+}
+
 # Always one line of valid JSON. If serialization ever hiccups, emit the full shape anyway
 # so the caller gets a parseable object with an error instead of nothing at all.
 try {
   $r | ConvertTo-Json -Compress -ErrorAction Stop
 } catch {
-  '{"aumid":"' + $Aumid + '","shortcut":null,"shortcutConflict":false,"setting":"Unknown","toastEnabled":null,"appEnabled":null,"appShowBanner":null,"globalToastsEnabled":null,"quns":null,"qunsName":null,"protocolCommand":null,"protocolOk":false,"protocolTargetExists":null,"dshOpenCommand":null,"dshOpenTargetExists":null,"wscriptExists":null,"psVersion":"","osBuild":null,"sessionName":null,"sessionId":null,"explorerInSession":false,"languageMode":null,"error":"json-serialize-failed"}'
+  # Hand-rolled JSON fallback: escape backslashes and quotes, then strip CR/LF/TAB,
+  # so a hostile -Aumid can never break the one-line-JSON contract.
+  $safeAumid = ([string]$Aumid) -replace '\\', '\\\\' -replace '"', '\"' -replace '[\r\n\t]', ' '
+  '{"aumid":"' + $safeAumid + '","shortcut":null,"shortcutConflict":false,"setting":"Unknown","settingSource":"unknown","toastEnabled":null,"appEnabled":null,"appShowBanner":null,"globalToastsEnabled":null,"iconTargetExists":null,"quns":null,"qunsName":null,"protocolCommand":null,"protocolOk":false,"protocolTargetExists":null,"dshOpenCommand":null,"dshOpenTargetExists":null,"wscriptExists":null,"vbsOk":null,"wshDisabled":null,"wshDisabledReason":null,"psVersion":"","osBuild":null,"sessionName":null,"sessionId":null,"explorerInSession":false,"languageMode":null,"error":"json-serialize-failed"}'
 }

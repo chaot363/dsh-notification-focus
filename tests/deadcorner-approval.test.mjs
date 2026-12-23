@@ -103,3 +103,14 @@ test('P2-2: asked 无 callId 且无 waiter 时不签拒绝票（不出死按钮�
   assert.ok(!String(toast.actionsXml).includes('op=reject'),
     '无可兑现 waiter 时不得签拒绝票：' + toast.actionsXml)
 })
+
+test('多实例归属：动作文件带其它实例 iid 时跳过且不删除；无 iid 保持旧行为', () => {
+  // 另一个实例写的动作文件：本实例既不处理也不删除（对方还要消费它）。
+  writeFileSync(actionFile, JSON.stringify({ v: 1, op: 'off', token: 'x'.repeat(16), iid: 'another-instance' }), 'utf8')
+  mod.__test.onAction()
+  assert.equal(existsSync(actionFile), true, '不是本实例的动作绝不删除')
+  // 旧 handler 不写 iid：向后兼容，照旧处理并删除（内容变化才会重新处理）。
+  writeFileSync(actionFile, JSON.stringify({ v: 1, op: 'off', token: 'x'.repeat(16) }), 'utf8')
+  mod.__test.onAction()
+  assert.equal(existsSync(actionFile), false, '无 iid 保持旧行为')
+})

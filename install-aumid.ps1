@@ -162,8 +162,17 @@ try {
     $typeSource = 'compile'
   }
 
-  $iconPath = Join-Path $PSScriptRoot 'assets\icon.ico'
-  if (-not (Test-Path -LiteralPath $iconPath)) { Stop-WithReason "找不到图标文件：$iconPath" }
+  $iconSource = Join-Path $PSScriptRoot 'assets\icon.ico'
+  if (-not (Test-Path -LiteralPath $iconSource)) { Stop-WithReason "找不到图标文件：$iconSource" }
+  # 升级后图标坏链（P2-3）：pnpm 会清理旧版本目录，IconUri/快捷方式不能指向插件目录本身。
+  # 复制到稳定的 %LOCALAPPDATA%\dsh-notification\icon.ico；目录不可写时退回插件目录路径。
+  $iconPath = $iconSource
+  try {
+    if (-not (Test-Path -LiteralPath $markerDir)) { New-Item -ItemType Directory -Path $markerDir -Force | Out-Null }
+    $stableIcon = Join-Path $markerDir 'icon.ico'
+    Copy-Item -LiteralPath $iconSource -Destination $stableIcon -Force -ErrorAction Stop
+    if (Test-Path -LiteralPath $stableIcon) { $iconPath = $stableIcon }
+  } catch { $iconPath = $iconSource }
 
   # 0) 读上次的安装标记（存在且格式坏了就忽略，继续按 AUMID 判断）
   $recorded = $null
@@ -207,8 +216,10 @@ try {
   New-ItemProperty -Path $key -Name 'IconUri' -Value $iconPath -PropertyType String -Force | Out-Null
 
   # 3) 建/覆盖快捷方式（只动上面选定的那一个路径）
+  # -Command exit：旧参数会留下一个隐藏的僵尸 powershell 进程（P2-1）。
+  # Create() 总是覆盖选定的 lnk，所以已存在的本插件旧快捷方式也会被升级成新参数。
   $target = "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
-  $arguments = '-NoProfile -WindowStyle Hidden'
+  $arguments = '-NoProfile -WindowStyle Hidden -Command exit'
   $res = [DshShortcut]::Create($lnk, $target, $arguments, $iconPath, $AUMID)
   if ($res -notlike 'OK*') { Stop-WithReason "创建快捷方式失败：$res" }
 

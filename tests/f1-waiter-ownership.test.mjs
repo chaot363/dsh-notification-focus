@@ -85,7 +85,8 @@ test('reject channel: A click only vetoes A, B waiter stays intact', async () =>
 })
 
 test('answerer-first waiter is linked to askedId without loss', async () => {
-  const wf = waterfall({ callId: 'early-F1', toolName: 'Bash', reason: 'x' })
+  // downstream 永不裁决：结果只可能来自点击（与同文件其它用例一致）。
+  const wf = waterfall({ callId: 'early-F1', toolName: 'Bash', reason: 'x' }, new Promise(() => {}))
   await tick()
   // asked 还没来：waiter 先按裸 callId 建
   fireAsked('askedEarly-F1', 'early-F1')

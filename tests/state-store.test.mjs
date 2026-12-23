@@ -209,6 +209,37 @@ test('write failure fails open and cleans temp', async () => {
   assert.ok(![...fs.files.keys()].some(k => k.includes('.tmp-')), 'temp cleaned')
 })
 
+// 10b. Windows 上 rename 覆盖可能被 AV/索引器短暂占用：EPERM/EBUSY/EACCES 短退避重试（Host 加固）
+test('rename transient failure (EPERM/EBUSY) retries with 20/60/150ms backoff', async () => {
+  const fs = createMemFs()
+  const orig = fs.rename.bind(fs)
+  const failures = [
+    Object.assign(new Error('locked by AV'), { code: 'EPERM' }),
+    Object.assign(new Error('busy'), { code: 'EBUSY' }),
+  ]
+  let calls = 0
+  fs.rename = async (...args) => {
+    calls += 1
+    if (failures.length) throw failures.shift()
+    return orig(...args)
+  }
+  const sleeps = []
+  const store = createStateStore({ fs, path, filePath: TARGET, now: () => 1000, sleep: async (ms) => { sleeps.push(ms) } })
+  assert.equal(await store.save({ enabled: true }), true)
+  assert.equal(calls, 3, '两次瞬态失败 + 一次成功')
+  assert.deepEqual(sleeps, [20, 60], '第一次 20ms、第二次 60ms')
+  assert.ok(fs.files.has(TARGET))
+})
+
+test('rename non-transient error is not retried (fail-open)', async () => {
+  const fs = createMemFs()
+  let calls = 0
+  fs.rename = async () => { calls += 1; throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }) }
+  const store = createStateStore({ fs, path, filePath: TARGET, now: () => 1000, sleep: async () => {} })
+  assert.equal(await store.save({ enabled: true }), false)
+  assert.equal(calls, 1, '非瞬态错误立即失败')
+})
+
 // 11. reset 恢复默认（文件不存在视为成功）
 test('reset deletes persisted file, idempotent', async () => {
   const fs = createMemFs()

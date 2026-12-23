@@ -29,7 +29,7 @@ function call(path, method) {
     const req = new EventEmitter()
     req.method = method
     req.headers = {}
-    const res = { statusCode: 200, setHeader() { }, writeHead(c) { this.statusCode = c }, end() { resolveOut(this.statusCode) } }
+    const res = { statusCode: 200, setHeader() { }, writeHead(c) { this.statusCode = c }, end(chunk) { resolveOut({ status: this.statusCode, body: String(chunk || '') }) } }
     handler(req, res)
     req.emit('data', Buffer.from('{}'))
     req.emit('end')
@@ -37,11 +37,18 @@ function call(path, method) {
 }
 
 test('test-notification route exists and rejects GET with 405', async () => {
-  assert.equal(await call('/api/dsh-notify/test', 'GET'), 405)
+  assert.equal((await call('/api/dsh-notify/test', 'GET')).status, 405)
 })
 
 test('test-notification route returns ok on POST', async () => {
-  assert.equal(await call('/api/dsh-notify/test', 'POST'), 200)
+  const r = await call('/api/dsh-notify/test', 'POST')
+  assert.equal(r.status, 200)
+  const j = JSON.parse(r.body)
+  assert.equal(typeof j.ok, 'boolean')
+  // issue #4：回执带 clickEnabled、探针 Setting 与本次投递解析 Setting（分开报告）
+  assert.equal(j.clickEnabled, process.env.DSH_NOTIFICATION_CLICK !== '0', '默认设置下 clickEnabled 应为 true')
+  assert.ok('probeSetting' in j, '回执要带探针 setting')
+  assert.ok('deliverySetting' in j, '回执要带本次投递解析 setting（无则 null）')
 })
 
 test('test-notification route is behind the auth fence', async () => {

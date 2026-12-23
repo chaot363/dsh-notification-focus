@@ -11,13 +11,10 @@
 //   1. 先按 UTF-8 解；输出里没有替换符 U+FFFD → 说明本来就是合法 UTF-8，直接用
 //      （脚本显式声明 UTF-8 输出时优先相信它）。
 //   2. 出现替换符 → 调用方显式传了代码页时优先按它解（US-3 P2 的确定性入口）；
-//      没传时先按 GBK 解（恢复原契约：中文 Windows 上 PowerShell 报错就是 GBK，
-//      且与宿主代码页无关）。
-//   3. GBK 解出替换符（字节根本不是 GBK）→ 再按系统 ANSI 代码页试一次；
-//      全部失败则返回 GBK 结果或 UTF-8 结果，绝不抛。
-// 注意（CI 事故，2026-12-11）：单字节代码页（CP1252 等）几乎永远解不坏出替换符，
-// 若让它在无参数时抢在 GBK 前面返回，GBK 字节会被解成一串拉丁乱码——所以无参数
-// 时系统代码页只能兜底、不能优先。
+//      没传时优先按系统真实 ANSI 代码页（ACP）解：非中文 Windows（932/1251/…）的
+//      本地化报错就是那个代码页，先试 GBK 会把它们解成一串无意义的汉字/假名。
+//   3. ACP 无效（读不到/无对应解码器）或解出替换符 → 兜底 GBK（中文机器最常见），
+//      仍失败则返回 GBK 结果或 UTF-8 结果，绝不抛。
 // 纯函数、无副作用：sbuffer 为空/非 Buffer 也安全（转成字符串而不是崩）。
 import { execFileSync } from 'node:child_process'
 
@@ -30,21 +27,30 @@ const ANSI_DECODER_LABELS = {
   65001: 'utf-8',
 }
 let cachedAcp
+// 读 ACP 失败（非 Windows / 被拦 / 瞬态错误）只短暂退避，不永久缓存失败结果：
+// 旧实现把一次失败定死成 0 缓存下来，之后整个进程都按 GBK 兜底。
+let acpRetryAt = 0
+const ACP_RETRY_MS = 60 * 1000
 function systemAnsiCodePage() {
   if (cachedAcp !== undefined) return cachedAcp
-  cachedAcp = 0
+  if (Date.now() < acpRetryAt) return 0
+  let acp = 0
   try {
     const reg = (process.env.SystemRoot || 'C:\\Windows') + '\\System32\\reg.exe'
-    const out = execFileSync(reg, ['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage', '/v', 'ACP'], { encoding: 'utf8', timeout: 2000 })
+    // windowsHide：不让 reg.exe 在用户屏幕上闪一个黑窗。
+    const out = execFileSync(reg, ['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage', '/v', 'ACP'], { encoding: 'utf8', timeout: 2000, windowsHide: true })
     const m = /ACP\s+REG_SZ\s+(\d+)/.exec(String(out))
-    if (m) cachedAcp = Number(m[1])
-  } catch { /* non-Windows / blocked: keep 0 */ }
-  return cachedAcp
+    if (m) acp = Number(m[1])
+  } catch { /* transient: do not cache */ }
+  if (acp > 0) cachedAcp = acp
+  else acpRetryAt = Date.now() + ACP_RETRY_MS
+  return acp
 }
 function tryDecode(label, buf) {
   try { return new TextDecoder(label).decode(buf) } catch { return null }
 }
-export function decodeBytes(buf, codePage) {
+// acpOverride 仅供测试注入系统代码页（生产调用方永远不传）。
+export function decodeBytes(buf, codePage, acpOverride) {
   if (buf === null || buf === undefined) return ''
   // TextDecoder 与 Buffer#toString 都接受 Uint8Array；非字节输入先降级成字符串，避免抛错。
   if (typeof buf === 'string') return buf
@@ -59,15 +65,13 @@ export function decodeBytes(buf, codePage) {
       if (s !== null && !s.includes('\uFFFD')) return s
     }
   } else {
-    const gbkFirst = tryDecode('gbk', buf)
-    if (gbkFirst !== null && !gbkFirst.includes('\uFFFD')) return gbkFirst
-    const cp = systemAnsiCodePage()
-    const label = ANSI_DECODER_LABELS[cp]
+    // 无显式代码页：优先系统真实 ACP，无效/仍含替换符才兜底 GBK。
+    const acp = Number(acpOverride) > 0 ? Number(acpOverride) : systemAnsiCodePage()
+    const label = ANSI_DECODER_LABELS[acp]
     if (label && label !== 'utf-8') {
       const s = tryDecode(label, buf)
       if (s !== null && !s.includes('\uFFFD')) return s
     }
-    return gbkFirst !== null ? gbkFirst : utf8
   }
   const gbk = tryDecode('gbk', buf)
   return gbk !== null ? gbk : utf8

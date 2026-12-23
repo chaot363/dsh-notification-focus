@@ -243,6 +243,66 @@ test('list returns a descending copy', async () => {
   assert.deepEqual(snapshot.map(i => i.title), ['newer', 'older'])
   snapshot.length = 0
   assert.equal(store.list().length, 2)
+  // 条目本身也是浅拷贝：改返回值的字段不能污染内部账本（Host 加固）
+  const again = store.list()
+  again[0].title = 'MUTATED'
+  assert.equal(store.list()[0].title, 'newer')
+})
+
+// 12b. result 字段（可选、向后兼容）：合法值往返；非法值读取/写入都丢弃
+test('result field is optional and back-compatible', async () => {
+  const fs = createMemFs()
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+  assert.equal(await store.add({ ts: NOW, kind: 'success', title: 'a', subtitle: '', result: 'delivered' }), true)
+  assert.equal(store.list()[0].result, 'delivered')
+  assert.equal((await store.load()).items[0].result, 'delivered')
+  // 非法 result：add 时丢弃（条目仍保留其它字段）
+  const store2 = mk()
+  assert.equal(await store2.add({ ts: NOW, kind: 'error', title: 'x', subtitle: '', result: 'pwned' }), true)
+  assert.equal('result' in store2.list()[0], false)
+  // 磁盘上已有的非法值也在读取时丢弃
+  const dirty = createMemFs({ [TARGET]: JSON.stringify({ v: 1, items: [{ ts: NOW, kind: 'error', title: 'x', subtitle: '', result: 'pwned' }] }) })
+  assert.equal((await createHistoryStore({ fs: dirty, path, filePath: TARGET, now: () => NOW }).load()).items[0].result, undefined)
+  // 旧文件没有 result → 照常读（向后兼容）
+  const legacy = createMemFs({ [TARGET]: JSON.stringify({ v: 1, items: [{ ts: NOW, kind: 'idle', title: 'x', subtitle: '' }] }) })
+  assert.equal((await createHistoryStore({ fs: legacy, path, filePath: TARGET, now: () => NOW }).load()).items[0].result, undefined)
+})
+
+// 12c. updateResult：投递结束后补录真实结果并落盘
+test('updateResult backfills the real delivery result', async () => {
+  const fs = createMemFs()
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+  assert.equal(await store.add({ ts: NOW, kind: 'success', title: 'a', subtitle: 'b', sessionId: 's1' }), true)
+  assert.equal('result' in store.list()[0], false, 'add 时还不知道结果')
+  assert.equal(await store.updateResult({ ts: NOW, kind: 'success', sessionId: 's1' }, 'delivered'), true)
+  assert.equal(store.list()[0].result, 'delivered')
+  assert.equal((await store.load()).items[0].result, 'delivered', '结果必须落盘')
+  // 非法结果 / 找不到条目 → false，不写盘
+  assert.equal(await store.updateResult({ ts: NOW, kind: 'success' }, 'bogus'), false)
+  assert.equal(await store.updateResult({ ts: NOW - 1, kind: 'success' }, 'failed'), false)
+  // 会话不匹配也不更新
+  assert.equal(await store.updateResult({ ts: NOW, kind: 'success', sessionId: 'other' }, 'failed'), false)
+  assert.equal(store.list()[0].result, 'delivered')
+  // 空串/非法 sessionId 与"没有 sessionId 的条目"同口径（复用 sanitize 规则，不会 '' vs undefined 失配）
+  assert.equal(await store.updateResult({ ts: NOW, kind: 'success', sessionId: '' }, 'timeout'), true)
+  assert.equal(store.list()[0].result, 'timeout')
+})
+
+// 12d. rename 瞬态失败短退避重试（Host 加固）
+test('rename transient failure retries before failing', async () => {
+  const fs = createMemFs()
+  const orig = fs.rename.bind(fs)
+  let calls = 0
+  fs.rename = async (...args) => {
+    calls += 1
+    if (calls === 1) throw Object.assign(new Error('locked by AV'), { code: 'EPERM' })
+    return orig(...args)
+  }
+  const sleeps = []
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW, sleep: async (ms) => { sleeps.push(ms) } })
+  assert.equal(await store.add({ ts: NOW, kind: 'success', title: 'a', subtitle: '' }), true)
+  assert.equal(calls, 2)
+  assert.deepEqual(sleeps, [20])
 })
 
 // 13. 默认路径可在仓库外，且 filePath 可注入

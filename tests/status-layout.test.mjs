@@ -126,3 +126,28 @@ test('task-32 宽度推演：548/566px 内容区下 zh/zh-Hant 保持同一行�
     }
   }
 })
+
+// ── WS3 精修：分区标题与行间距节奏 ─────────────────────────────────────────────
+test('WS3 精修 CSS：分区标题带分隔线/20px 上距、行 12px 节奏、标题行前的行不画重复分隔线、wrap 底部留白', () => {
+  const sec = ruleBody('.dshnotify-sec')
+  assert.match(sec, /margin-top:20px/)
+  assert.ok(sec.includes('border-bottom:.5px solid var(--dsw-alias-border-l3'), '分区标题要有细分隔线，实际：' + sec)
+  const row = ruleBody('.dshnotify-row')
+  assert.match(row, /padding:12px 0/, '行间距统一 12px')
+  assert.match(css, /\.dshnotify-row\+\.dshnotify-row\{margin-top:-12px\}/)
+  assert.ok(css.includes('.dshnotify-row:has(+.dshnotify-sec){border-bottom:none}'), '分区标题前的行不再画重复分隔线')
+  assert.match(ruleBody('.dshnotify-wrap'), /padding-bottom:16px/)
+})
+
+test('安装摘要横幅：独立 class 覆盖 -12px 贴边，上下留正常间距，普通行节奏不变', () => {
+  const banner = ruleBody('.dshnotify-row.dshnotify-install-banner')
+  assert.match(banner, /margin:12px 0/, '横幅上下都要 12px，不能被相邻行规则贴成 0')
+  assert.match(banner, /border-bottom:none/, '带底色的横幅内不再画行分隔线')
+  assert.match(ruleBody('.dshnotify-install-banner+.dshnotify-row'), /margin-top:12px/, '下一行也不能再被 -12px 拉回横幅上')
+  // 规则必须排在通用 .dshnotify-row+.dshnotify-row 之后，同 specificity 才能后来居上。
+  assert.ok(css.indexOf('.dshnotify-row.dshnotify-install-banner{') > css.indexOf('.dshnotify-row+.dshnotify-row{'))
+  assert.ok(client.includes("className: 'dshnotify-row dshnotify-install-banner'"), 'JSX 必须带独立 class')
+  // 其它行保持紧凑节奏。
+  assert.match(ruleBody('.dshnotify-row'), /padding:12px 0/)
+  assert.match(css, /\.dshnotify-row\+\.dshnotify-row\{margin-top:-12px\}/)
+})

@@ -104,19 +104,78 @@ test('pickIdentity: 指向别的程序的快捷方式不能当宿主身份', () 
 })
 
 test('pickIdentity: 多个快捷方式都指向当前程序时优先开始菜单', () => {
+  // 用不在 HOST_AUMID_HINTS 里的身份，确保这里测的是 scopeRank 本身
   const r = mod.pickIdentity({
     execPath: EXEC,
     shortcuts: [
-      shortcut({ scope: 'desktop', aumid: 'com.deepseek.desktop', name: 'Desktop.lnk' }),
-      shortcut({ scope: 'startmenu', aumid: 'com.deepseek.dsh', name: 'Start.lnk' }),
+      shortcut({ scope: 'desktop', aumid: 'dsh-desktop-a', name: 'Desktop.lnk' }),
+      shortcut({ scope: 'startmenu', aumid: 'dsh-desktop-z', name: 'Start.lnk' }),
     ],
     probes: [
-      { id: 'com.deepseek.desktop', setting: 'Enabled', registered: true },
-      { id: 'com.deepseek.dsh', setting: 'Enabled', registered: true },
+      { id: 'dsh-desktop-a', setting: 'Enabled', registered: true },
+      { id: 'dsh-desktop-z', setting: 'Enabled', registered: true },
     ],
   })
   assert.equal(r.mode, 'host')
-  assert.equal(r.aumid, 'com.deepseek.dsh')
+  assert.equal(r.aumid, 'dsh-desktop-z')
+})
+
+test('Issue #3：多个快捷方式指向同一 DSH exe 时永远选 electron.app.DeepSeek Harness，而不是僵尸 com.deepseek.dsh', () => {
+  const host = shortcut({ aumid: HOST, name: 'DeepSeek Harness.lnk' })
+  const legacy = shortcut({
+    aumid: 'com.deepseek.dsh',
+    name: 'DSH.lnk',
+    path: 'C:\\Users\\u\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\DSH.lnk',
+  })
+  const probes = [
+    { id: 'com.deepseek.dsh', setting: 'Enabled', registered: true },
+    { id: HOST, setting: 'Enabled', registered: true },
+  ]
+  for (const order of [[legacy, host], [host, legacy]]) {
+    const r = mod.pickIdentity({ execPath: EXEC, shortcuts: order, probes })
+    assert.equal(r.mode, 'host')
+    assert.equal(r.aumid, HOST, '枚举顺序 ' + order.map((s) => s.aumid).join(',') + ' 不能影响结果')
+  }
+})
+
+test('确定性排序：实际注册（registered=true）优先于未注册/未知', () => {
+  const host = shortcut({ aumid: HOST })
+  const legacy = shortcut({ aumid: 'com.deepseek.dsh', path: 'C:\\Users\\u\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\DSH.lnk' })
+  const r = mod.pickIdentity({
+    execPath: EXEC,
+    shortcuts: [host, legacy],
+    probes: [
+      { id: HOST, setting: 'Enabled', registered: null },
+      { id: 'com.deepseek.dsh', setting: 'Enabled', registered: true },
+    ],
+  })
+  assert.equal(r.aumid, 'com.deepseek.dsh', 'Get-StartApps 确认注册的身份优先（registered 是第一优先级）')
+})
+
+test('确定性排序：快捷方式 setting 为空串时不遮蔽探针的真实 setting', () => {
+  const r = mod.pickIdentity({
+    execPath: EXEC,
+    shortcuts: [
+      shortcut({ path: 'C:\\Start\\z.lnk', setting: '' }),
+      shortcut({ path: 'C:\\Start\\a.lnk', setting: 'DisabledForUser' }),
+    ],
+    probes: [{ id: HOST, setting: 'Enabled', registered: true }],
+  })
+  // z 的空串回落到探针 Enabled（优先级最高），而不是被当成"非 Enabled"
+  assert.equal(r.source, 'shortcut:C:\\Start\\z.lnk')
+})
+
+test('确定性排序：同一 AUMID 的重复快捷方式里 Setting=Enabled 优先', () => {
+  const r = mod.pickIdentity({
+    execPath: EXEC,
+    shortcuts: [
+      shortcut({ path: 'C:\\Start\\z.lnk', setting: 'Unknown' }),
+      shortcut({ path: 'C:\\Start\\a.lnk', setting: 'Enabled' }),
+    ],
+    probes: [{ id: HOST, setting: 'Unknown', registered: true }],
+  })
+  assert.equal(r.mode, 'host')
+  assert.equal(r.source, 'shortcut:C:\\Start\\a.lnk')
 })
 
 test('pickIdentity: 快捷方式里 AUMID 为空时跳过（不能拿空串去发通知）', () => {

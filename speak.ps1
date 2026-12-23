@@ -16,6 +16,8 @@
 param([switch]$List, [switch]$ListCulture)
 
 $ErrorActionPreference = 'Stop'
+# Voice names/cultures can be non-ASCII; keep stdout UTF-8 so the Host reads them intact.
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 function Decode-UE([string]$s) {
   if ([string]::IsNullOrEmpty($s)) { return '' }
@@ -29,7 +31,9 @@ try {
   $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
 
   if ($ListCulture) {
+    # Only voices Windows actually enabled: disabled ones cannot be selected for synthesis.
     foreach ($iv in $synth.GetInstalledVoices()) {
+      if (-not $iv.Enabled) { continue }
       [Console]::WriteLine($iv.VoiceInfo.Name + '|' + $iv.VoiceInfo.Culture.Name)
     }
     $synth.Dispose()
@@ -38,6 +42,7 @@ try {
 
   if ($List) {
     foreach ($iv in $synth.GetInstalledVoices()) {
+      if (-not $iv.Enabled) { continue }
       [Console]::WriteLine($iv.VoiceInfo.Name)
     }
     $synth.Dispose()

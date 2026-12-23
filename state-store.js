@@ -41,7 +41,10 @@ export const DEFAULT_STATE = Object.freeze({
   idleMs: 60 * 1000,
   approvalGraceMs: 6000,
   alwaysNotify: false,
-  clickEnabled: false,
+  // 点通知回到 DSH（issue #4 用户拍板 2026-12-23）：新用户默认开启。
+  // 旧配置里显式保存的 false 仍原样保留（validateState 只认 boolean，mergeDefaults 优先用文件值），
+  // 只有缺失字段才落到这里的 true；DSH_NOTIFICATION_CLICK=0 仍可在 env 层显式关闭。
+  clickEnabled: true,
   pauseButtons: false,
   approvalButtons: false,
   // 通知内"批准一次"是高级选项，默认关闭：默认只有导航/拒绝，没有授权按钮。
@@ -265,6 +268,9 @@ export function createStateStore(options = {}) {
     filePath,
     now = () => Date.now(),
     pid = process.pid,
+    // Windows 上 rename 覆盖目标时可能被 AV/索引器/另一个句柄短暂占用（EPERM/EBUSY/EACCES）：
+    // 短退避重试而不是直接失败丢设置。sleep 可注入，测试不必真的等。
+    sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   } = options
   const target = filePath || resolveDefaultPath(path, process.env, process.platform)
 
@@ -273,6 +279,20 @@ export function createStateStore(options = {}) {
   const renameFn = pickFn(fs, 'rename', 'renameSync')
   const mkdirFn = pickFn(fs, 'mkdir', 'mkdirSync')
   const unlinkFn = pickFn(fs, 'unlink', 'unlinkSync')
+
+  const RENAME_RETRY_DELAYS_MS = [20, 60, 150]
+  const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+  async function renameWithRetry(from, to) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await renameFn(from, to)
+      } catch (err) {
+        const code = String((err && err.code) || '')
+        if (attempt >= RENAME_RETRY_DELAYS_MS.length || !TRANSIENT_RENAME_CODES.has(code)) throw err
+        await sleep(RENAME_RETRY_DELAYS_MS[attempt])
+      }
+    }
+  }
 
   let seq = 0
   let queue = Promise.resolve() // 写入串行化：并发 save 不会互相踩踏
@@ -352,7 +372,7 @@ export function createStateStore(options = {}) {
         if (!writeFn || !renameFn) return false
         await ensureDir()
         await writeFn(tmp, json, { encoding: 'utf8', mode: 0o600, flush: true })
-        await renameFn(tmp, target)
+        await renameWithRetry(tmp, target)
         loadFailure = null // B10：成功写出完整配置 = 磁盘上已是合法文件，失败态解除
         return true
       } catch {

@@ -192,3 +192,23 @@ test('dark-mode P2: 两处硬编码警告色改为 warn-label token（保留原�
     )
   }
 })
+
+// ── WS3 精修：保存条状态化（成功绿点）、错误底改 color-mix、重试按钮靠右 ─────────────────
+test('WS3: 保存条错误底用 color-mix 与表面混合（sticky 不透字），成功态绿点，重试按钮靠右', () => {
+  const err = ruleBody(css, '.dshnotify-savebar-error')
+  assert.ok(
+    err.includes('color-mix(in srgb,var(--dsw-alias-state-error-primary,#c62828) 10%,var(--dsw-alias-bg-layer-2,#fff))'),
+    '错误底必须是与该表面混合的不透明色（半透明 rgba 会透出滚动文字），实际：' + err
+  )
+  const errBase = ruleBody(css, '.dshnotify-savebar-base.dshnotify-savebar-error')
+  assert.ok(
+    errBase.includes('color-mix(in srgb,var(--dsw-alias-state-error-primary,#c62828) 12%,var(--dsw-alias-bg-base,#fff))'),
+    '插件详情表面错误底同样按 bg-base 混合，实际：' + errBase
+  )
+  const retry = ruleBody(css, '.dshnotify-savebar-retry')
+  assert.ok(retry.includes('margin-left:auto'), '重试按钮必须靠右，实际：' + retry)
+  const saved = ruleBody(css, '.dshnotify-savebar[data-state="saved"]')
+  assert.ok(saved.includes('var(--dsw-alias-state-success-primary,'), '成功态边框走 success token，实际：' + saved)
+  const dot = ruleBody(css, '.dshnotify-savebar[data-state="saved"]::before')
+  assert.ok(dot.includes('width:6px') && dot.includes('border-radius:50%'), '成功态前置 6px 圆点，实际：' + dot)
+})

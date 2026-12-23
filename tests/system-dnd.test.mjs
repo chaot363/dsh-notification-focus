@@ -250,7 +250,7 @@ test('watcher: 子进程退出 → unknown + 退避后自动重启；有效行�
   ctx.watcher.start()
   assert.equal(ctx.calls.length, 1)
 
-  ctx.children[0].emit('exit', 1, null)
+  ctx.children[0].emit('close', 1, null)
   assert.equal(ctx.watcher.getState().ok, false)
   assert.equal(ctx.watcher.getState().active, null, '退出后缓存必须是 unknown（fail-open）')
   assert.equal(ctx.states.at(-1).active, null)
@@ -262,7 +262,7 @@ test('watcher: 子进程退出 → unknown + 退避后自动重启；有效行�
 
   // 重启后的子进程正常输出 → 失败计数清零；再退出仍会自动重启
   ctx.children[1].stdout.emit('data', VALID_LINE + '\n')
-  ctx.children[1].emit('exit', 1, null)
+  ctx.children[1].emit('close', 1, null)
   assert.equal(ctx.timers.pending(), 1)
   ctx.timers.runDue()
   assert.equal(ctx.calls.length, 3, '有效输出后失败计数清零，不提前放弃')
@@ -274,19 +274,19 @@ test('watcher: 连续失败后降级为低频重试（不永久放弃，保持 u
   ctx.watcher.start()
   assert.equal(ctx.calls.length, 1)
 
-  ctx.children[0].emit('exit', 1, null)
+  ctx.children[0].emit('close', 1, null)
   ctx.timers.runDue()
   assert.equal(ctx.calls.length, 2)
 
   ctx.children[1].emit('error', new Error('spawn EPERM'))
   assert.equal(ctx.timers.pending(), 1)
   // error 之后的 exit 不能重复计数（同一子进程只算一次失败）
-  ctx.children[1].emit('exit', 1, null)
+  ctx.children[1].emit('close', 1, null)
   assert.equal(ctx.timers.pending(), 1)
   ctx.timers.runDue()
   assert.equal(ctx.calls.length, 3)
 
-  ctx.children[2].emit('exit', 1, null)
+  ctx.children[2].emit('close', 1, null)
   assert.equal(ctx.timers.pending(), 1, '第 3 次连续失败后必须排低频重试（不永久放弃）')
   assert.equal(ctx.timers.list()[0].ms, 60000, '降级重试间隔应为 maxRestartDelayMs（默认 60s）')
   assert.equal(ctx.watcher.getState().active, null, '降级期间保持 unknown（fail-open）')
@@ -336,7 +336,7 @@ test('watcher: stop 幂等；杀掉存活子进程、取消重启定时器、之
   const ctx = makeWatcher()
   ctx.watcher.start()
   ctx.children[0].stdout.emit('data', VALID_LINE + '\n')
-  ctx.children[0].emit('exit', 1, null)
+  ctx.children[0].emit('close', 1, null)
   assert.equal(ctx.timers.pending(), 1)
   ctx.watcher.stop()
   assert.equal(ctx.timers.pending(), 0, 'stop 必须取消重启定时器')
@@ -401,7 +401,7 @@ test('watcher: 有效行持续到达时不误判 stale；stop 清理看门狗', 
 test('watcher: 重启退避期间 start() 不会双 spawn（红队 H-4）', () => {
   const ctx = makeWatcher()
   ctx.watcher.start()
-  ctx.children[0].emit('exit', 1, null)
+  ctx.children[0].emit('close', 1, null)
   assert.equal(ctx.timers.pending(), 1, '退出后应排一次重启')
   ctx.watcher.start()
   assert.equal(ctx.calls.length, 2, 'start 应立即补一个子进程')
@@ -415,6 +415,7 @@ test('watcher: 卡死子进程被 kill 后，迟到的 stdout 不得再被消费
   const ctx = makeWatcher({ staleAfterMs: 3000, nowMs: () => now })
   ctx.watcher.start()
   const child = ctx.children[0]
+  child.stdout.emit('data', VALID_LINE + '\n') // 先有有效行：启动宽限结束，回到正常 stale 判定
   now = 4000
   ctx.timers.runDue() // 看门狗判定卡死 → kill + handleFailure
   assert.equal(child.killed, true)
@@ -422,6 +423,63 @@ test('watcher: 卡死子进程被 kill 后，迟到的 stdout 不得再被消费
   child.stdout.emit('data', VALID_LINE + '\n')
   assert.equal(ctx.states.filter((s) => s.active === true).length, activeBefore, '迟到行不得改变状态')
   assert.equal(ctx.watcher.isRunning(), false, '此刻无子进程（重启定时器未跑）')
+  ctx.watcher.stop()
+})
+
+// ── 3c. Host 加固：启动宽限 / 失败原因透传 / ok:false 走退避 ────────────────
+test('watcher: 首行到达前至少 30s 启动宽限，不会把慢启动判成卡死', () => {
+  let now = 0
+  const ctx = makeWatcher({ staleAfterMs: 3000, nowMs: () => now })
+  ctx.watcher.start()
+  assert.equal(ctx.timers.list()[0].ms, 30000, '首行前看门狗间隔至少 30s')
+  now = 20000
+  ctx.timers.runDue()
+  assert.equal(ctx.children[0].killed, false, '20s 无输出不代表卡死（PowerShell 冷启动）')
+  // 有效行到达后恢复正常的 staleAfterMs 节奏
+  ctx.children[0].stdout.emit('data', VALID_LINE + '\n')
+  now = 22000 // 距最后一行 2s < 3s：不判卡死，但排期间隔回到 3000
+  ctx.timers.runDue()
+  assert.equal(ctx.children[0].killed, false)
+  assert.equal(ctx.timers.list()[0].ms, 3000, '首行之后回到 staleAfterMs=3000 排期')
+  ctx.watcher.stop()
+})
+
+test('watcher: 子进程退出把截断后的原因透传到 error（诊断可读）', () => {
+  const ctx = makeWatcher()
+  ctx.watcher.start()
+  ctx.children[0].stderr.emit('data', Buffer.from('boom detail'))
+  ctx.children[0].emit('close', 1, null)
+  const last = ctx.states.at(-1)
+  assert.equal(last.active, null)
+  assert.ok(String(last.error).includes('watch exited code=1'), 'error 必须带退出原因: ' + last.error)
+  assert.ok(String(last.error).includes('stderr=boom detail'), 'stderr 尾巴也要带上: ' + last.error)
+  assert.ok(String(last.error).length <= 160, 'error 必须截断: ' + String(last.error).length)
+  ctx.watcher.stop()
+})
+
+test('watcher: ok:false（如 add-type failed）不清零失败计数，达到上限杀探针并退避重启', () => {
+  const ctx = makeWatcher()
+  ctx.watcher.start()
+  const child = ctx.children[0]
+  const failLine = JSON.stringify({ ok: false, source: 'none', active: null, level: null, profile: null, error: 'add-type failed', at: 1 })
+  child.stdout.emit('data', failLine + '\n')
+  child.stdout.emit('data', failLine + '\n')
+  assert.equal(child.killed, false, '未到上限前不杀')
+  assert.equal(ctx.states.at(-1).ok, false)
+  assert.equal(ctx.states.at(-1).error, 'add-type failed', '探针错误要透传')
+  child.stdout.emit('data', failLine + '\n')
+  assert.equal(child.killed, true, '连续 3 次失败必须杀掉探针')
+  assert.equal(ctx.timers.pending(), 1, '必须走退避重启而不是清零计数')
+  // 达上限走 handleFailure 时：计数不双加（counted），且具体探针错误仍保留在 state.error 里
+  assert.ok(String(ctx.states.at(-1).error).includes('add-type failed'), '保留具体探针错误: ' + ctx.states.at(-1).error)
+  assert.ok(ctx.diags.some((d) => d.includes('consecutive=3')), '计数不能双加（应为 3，不是 4）: ' + ctx.diags.join(' | '))
+  assert.ok(!ctx.diags.some((d) => d.includes('consecutive=4')), '不得出现双加后的 4: ' + ctx.diags.join(' | '))
+  ctx.timers.runDue()
+  assert.equal(ctx.calls.length, 2, '退避后重新拉起')
+  // 之后一条成功行恢复计数
+  ctx.children[1].stdout.emit('data', VALID_LINE + '\n')
+  ctx.children[1].emit('close', 1, null)
+  assert.equal(ctx.timers.pending(), 1, '成功行清零后普通失败仍按正常退避')
   ctx.watcher.stop()
 })
 

@@ -2,7 +2,8 @@
 
 import { PACKS } from './i18n-packs.js'
 
-// 宿主侧权威词表（ESM）：键集须与 client.js 内嵌词表同步（tests/i18n-sync.test.mjs 把关）。
+// 宿主侧权威词表（ESM）：键集与 client.js 内嵌词表同口径维护（host 侧由 tests/i18n.test.mjs、
+// client 侧由 tests/i18n-client.test.mjs 分别把关；旧的 tests/i18n-sync.test.mjs 已不存在）。
 // zh/en 在此文件内；zh-Hant/ja/ru/ko 由 i18n-packs.js 的 PACKS 并入（P2），查找链自动回退 en。
 // 键命名用 host.* 前缀（宿主模板/TTS/审批按钮），与 client 的 ui.* 键不撞车。
 // 占位符语义与 DSH locale 服务一致：{name}（\w+），缺参保留占位，缺键回键本身。
@@ -224,6 +225,23 @@ const ZH = Object.freeze({
   'host.health.report.errorTail': '报错尾巴',
   'host.health.report.notDeliveredYet': '（还没真发过）',
   'host.health.report.consecutiveFailures': '连续失败',
+  // issue #4：插件设置/身份/最近点击摘要 + VBScript/协议命令脱敏 + 动态 issue 文案
+  'host.health.report.pluginSettings': '== 插件设置与最近动作 ==',
+  'host.health.report.clickEnabled': '点通知回到 DSH(clickEnabled)',
+  'host.health.report.approvalButtons': '审批按钮(approvalButtons)',
+  'host.health.report.approveEnabled': '批准一次(approveEnabled)',
+  'host.health.report.identity': '通知身份(identity)',
+  'host.health.report.lastClickAction': '最近点击动作(lastClickAction)',
+  'host.health.report.settingSource': 'Setting 来源(settingSource)',
+  'host.health.report.protocolCommand': 'dshnotify:// 命令(脱敏)',
+  'host.health.report.dshOpenCommand': 'dsh:// 命令(脱敏)',
+  'host.health.report.vbscript': 'VBScript',
+  'host.health.report.vbscriptEnabled': 'enabled',
+  'host.health.report.vbscriptDisabled': 'DISABLED（WSH 策略可能禁用了脚本引擎）',
+  'host.health.report.vbscriptUnknown': 'unknown',
+  'host.health.report.wshDisabledReason': '；原因: {reason}',
+  'host.health.report.issueTitleFeedback': '[自动诊断] 通知问题反馈',
+  'host.health.report.issueBodyHint': '请勾选/补充实际症状：不弹窗 / 点击弹窗未切到 DSH 窗口 / 审批按钮无反应 / 声音问题。',
   'host.health.report.issueTitle': '[自动诊断] 通知无法显示',
   // selfcheck.describeSelfCheck 状态行句子（P1 第二批）
   'host.selfcheck.appDisabled.text': 'Windows 已关闭本应用的通知，所以一条都不会弹',
@@ -451,6 +469,23 @@ const EN = Object.freeze({
   'host.health.report.errorTail': 'Error output tail',
   'host.health.report.notDeliveredYet': '(nothing actually sent yet)',
   'host.health.report.consecutiveFailures': 'Consecutive failures',
+  // issue #4: plugin settings/identity/last click summary + VBScript/protocol command redaction + dynamic issue text
+  'host.health.report.pluginSettings': '== Plugin settings and recent actions ==',
+  'host.health.report.clickEnabled': 'Click notification to return to DSH (clickEnabled)',
+  'host.health.report.approvalButtons': 'Approval buttons (approvalButtons)',
+  'host.health.report.approveEnabled': 'Approve once (approveEnabled)',
+  'host.health.report.identity': 'Notification identity (identity)',
+  'host.health.report.lastClickAction': 'Most recent click action (lastClickAction)',
+  'host.health.report.settingSource': 'Setting source (settingSource)',
+  'host.health.report.protocolCommand': 'dshnotify:// command (redacted)',
+  'host.health.report.dshOpenCommand': 'dsh:// command (redacted)',
+  'host.health.report.vbscript': 'VBScript',
+  'host.health.report.vbscriptEnabled': 'enabled',
+  'host.health.report.vbscriptDisabled': 'DISABLED (WSH policy may have blocked the script engine)',
+  'host.health.report.vbscriptUnknown': 'unknown',
+  'host.health.report.wshDisabledReason': '; reason: {reason}',
+  'host.health.report.issueTitleFeedback': '[Auto-diagnosis] Notification issue feedback',
+  'host.health.report.issueBodyHint': 'Please tick/fill in the actual symptom: no popup / clicking the popup does not switch to the DSH window / approval buttons do not respond / sound problem.',
   'host.health.report.issueTitle': '[Auto-diagnosis] Notifications cannot be displayed',
   'host.selfcheck.appDisabled.text': 'Windows has turned off notifications for this app, so nothing will pop up',
   'host.selfcheck.appDisabled.hint': 'Open "Settings → System → Notifications", find DSH, and turn the switch on; then click "Re-check"',

@@ -40,6 +40,7 @@ if ($loopApprox.ContainsKey($Sound)) {
     $p.Play()
     Start-Sleep -Milliseconds 2200
     $p.Stop()
+    $p.Dispose()
     exit 0
   } catch {
     exit 3

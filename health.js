@@ -79,6 +79,28 @@ export function parseSuppressedSetting(stderr) {
 }
 
 /**
+ * 诊断报告脱敏：把用户目录前缀（C:\Users\<name>、Documents and Settings\<name>、
+ * 以及本机 $USERPROFILE/$HOME 的实际值）替换成 <USERPROFILE>，绝不把个人用户名
+ * 带进可公开粘贴的 issue 正文。纯函数，不读文件、不发网络。
+ */
+export function scrubUserPaths(text) {
+  let s = String(text == null ? '' : text)
+  const profiles = []
+  try { if (process.env.USERPROFILE) profiles.push(process.env.USERPROFILE) } catch { /* ignore */ }
+  try { if (process.env.HOME) profiles.push(process.env.HOME) } catch { /* ignore */ }
+  for (const profile of profiles) {
+    if (!profile || profile.length < 4) continue
+    try {
+      const escaped = profile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      s = s.replace(new RegExp(escaped, 'gi'), '<USERPROFILE>')
+    } catch { /* ignore：非法正则绝不阻断报告 */ }
+  }
+  s = s.replace(/[A-Za-z]:[\\/]Users[\\/][^\\/"'\r\n\t]+/gi, '<USERPROFILE>')
+  s = s.replace(/[A-Za-z]:[\\/]Documents and Settings[\\/][^\\/"'\r\n\t]+/gi, '<USERPROFILE>')
+  return s.replace(/\s+/g, ' ').trim()
+}
+
+/**
  * F14：多段提示拼接分隔符按语体选择（中文/繁中/日文用全角分号；英文/俄文/韩文用半角分号+空格）。
  * 仅用于「原提示 + 新观察提示」这类并列短句，不改变各语言原提示本身的标点。
  */
@@ -407,12 +429,23 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     }
   }
   // wscript/VBScript 缺失或被策略禁用：toast 按钮点了没反应（US-3 P2）。
-  if (p.wscriptExists === false) {
-    return {
-      level: 'warn', code: 'wscript_missing',
-      title: th(locale, 'host.health.wscriptMissing.title'),
-      hint: th(locale, 'host.health.wscriptMissing.hint'),
-      actions: [],
+  // wscript.exe 存在不等于 VBScript 可用：企业策略可以只禁用 WSH 的 VBScript 引擎（vbsOk=false），
+  // 症状与缺 wscript 完全相同（按钮静默无效），所以两条信号并到同一分支。
+  if (p.wscriptExists === false || p.vbsOk === false) {
+    // 例外：WSH 不可用但协议已正常回退到 notify-action-handler.ps1（PowerShell 版处理器），
+    // 且目标存在、是当前版本时，按钮并不依赖 wscript/VBScript，不能再报 wscript_missing。
+    // 只有三项都明确为 true 才放行（null/undefined = 探针没证实，按原逻辑告警）。
+    const fellBackToPsHandler = p.protocolOk === true &&
+      p.protocolTargetExists === true &&
+      p.protocolTargetCurrent === true &&
+      /notify-action-handler\.ps1/i.test(String(p.protocolCommand || ''))
+    if (!fellBackToPsHandler) {
+      return {
+        level: 'warn', code: 'wscript_missing',
+        title: th(locale, 'host.health.wscriptMissing.title'),
+        hint: th(locale, 'host.health.wscriptMissing.hint'),
+        actions: [],
+      }
     }
   }
   // 安装时刚验证通过、进程又刚重启（还没有本进程的投递记录）：别一上来就报黄制造焦虑。
@@ -458,7 +491,7 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
 }
 
 /** 给「导出诊断」用的纯文本报告：不含通知正文、不含凭据、不含会话 id */
-export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, pluginVersion, failStreak, platform, nodeVersion, checkedAt, osBuild }, locale = 'zh') {
+export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, pluginVersion, failStreak, platform, nodeVersion, checkedAt, osBuild, settingsSummary, lastClickAction, identity }, locale = 'zh') {
   const lines = []
   // 中文是双宽字符，padEnd 按字符数会在终端里歪掉；直接 key: value 最稳
   const put = (k, v) => lines.push(String(k) + ': ' + String(v))
@@ -489,6 +522,8 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
   put(th(locale, 'host.health.report.checkedAt'), fmtTime(checkedAt || probe?.checkedAt))
   put(th(locale, 'host.health.report.shortcut'), probe?.shortcut ? 'yes' : 'NO')
   put(th(locale, 'host.health.report.systemSetting'), probe?.setting || 'Unknown')
+  // settingSource（WS4B 探针会提供）：Setting 是系统实时判定还是缓存，缺失时整行不输出（兼容旧探针）。
+  if (probe?.settingSource) put(th(locale, 'host.health.report.settingSource'), String(probe.settingSource).slice(0, 120))
   put(th(locale, 'host.health.report.masterSwitch'), probe?.toastEnabled === 0 ? 'OFF' : 'on/default')
   put(th(locale, 'host.health.report.appSwitch'), probe?.appEnabled === 0 ? 'OFF' : 'on/default')
   put(th(locale, 'host.health.report.protocolRegistered'), probe?.protocolOk ? 'yes' : 'NO')
@@ -502,7 +537,51 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
     : probe?.dshOpenTargetExists === false ? th(locale, 'host.health.report.dshTargetNo') : 'unknown')
   put(th(locale, 'host.health.report.wscriptAvailable'), probe?.wscriptExists === true ? 'yes'
     : probe?.wscriptExists === false ? th(locale, 'host.health.report.wscriptNo') : 'unknown')
+  // VBScript 永远输出一行（issue #4）：wscript.exe 在但 VBScript 引擎被策略禁用时同样是
+  // "按钮点了没反应"。非布尔（旧探针/未测）写 unknown；有 wshDisabledReason 时一并输出。
+  {
+    const vbs = probe?.vbsOk === true
+      ? th(locale, 'host.health.report.vbscriptEnabled')
+      : probe?.vbsOk === false
+        ? th(locale, 'host.health.report.vbscriptDisabled')
+        : th(locale, 'host.health.report.vbscriptUnknown')
+    const reason = probe?.wshDisabledReason
+      ? th(locale, 'host.health.report.wshDisabledReason', { reason: scrubUserPaths(probe.wshDisabledReason).slice(0, 160) })
+      : ''
+    put(th(locale, 'host.health.report.vbscript'), vbs + reason)
+  }
+  // AUMID 图标目标缺失：toast 标题栏图标空白 / 通知身份链不完整，selfcheck 会重注册修它。
+  if (probe?.iconTargetExists !== undefined && probe?.iconTargetExists !== null) {
+    put('icon target', probe.iconTargetExists === true ? 'yes'
+      : probe.iconTargetExists === false ? 'NO (AUMID icon missing; re-register identity)' : 'unknown')
+  }
+  // 协议命令摘要（issue #4）：只摘录并脱敏用户目录，绝不带个人用户名。
+  if (probe?.protocolCommand) {
+    put(th(locale, 'host.health.report.protocolCommand'), scrubUserPaths(probe.protocolCommand).slice(0, 300))
+  }
+  if (probe?.dshOpenCommand) {
+    put(th(locale, 'host.health.report.dshOpenCommand'), scrubUserPaths(probe.dshOpenCommand).slice(0, 300))
+  }
   put(th(locale, 'host.health.report.probeError'), localizeProbeError(probe?.error || '', locale))
+  lines.push('')
+  // 插件自身的开关与最近动作（issue #4 诊断盲区）：用户点通知没反应时，先分清是
+  // 开关关着、动作没被消费、还是令牌过期。只输出摘要，绝不含 sessionId/令牌/命令全文。
+  lines.push(th(locale, 'host.health.report.pluginSettings'))
+  const onOff = (v) => (v === true ? 'on' : v === false ? 'off' : 'unknown')
+  put(th(locale, 'host.health.report.clickEnabled'), onOff(settingsSummary?.clickEnabled))
+  put(th(locale, 'host.health.report.approvalButtons'), onOff(settingsSummary?.approvalButtons))
+  put(th(locale, 'host.health.report.approveEnabled'), onOff(settingsSummary?.approveEnabled))
+  {
+    const id = identity && typeof identity === 'object' ? identity : {}
+    put(th(locale, 'host.health.report.identity'),
+      'mode=' + (id.mode || 'unknown') +
+      ' source=' + (id.source ? scrubUserPaths(id.source) : '-') +
+      ' matched=' + (id.matched || 'none'))
+  }
+  put(th(locale, 'host.health.report.lastClickAction'),
+    lastClickAction && lastClickAction.event
+      ? String(lastClickAction.event).slice(0, 40) + ' @ ' + fmtTime(lastClickAction.at)
+      : 'none')
   lines.push('')
   // 系统抑制状态：这三项决定"通知进了通知中心但屏幕上没弹"。
   // 缺值一律写 not-set（不是 OFF）：没设过 = 用系统默认，不能当成"用户关掉了"。
@@ -514,6 +593,12 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
     ? 'not-set'
     : String(probe.quns) + ' ' + (probe.qunsName || describeQuns(probe.quns))
   put(th(locale, 'host.health.report.systemState'), qunsText)
+  // QUNS 2/3/4（忙碌/全屏/演示）只是信息性提示：实测本机空闲也会返回 2，
+  // 判定层刻意不用它们阻断，报告里也写明"非阻断"，避免用户误以为通知被它们挡住。
+  const qunsNum = qunsText === 'not-set' ? null : Number(probe.quns)
+  if (qunsNum === 2 || qunsNum === 3 || qunsNum === 4) {
+    lines.push('quns note: ' + qunsNum + ' (' + describeQuns(qunsNum) + ') is informational only; it does not block notifications')
+  }
   lines.push('')
   lines.push(th(locale, 'host.health.report.lastDelivery'))
   if (lastDelivery) {
@@ -534,21 +619,17 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
   return lines.join('\n')
 }
 /**
- * 首次安装后要不要主动真发一条验证？
- * 只在"这台机器还没主动验过"时做一次：装完就能知道通不通，而不是等用户某天发现不弹。
- * 失败也只做一次（marker 会记下），否则每次启动都弹一条失败通知，反而变成骚扰。
- */
-export function shouldRunFirstCheck(marker, { enabled = true, noToast = false } = {}) {
-  if (!enabled || noToast) return false
-  if (marker && marker.testedAt) return false
-  return true
-}
-/**
  * 生成"一键报错"的 GitHub issue 链接：把诊断摘要塞进 body，用户点一下就到作者仓库。
  * 不做任何网络上传——是否发出去由用户在浏览器里确认。
+ * health.level==='ok' 时用中性的"反馈"标题（不是"通知无法显示"），并在正文顶部
+ * 放一句症状引导（issue #4：全绿时也可能是点击/审批/声音问题）。
  */
-export function buildIssueUrl(text, repo = 'chaot363/dsh-notification-focus', locale = 'zh') {
-  const title = th(locale, 'host.health.report.issueTitle')
+export function buildIssueUrl(text, repo = 'chaot363/dsh-notification-focus', locale = 'zh', health = null) {
+  const title = th(locale, health && health.level === 'ok'
+    ? 'host.health.report.issueTitleFeedback'
+    : 'host.health.report.issueTitle')
+  const hint = th(locale, 'host.health.report.issueBodyHint')
   const clipped = String(text || '').slice(0, 6000)
-  return 'https://github.com/' + repo + '/issues/new?title=' + encodeURIComponent(title) + '&body=' + encodeURIComponent(clipped)
+  const body = hint ? hint + '\n\n' + clipped : clipped
+  return 'https://github.com/' + repo + '/issues/new?title=' + encodeURIComponent(title) + '&body=' + encodeURIComponent(body)
 }

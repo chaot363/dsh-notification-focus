@@ -42,6 +42,12 @@ function makeEl(tag) {
     },
     addEventListener(t, fn) { this.handlers[t] = fn },
     click() { return this.handlers.click && this.handlers.click() },
+    contains(node) {
+      if (!node) return false
+      if (node === this) return true
+      for (const c of this.children) { if (c && typeof c.contains === 'function' && c.contains(node)) return true }
+      return false
+    },
     querySelector(sel) {
       const m = /^\[([\w-]+)="([^"]+)"\]$/.exec(sel)
       if (!m) return null
@@ -68,6 +74,7 @@ function installDom() {
   const fakeDoc = {
     createElement: makeEl,
     body,
+    activeElement: null,
     execCommand: () => true,
     addEventListener: (type, fn) => listen('doc:' + type, fn),
     removeEventListener() {},
@@ -87,7 +94,7 @@ function installDom() {
   globalThis.setTimeout = (fn) => realSetTimeout(fn, 0) // 首屏延迟改成 0，测试不用等 2.5s
   return {
     body, store,
-    emit(target, type) { for (const fn of listeners.get(target + ':' + type) || []) fn() },
+    emit(target, type, ...args) { for (const fn of listeners.get(target + ':' + type) || []) fn(...args) },
     restore: () => { globalThis.setTimeout = realSetTimeout },
   }
 }
@@ -334,4 +341,93 @@ test('发送测试回执 check.health 仍为 error 时横幅更新标题并按 n
     assert.equal(banner.querySelector('[data-role="hint"]').textContent, '回执里的新提示：NO_TOAST 下不真发')
     dispose()
   } finally { dom.restore() }
+})
+
+// ── WS3：copyText 异步返回真实结果 / 横幅可访问性与 Escape / 语言切换重拉 ──────────────
+test('copyText：返回 Promise<boolean> 且按真实结果反馈，clipboard 失败自动回退 execCommand', async () => {
+  const dom = installDom()
+  try {
+    const copyText = new Function(extractFn('copyText') + '\nreturn copyText;')()
+    let execCalls = 0
+    document.execCommand = () => { execCalls += 1; return true }
+    // 1) clipboard 成功 → true，不触发回退
+    let out = await copyText('hello')
+    assert.equal(out, true)
+    assert.equal(execCalls, 0, 'clipboard 成功时不应回退')
+    // 2) clipboard reject → 自动回退，execCommand 成功 → true
+    Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: () => Promise.reject(new Error('denied')) } }, configurable: true })
+    out = await copyText('hello')
+    assert.equal(out, true)
+    assert.equal(execCalls, 1)
+    // 3) clipboard 同步抛错 + execCommand 失败 → false（旧实现永远返回 true）
+    Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: () => { throw new Error('boom') } } }, configurable: true })
+    document.execCommand = () => { execCalls += 1; return false }
+    out = await copyText('hello')
+    assert.equal(out, false, '失败必须如实返回 false')
+    // 4) 完全没有 clipboard → 直接回退
+    Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true })
+    document.execCommand = () => true
+    out = await copyText('hello')
+    assert.equal(out, true)
+  } finally { dom.restore() }
+})
+
+test('横幅可访问性：role=alert、关闭按钮有 aria-label，Escape 关闭并记住同类错误', async (t) => {
+  const dom = installDom()
+  try {
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ health: { level: 'error', code: 'esc_code', title: '标题', hint: '', actions: ['repair'] } }) })
+    const mount = buildMount()
+    const dispose = mount()
+    t.after(dispose)
+    await flush()
+    const banner = dom.body.children[0]
+    assert.ok(banner, '错误横幅必须挂出')
+    assert.equal(banner.attrs.role, 'alert', '横幅必须是 role=alert')
+    const closeBtn = banner.children[0].children[banner.children[0].children.length - 1]
+    assert.ok(closeBtn.attrs['aria-label'], '关闭按钮必须有 aria-label')
+    // 焦点不在横幅内（例如用户正在设置弹窗）：Escape 不得关闭桌面横幅
+    document.activeElement = dom.body
+    dom.emit('doc', 'keydown', { key: 'Escape' })
+    assert.equal(dom.body.children.length, 1, '焦点不在横幅内时 Escape 不得关闭横幅')
+    // 焦点在横幅内：Escape 关闭并记住同类错误
+    document.activeElement = banner
+    dom.emit('doc', 'keydown', { key: 'Escape' })
+    assert.equal(dom.body.children.length, 0, '焦点在横幅内时 Escape 应立即移除横幅')
+    assert.equal(dom.store.get('dsh-notification.banner.dismissed'), 'esc_code', 'Escape 与关闭按钮同语义：同类错误不再打扰')
+  } finally { dom.restore() }
+})
+
+test('语言切换：按新语言重建横幅，并立刻重拉一次 /status（Host 的 title/hint 跟随切换）', async (t) => {
+  const dom = installDom()
+  const listeners = new Set()
+  globalThis.uiLocaleListeners = listeners
+  try {
+    let title = '旧语言标题'
+    let statusCalls = 0
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/status')) {
+        statusCalls += 1
+        return { ok: true, json: async () => ({ health: { level: 'error', code: 'delivery_failed', title, hint: '提示', actions: ['repair'] } }) }
+      }
+      return { ok: true, json: async () => ({}) }
+    }
+    const mount = buildMount()
+    const dispose = mount()
+    t.after(dispose)
+    await flush()
+    const banner = dom.body.children[0]
+    assert.ok(banner, '错误横幅必须挂出')
+    assert.equal(banner.querySelector('[data-role="title"]').textContent, '旧语言标题')
+    assert.equal(listeners.size, 1, '必须注册语言监听')
+    title = '新语言标题'
+    for (const fn of listeners) fn()
+    await flush()
+    assert.ok(statusCalls >= 2, '切语言必须立刻重拉 /status，实际调用：' + statusCalls)
+    const after = dom.body.children[0]
+    assert.ok(after, '重建后横幅仍在')
+    assert.equal(after.querySelector('[data-role="title"]').textContent, '新语言标题', 'Host 返回的新语言标题必须被渲染')
+  } finally {
+    delete globalThis.uiLocaleListeners
+    dom.restore()
+  }
 })

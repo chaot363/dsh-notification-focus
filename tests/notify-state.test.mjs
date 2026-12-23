@@ -6,8 +6,9 @@
 process.env.DSH_NOTIFICATION_NO_TOAST = '1'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
 import { dirname, resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { evaluateHealth, QUNS_NAMES, describeQuns, ACTIONS } from '../health.js'
@@ -19,10 +20,10 @@ const src = readFileSync(script, 'utf8')
 // 宿主用 powershell.exe（5.1）；用绝对路径，避免 PATH 里被 pwsh 抢占
 const ps51 = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 const FIELDS = [
-  'aumid', 'shortcut', 'shortcutConflict', 'setting', 'toastEnabled', 'appEnabled',
-  'appShowBanner', 'globalToastsEnabled', 'quns', 'qunsName',
+  'aumid', 'shortcut', 'shortcutConflict', 'setting', 'settingSource', 'toastEnabled', 'appEnabled',
+  'appShowBanner', 'globalToastsEnabled', 'iconTargetExists', 'quns', 'qunsName',
   'protocolCommand', 'protocolOk', 'protocolTargetExists', 'dshOpenCommand', 'dshOpenTargetExists', 'wscriptExists', 'psVersion', 'osBuild', 'sessionName', 'sessionId',
-  'explorerInSession', 'languageMode', 'error',
+  'explorerInSession', 'languageMode', 'vbsOk', 'wshDisabled', 'wshDisabledReason', 'error',
 ]
 
 function runProbe(aumid) {
@@ -42,6 +43,15 @@ function runProbe(aumid) {
 
 const LIVE = runProbe('DshNotificationProbeTest')
 const liveSkip = () => (!LIVE.parsed ? 'powershell.exe 无法跑探针：' + (LIVE.error || 'no output') : '')
+
+// 从 .ps1 源码里取出一个顶层函数（以列 0 的 } 结束）：测试用 mock 命令执行真实函数体。
+function extractPsFunction(source, name) {
+  const start = source.indexOf('function ' + name)
+  assert.ok(start >= 0, 'notify-state.ps1 里找不到函数 ' + name)
+  const end = source.indexOf('\n}', start)
+  assert.ok(end > start, '函数 ' + name + ' 的结束括号找不到')
+  return source.slice(start, end + 2)
+}
 
 test('探针脚本是纯 ASCII 且没有 BOM（PS 5.1 的 GBK 解码坑）', () => {
   const bytes = readFileSync(script)
@@ -68,6 +78,19 @@ test('新增字段都从注册表读，且 ShowBanner / 全局开关读的是各
     'globalToastsEnabled 要读 Notifications\\Settings 根键（不带 AUMID）')
   // 没设过 = null，不能拿 0 当默认值
   assert.ok(/appShowBanner\s*=\s*\$null/.test(src) && /globalToastsEnabled\s*=\s*\$null/.test(src))
+})
+
+test('Issue #3：setting 首次读不到时 200ms 后重试一次，并透出 settingSource 来源', () => {
+  assert.ok(src.includes('for ($attempt = 0; $attempt -lt 2; $attempt++)'),
+    'setting 为 null/空串/异常时必须再尝试一次（共两次）')
+  assert.ok(src.includes('Start-Sleep -Milliseconds 200'), '重试前必须短暂等待 200ms')
+  assert.ok(src.includes("([string]$settingValue) -ne ''"), '空串也必须视为未取到并重试')
+  assert.ok(src.includes("settingSource = 'winrt'"), '有效枚举时必须标记 winrt')
+  assert.ok(src.includes("settingSource = 'registry'"), 'Unknown 且注册表明确关闭时标记 registry')
+  assert.ok(src.includes("settingSource = 'unknown'"), '无结论时必须标记 unknown')
+  // 注册表只解释来源，不能改写 setting 本身
+  assert.ok(!/\$r\.setting\s*=\s*\$r\.(toastEnabled|globalToastsEnabled)/.test(src))
+  assert.ok(src.includes('protocolCommand') && src.includes('dshOpenCommand'), '点击协议两条 command 必须继续透出')
 })
 
 test('SHQueryUserNotificationState 的 P/Invoke 必须是 out 参数（否则进程崩 0xC0000005）', () => {
@@ -111,11 +134,115 @@ test('协议目标文件校验：解析 command 里的路径并 Test-Path，失�
   assert.ok(src.includes('notify-action-(?:hidden\\.vbs|handler\\.ps1)'), '只校验本插件自己的处理程序路径')
 })
 
+test('VBS/WSH 探针：真跑一次无害 .vbs、限时、清理，并输出 vbsOk/wshDisabled', () => {
+  assert.ok(src.includes('vbsOk') && src.includes('wshDisabled'), '必须输出 vbsOk / wshDisabled')
+  assert.ok(src.includes("WScript.Quit 0"), '探针必须是极简无害的 WScript.Quit 0')
+  assert.ok(src.includes('WaitForExit(5000)'), '探针必须限时，不能挂住整个探针')
+  assert.ok(src.includes('Remove-Item -LiteralPath $probeFile'), '临时 .vbs 必须清理')
+  assert.ok(src.includes('vbscript.dll'), '必须检查 vbscript.dll 存在性')
+  assert.ok(src.includes("Windows Script Host\\Settings"), '必须读 HKLM/HKCU 的 WSH Enabled 策略')
+})
+
+test('图标目标探针：IconUri 指向的文件不存在时要能报出来', () => {
+  assert.ok(src.includes('iconTargetExists'), '必须输出 iconTargetExists')
+  assert.ok(src.includes("'IconUri'"), '必须读当前 AUMID 键的 IconUri')
+  assert.ok(src.includes('Test-Path -LiteralPath $iconPath'), '必须检测图标路径是否存在')
+})
+
+test('图标探针：主路径读 AppUserModelId 键（install-aumid.ps1 的写入处），Settings 只作兼容回退', () => {
+  const iPrimary = src.indexOf("'HKCU:\\Software\\Classes\\AppUserModelId\\' + $Aumid")
+  assert.ok(iPrimary >= 0, '主路径必须是 HKCU:\\Software\\Classes\\AppUserModelId\\<AUMID>')
+  const iFallback = src.indexOf('Get-ItemProperty -LiteralPath $AppKey -Name')
+  assert.ok(iFallback > iPrimary, 'Notifications\\Settings 的读取必须排在主路径之后（仅兼容旧安装）')
+})
+
+test('图标探针（mock 注册表）：从 AppUserModelId 读 IconUri 并正确输出 iconTargetExists', (t) => {
+  if (liveSkip()) { t.skip(liveSkip()); return }
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-notify-state-icon-'))
+  try {
+    const iconFile = join(dir, 'icon.ico')
+    const missingFile = join(dir, 'gone.ico')
+    writeFileSync(iconFile, 'x')
+    const fn = extractPsFunction(src, 'Get-IconTargetExists')
+    const q = (s) => "'" + String(s).replace(/'/g, "''") + "'"
+    const fileUri = 'file:///' + iconFile.replace(/\\/g, '/')
+    const harness = [
+      '$ErrorActionPreference = "Continue"',
+      '# 只 mock 探针函数会调用的两个命令：绝不触碰真实 HKCU 注册表。',
+      'function Get-ItemProperty {',
+      '  param([string]$LiteralPath, [string]$Name, $ErrorAction)',
+      '  if ($Name -ne "IconUri") { return $null }',
+      '  if ($LiteralPath -like "*AppUserModelId*") {',
+      '    if ($env:MOCK_PRIMARY) { return [pscustomobject]@{ IconUri = $env:MOCK_PRIMARY } }',
+      '  } elseif ($LiteralPath -like "*Notifications\\Settings*") {',
+      '    if ($env:MOCK_FALLBACK) { return [pscustomobject]@{ IconUri = $env:MOCK_FALLBACK } }',
+      '  }',
+      '  return $null',
+      '}',
+      'function Test-Path { param([string]$LiteralPath) return ($LiteralPath -eq $env:MOCK_EXISTING) }',
+      fn,
+      '$appKey = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\MockAumid"',
+      '$env:MOCK_EXISTING = ' + q(iconFile),
+      '$out = [ordered]@{}',
+      '$env:MOCK_PRIMARY = ' + q(iconFile) + '; $env:MOCK_FALLBACK = ""',
+      '$out.primaryExists = Get-IconTargetExists "MockAumid" $appKey',
+      '$env:MOCK_PRIMARY = ""; $env:MOCK_FALLBACK = ' + q(iconFile),
+      '$out.fallbackOnly = Get-IconTargetExists "MockAumid" $appKey',
+      '$env:MOCK_PRIMARY = ' + q(missingFile) + '; $env:MOCK_FALLBACK = ' + q(iconFile),
+      '$out.primaryMissing = Get-IconTargetExists "MockAumid" $appKey',
+      '$env:MOCK_PRIMARY = ""; $env:MOCK_FALLBACK = ""',
+      '$out.none = Get-IconTargetExists "MockAumid" $appKey',
+      '$env:MOCK_PRIMARY = ' + q(fileUri) + '; $env:MOCK_FALLBACK = ""',
+      '$out.fileUri = Get-IconTargetExists "MockAumid" $appKey',
+      '$out | ConvertTo-Json -Compress',
+    ].join('\r\n')
+    const harnessPath = join(dir, 'icon-probe-mock.ps1')
+    writeFileSync(harnessPath, harness, 'utf8')
+    const run = spawnSync(ps51, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harnessPath], { encoding: 'utf8', timeout: 60000 })
+    let parsed = null
+    try { parsed = JSON.parse(String(run.stdout || '').trim()) } catch { parsed = null }
+    assert.ok(parsed, 'mock harness 必须输出一行 JSON，实际 stdout=' + JSON.stringify(String(run.stdout || '').slice(0, 300)) + ' stderr=' + JSON.stringify(String(run.stderr || '').slice(0, 300)))
+    assert.equal(parsed.primaryExists, true, '主键 IconUri 指向存在的文件 → true')
+    assert.equal(parsed.fallbackOnly, true, '主键没有 IconUri 时兼容回退仍生效')
+    assert.equal(parsed.primaryMissing, false, '主键有值（哪怕文件没了）就不得回退到兼容键')
+    assert.equal(parsed.none, null, '两处都没有 IconUri → null（未知，不是 false）')
+    assert.equal(parsed.fileUri, true, 'file:/// URI 必须先转成本地路径再检测')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('探针细节回归：注册表路径用 LiteralPath、快速路径覆盖开始菜单子目录、兜底 JSON 过滤控制字符', () => {
+  assert.ok(!src.includes('-not (Test-Path $path)'), 'Get-RegValue 必须用 Test-Path -LiteralPath')
+  assert.ok(src.includes('-not (Test-Path -LiteralPath $path)'))
+  assert.ok(src.includes('Get-ChildItem -LiteralPath $d -Directory'), '快速路径必须覆盖开始菜单子目录')
+  assert.ok(src.includes("'[\\r\\n\\t]'"), '兜底 JSON 拼接必须过滤 CR/LF/TAB')
+  assert.ok(src.includes("-replace '\"', '\\\"'"), '兜底 JSON 拼接必须转义引号')
+  assert.ok(src.includes("-replace '\\\\', '\\\\\\\\'"), '兜底 JSON 拼接必须转义反斜杠')
+  assert.ok(src.includes('$proc.Dispose()'), '探针进程对象必须 Dispose')
+  // TEMP 缺失 = 探针没跑成 = 未知：vbsOk 与 wshDisabled 都必须是 null，绝不能断言被禁用。
+  assert.ok(!src.includes('$r.wshDisabled = $false'), 'TEMP 缺失时不能断言 WSH 被禁用（未知≠禁用）')
+  assert.match(src, /\$r\.vbsOk = \$null\s*\r?\n\s*\$r\.wshDisabled = \$null/, 'TEMP 缺失时 vbsOk 与 wshDisabled 同为 null（语义一致）')
+})
+
 test('真跑一次：新字段取值类型合理，quns 与枚举表自洽', (t) => {
   if (liveSkip()) { t.skip(liveSkip()); return }
   const j = LIVE.parsed
   for (const key of ['appShowBanner', 'globalToastsEnabled']) {
     assert.ok(j[key] === null || j[key] === 0 || j[key] === 1, key + ' 只能是 null/0/1，实际 ' + JSON.stringify(j[key]))
+  }
+  for (const key of ['vbsOk', 'wshDisabled', 'iconTargetExists']) {
+    assert.ok(j[key] === null || typeof j[key] === 'boolean', key + ' 只能是 null/boolean，实际 ' + JSON.stringify(j[key]))
+  }
+  if (j.vbsOk === true) assert.equal(j.wshDisabled, false, 'vbsOk=true 时 wshDisabled 必须为 false')
+  // settingSource 必须与 setting/注册表取值自洽（只是来源标注，不改写 setting）
+  assert.ok(['winrt', 'registry', 'unknown'].includes(j.settingSource), 'settingSource 只能是三值之一，实际 ' + JSON.stringify(j.settingSource))
+  if (['Enabled', 'DisabledForApplication', 'DisabledForUser', 'DisabledByGroupPolicy', 'DisabledByManifest'].includes(j.setting)) {
+    assert.equal(j.settingSource, 'winrt')
+  }
+  if (j.setting === 'Unknown') {
+    const regOff = String(j.toastEnabled) === '0' || String(j.globalToastsEnabled) === '0'
+    assert.equal(j.settingSource, regOff ? 'registry' : 'unknown')
   }
   if (j.quns !== null) {
     assert.equal(Number.isInteger(j.quns), true, 'quns 必须是整数')

@@ -65,12 +65,15 @@ export function decideRepairs(state) {
   // MANIFEST 禁用与"未来新增的未知枚举"同理：重注册身份是我们唯一能做的动作，不能当成死路。
   const repairableSystemSetting = setting === NOTIFICATION_SETTINGS.DISABLED_BY_MANIFEST
     || !isKnownSetting(setting)
-  const needsAumid = !hasShortcut || setting === 'NoIdentity' || repairableSystemSetting
+  // AUMID 图标目标缺失：通知身份链不完整（标题栏图标空白、部分系统版本直接丢弃通知）。
+  // 修它的动作就是重跑 install-aumid.ps1，所以并进 needsAumid。
+  const iconMissing = s.iconTargetExists === false
+  const needsAumid = !hasShortcut || setting === 'NoIdentity' || repairableSystemSetting || iconMissing
   // needsAumid 的成因（2026-11-30 复核 V2）：'system' = 系统持续拒绝（manifest/未知枚举），
   // 再注册不会变好，调用方要据此做"每进程只自动尝试一次"的护栏，避免每个 TTL 反复写注册表。
   const needsAumidReason = repairableSystemSetting
     ? 'system'
-    : setting === 'NoIdentity' ? 'no-identity' : (hasShortcut ? '' : 'missing')
+    : setting === 'NoIdentity' ? 'no-identity' : iconMissing ? 'icon-missing' : (hasShortcut ? '' : 'missing')
   // 协议文件已经被删/被搬走时，"字符串还匹配"不算数：必须重注册（否则点正文永远无反应还判绿）
   const needsProtocol = !s.protocolOk || s.protocolTargetExists === false || s.protocolTargetCurrent === false
   // NoIdentity = 还没注册过身份（CreateToastNotifier 返回 null），正是我们要自动补的情况

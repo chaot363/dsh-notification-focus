@@ -37,20 +37,29 @@ $ValidMinutes = @('10', '30', '60', '120', '720')
 $KeyPattern = '^[A-Za-z0-9_.:-]{1,200}$'
 $ToolNamePattern = '^[A-Za-z0-9_.-]{1,80}$'
 $ArgsHashPattern = '^[a-f0-9]{16}$'
+# %TEMP% is the mailbox location; without it there is nowhere safe to write.
+if ([string]::IsNullOrWhiteSpace($env:TEMP)) { exit 0 }
 $ActionFile = Join-Path $env:TEMP 'dsh-notify-action.json'
 $TempFile = $ActionFile + '.tmp.' + $PID
 
+# Duplicate keys are ambiguous (which one wins?): reject the whole URL instead of
+# silently taking the first. The flag is checked once after all values are parsed.
+$script:QueryDuplicate = $false
 function Get-QueryValue {
   param([string]$Query, [string]$Key)
+  $found = $null
+  $count = 0
   foreach ($pair in ($Query -split '&')) {
     if (-not $pair) { continue }
     $idx = $pair.IndexOf('=')
     if ($idx -lt 0) { continue }
     if ($pair.Substring(0, $idx) -ne $Key) { continue }
+    $count++
+    if ($count -gt 1) { $script:QueryDuplicate = $true; return $null }
     $raw = $pair.Substring($idx + 1)
-    try { return [System.Uri]::UnescapeDataString($raw) } catch { return '' }
+    try { $found = [System.Uri]::UnescapeDataString($raw) } catch { $found = '' }
   }
-  return $null
+  return $found
 }
 
 $Url = ''
@@ -73,6 +82,10 @@ $cRaw = Get-QueryValue $query 'c'
 $sRaw = Get-QueryValue $query 's'
 $nRaw = Get-QueryValue $query 'n'
 $hRaw = Get-QueryValue $query 'h'
+$iidRaw = Get-QueryValue $query 'iid'
+
+# Any key that appeared more than once is a malformed/forged URL: drop it silently.
+if ($script:QueryDuplicate) { exit 0 }
 
 if (-not ($ValidOps -contains $op)) { exit 0 }
 if (-not $token) { exit 0 }
@@ -116,6 +129,12 @@ $toolName = $null
 if ($nRaw) { $toolName = $nRaw }
 $argsHash = $null
 if ($hRaw) { $argsHash = $hRaw }
+# Optional instance id: only passed through when it matches the safe whitelist.
+$iid = $null
+if ($iidRaw) {
+  if ($iidRaw -notmatch '^[A-Za-z0-9_.-]{1,64}$') { exit 0 }
+  $iid = $iidRaw
+}
 
 # off/on are written as their own op with minutes=null; the plugin maps them to
 # enabled=false / enabled=true. Persisting 'off' across restarts requires the
@@ -130,26 +149,51 @@ $payload = [ordered]@{
   sessionId = $sessionId
   toolName = $toolName
   argsHash = $argsHash
+  iid = $iid
   ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 }
 $json = $payload | ConvertTo-Json -Compress
 
+$written = $false
 try {
   [System.IO.File]::WriteAllText($TempFile, $json, (New-Object System.Text.UTF8Encoding($false)))
   # Single-slot mailbox: if the previous click has not been consumed by the Host yet,
   # wait briefly before overwriting it, otherwise the earlier action is lost (C1-1).
   $deadline = (Get-Date).AddSeconds(3)
   while ((Test-Path -LiteralPath $ActionFile) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 100 }
-  Move-Item -LiteralPath $TempFile -Destination $ActionFile -Force
+  # Atomic swap when the slot already exists (File.Replace is a single rename);
+  # Move-Item -Force covers the empty-slot / race-with-Host case.
+  $placed = $false
+  if ([System.IO.File]::Exists($ActionFile)) {
+    try { [System.IO.File]::Replace($TempFile, $ActionFile, $null); $placed = $true } catch { $placed = $false }
+  }
+  if (-not $placed) { Move-Item -LiteralPath $TempFile -Destination $ActionFile -Force }
+  $written = $true
 } catch {
-  try { Remove-Item -LiteralPath $TempFile -Force -ErrorAction SilentlyContinue } catch { }
-  exit 0
+  $written = $false
+} finally {
+  # The temp file must never survive, whatever happened above.
+  try { if (Test-Path -LiteralPath $TempFile) { Remove-Item -LiteralPath $TempFile -Force -ErrorAction SilentlyContinue } } catch { }
 }
 
-# op=open: the action file only queues a session target; DSH's own dsh://open
-# protocol is what brings the window to the foreground. Fixed literal, never
-# built from the URL. No registry write, no console window.
-if ($op -eq 'open') {
-  try { Start-Process -FilePath 'dsh://open' -ErrorAction SilentlyContinue } catch { }
+# op=open: only after every parameter passed and the action file was written.
+# The action file only queues a session target; DSH's own dsh://open protocol is
+# what brings the window to the foreground. Fixed literal, never built from the
+# URL. No registry write, no console window.
+if ($written -and $op -eq 'open') {
+  try {
+    Start-Process -FilePath 'dsh://open' -ErrorAction Stop
+  } catch {
+    # Never show a window or simulate input; leave one line in the action log so a
+    # failed focus attempt is diagnosable instead of vanishing without trace.
+    try {
+      $diagLog = Join-Path $env:TEMP 'dsh-notification-action-diag.log'
+      # One line per entry: fold CR/LF, cap the message, end with a bare LF.
+      $diagMsg = ([string]$_.Exception.Message) -replace '[\r\n]+', ' '
+      if ($diagMsg.Length -gt 200) { $diagMsg = $diagMsg.Substring(0, 200) }
+      $diagLine = '[' + [DateTimeOffset]::UtcNow.ToString('o') + '] handler: dsh://open failed: ' + $diagMsg + "`n"
+      [System.IO.File]::AppendAllText($diagLog, $diagLine, (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+  }
 }
 exit 0

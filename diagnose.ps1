@@ -10,10 +10,10 @@
 # 否则会被拆成两个参数、只拿到 electron.app.DeepSeek）：
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File <本文件> -Aumid "electron.app.DeepSeek Harness"
 #
-# 它只读系统状态，唯一的写操作是：在脚本旁边生成一个 dsh-notification-diag-*.txt。
+# 它只读系统状态，唯一的写操作是：生成 %TEMP%\dsh-notify-diagnose.txt（可用 -OutFile 覆盖）。
 # 不发网络请求、不读凭据、不改注册表（发测试通知只是调用系统 API，不写注册表）。
 
-param([switch]$NoToast, [string]$Aumid = '')
+param([switch]$NoToast, [string]$Aumid = '', [string]$OutFile = '')
 
 $ErrorActionPreference = 'Continue'
 # $Aumid（大小写不敏感，即 $AUMID）来自 -Aumid 参数；为空时在第 3 节按
@@ -22,7 +22,32 @@ $ErrorActionPreference = 'Continue'
 $AumidSource = ''
 $script:Lines = New-Object System.Collections.ArrayList
 
-function Say([string]$text) { [void]$script:Lines.Add($text); Write-Host $text }
+# ---- 脱敏：报告是要复制去发帖的 -------------------------------------------
+# 遮蔽用户名、主机名、用户目录前缀和日志里的 sessionId；路径本身仍可读。
+$script:MaskUser = [Environment]::UserName
+$script:MaskHost = [Environment]::MachineName
+$script:MaskProfile = $env:USERPROFILE
+function Mask-Text([string]$text) {
+  $t = [string]$text
+  try {
+    if ($script:MaskProfile) { $t = [regex]::Replace($t, [regex]::Escape($script:MaskProfile), '<USERPROFILE>', 'IgnoreCase') }
+    $t = [regex]::Replace($t, 'C:[\\/]Users[\\/][^\\/\s"'']+', '<USERPROFILE>', 'IgnoreCase')
+    # 词边界 + 最短长度：用户名可能恰好是某个字段名的一部分（如 appEnabled 里的 "app"），
+    # 无边界全局替换会把正常字段改花。长度 <3 的名字太容易误伤，宁可不遮。
+    if ($script:MaskUser -and $script:MaskUser.Length -ge 3) {
+      $t = [regex]::Replace($t, '(?<![A-Za-z0-9_])' + [regex]::Escape($script:MaskUser) + '(?![A-Za-z0-9_])', '<USER>', 'IgnoreCase')
+    }
+    if ($script:MaskHost) { $t = [regex]::Replace($t, [regex]::Escape($script:MaskHost), '<HOST>', 'IgnoreCase') }
+    $t = [regex]::Replace($t, '(?i)session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', 'session-<ID>')
+    $t = [regex]::Replace($t, '(?i)(sessionId\s*[:=]\s*)[0-9A-Za-z_-]{8,}', '${1}<ID>')
+  } catch { }
+  return $t
+}
+function Say([string]$text) {
+  $safe = Mask-Text $text
+  [void]$script:Lines.Add($safe)
+  Write-Host $safe
+}
 function Section([string]$title) { Say ''; Say ('===== ' + $title + ' =====') }
 function KV([string]$k, $v) { Say (('{0,-22} {1}' -f ($k + ':'), [string]$v)) }
 
@@ -33,6 +58,35 @@ function Get-RegValue([string]$path, [string]$name) {
     return $item.$name
   } catch { return '(未设置)' }
 }
+
+# 递归枚举 *.lnk，但不跟随目录联接/reparse point（桌面上的 junction 曾让扫描慢 7 秒），
+# 并跳过 Startup（自启动项，不是注册应用）。与 resolve-identity.ps1 的 Get-LnkFiles 同一策略。
+function Get-LnkFiles([string]$root) {
+  $out = New-Object System.Collections.ArrayList
+  if (-not (Test-Path -LiteralPath $root)) { return $out }
+  $stack = New-Object System.Collections.Stack
+  $stack.Push($root)
+  while ($stack.Count -gt 0) {
+    $cur = [string]$stack.Pop()
+    try {
+      foreach ($f in [System.IO.Directory]::EnumerateFiles($cur, '*.lnk')) { [void]$out.Add($f) }
+    } catch { }
+    try {
+      foreach ($sub in [System.IO.Directory]::EnumerateDirectories($cur)) {
+        try {
+          if ((Split-Path -Leaf $sub) -ieq 'Startup') { continue }
+          $attr = [System.IO.File]::GetAttributes($sub)
+          if (($attr -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+        } catch { continue }
+        $stack.Push($sub)
+      }
+    } catch { }
+  }
+  return $out
+}
+
+# 报告头：提醒用户发送前再检查一遍（自动脱敏不能保证覆盖所有敏感信息）。
+Say '# 隐私提示：本报告会自动遮蔽用户名/主机名/用户目录/sessionId；发送前请再人工检查一遍。'
 
 Section '1. 环境'
 KV '采集时间' (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')
@@ -93,14 +147,15 @@ try {
   $shell = New-Object -ComObject Shell.Application
   foreach ($dir in $startMenus) {
     if (-not (Test-Path $dir)) { continue }
-    # -Recurse（2026-11-30 用户模拟复核 P1-6）：快捷方式可能在子目录里
+    # 递归（2026-11-30 用户模拟复核 P1-6）：快捷方式可能在子目录里
     # （例如 Programs\DeepSeek Harness\），非递归扫描会把正常用户误报成"身份未注册"，
     # 再把人引去跑 install-aumid.ps1、多注册一个身份。notify-state.ps1 也是递归的。
-    Get-ChildItem $dir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+    # Get-LnkFiles 安全遍历：不跟随 junction/reparse point。
+    foreach ($f in (Get-LnkFiles $dir)) {
       try {
-        $item = $shell.Namespace($_.DirectoryName).ParseName($_.Name)
+        $item = $shell.Namespace((Split-Path -Parent $f)).ParseName((Split-Path -Leaf $f))
         $id = $item.ExtendedProperty('System.AppUserModel.ID')
-        if ($id) { $hits += [pscustomobject]@{ File = $_.FullName; AppId = $id } }
+        if ($id) { $hits += [pscustomobject]@{ File = $f; AppId = $id } }
       } catch { }
     }
   }
@@ -170,7 +225,7 @@ $notifier = $null
 try {
   [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
   [void][Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime]
-  [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+  [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime]
   $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($AUMID)
   KV 'Setting' ($notifier.Setting.ToString())
   if ($notifier.Setting.ToString() -ne 'Enabled') {
@@ -248,7 +303,7 @@ if (Test-Path $historyFile) {
     Say ('  条数: ' + @($items).Count)
     # 只打时间与类型、不打标题：诊断输出是要复制去发帖的，会话标题可能含敏感信息（与插件自有诊断报告同一口径）
     @($items) | Select-Object -First 3 | ForEach-Object { Say ('  ' + $_.ts + '  ' + $_.kind) }
-  } catch { Say '  解析失败: ' + $_.Exception.Message }
+  } catch { Say ('  解析失败: ' + $_.Exception.Message) }
 } else {
   KV '历史文件' ($historyFile + '  (不存在)')
 }
@@ -256,9 +311,8 @@ if (Test-Path $historyFile) {
 Say ''
 Say '===== 采集完成 ====='
 
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$outDir = if ($PSScriptRoot) { $PSScriptRoot } else { $env:TEMP }
-$outFile = Join-Path $outDir ('dsh-notification-diag-' + $stamp + '.txt')
+# 默认写 %TEMP%：插件目录在 DSH 安装目录里，升级/安装后可能是只读的。-OutFile 可覆盖。
+$outFile = if ($OutFile) { $OutFile } else { Join-Path $env:TEMP 'dsh-notify-diagnose.txt' }
 try {
   $script:Lines | Set-Content -Path $outFile -Encoding UTF8
   Write-Host ''

@@ -14,6 +14,9 @@ const DEFAULT_INTERVAL_MS = 5000
 const DEFAULT_RESTART_DELAY_MS = 5000
 const DEFAULT_MAX_CONSECUTIVE_FAILURES = 3
 const MIN_INTERVAL_MS = 500
+// 首行到达前的启动宽限：PowerShell 冷启动 + Add-Type 现场编译在慢机上可能远超 3×interval，
+// 旧逻辑会把"还没启动完"误判成卡死。至少给 30s，之后才按 staleAfterMs 判断。
+const STARTUP_GRACE_MS = 30000
 const MAX_LINE_CHARS = 4096
 const MAX_PROFILE_CHARS = 128
 const MAX_ERROR_CHARS = 160
@@ -167,6 +170,7 @@ export function createDndWatcher(options = {}) {
   let restartTimer = null
   let staleTimer = null
   let lastLineAt = 0
+  let hasLine = false
   let consecutiveFailures = 0
   let stdoutBuffer = ''
   let stderrTail = ''
@@ -184,11 +188,15 @@ export function createDndWatcher(options = {}) {
   function scheduleStaleCheck() {
     clearStaleTimer()
     if (stopped || !child) return
+    // 首行到达前用启动宽限（至少 30s）：慢机上 PowerShell 冷启动+现场编译不该被判卡死。
+    // 判定与排期都动态取当前值：有效行到达后立刻回到正常 staleAfterMs。
+    const limitNow = () => (hasLine ? staleAfterMs : Math.max(staleAfterMs, STARTUP_GRACE_MS))
     staleTimer = setTimeoutFn(() => {
       staleTimer = null
       if (stopped || !child) return
+      const limit = limitNow()
       const idle = nowMs() - lastLineAt
-      if (idle < staleAfterMs) {
+      if (idle < limit) {
         scheduleStaleCheck()
         return
       }
@@ -197,7 +205,7 @@ export function createDndWatcher(options = {}) {
       stdoutBuffer = ''
       try { if (proc && typeof proc.kill === 'function') proc.kill() } catch { /* ignore */ }
       handleFailure('watch output stale for ' + idle + 'ms')
-    }, staleAfterMs)
+    }, limitNow())
     if (staleTimer && typeof staleTimer.unref === 'function') {
       try { staleTimer.unref() } catch { /* ignore */ }
     }
@@ -219,10 +227,28 @@ export function createDndWatcher(options = {}) {
       if (preview) diag('ignored invalid line: ' + preview)
       return
     }
-    // 子进程还活着且按协议输出 → 失败计数清零
-    consecutiveFailures = 0
+    hasLine = true
     lastLineAt = nowMs()
+    if (parsed.ok === true) {
+      // 子进程还活着且按协议输出成功状态 → 失败计数清零
+      consecutiveFailures = 0
+      emitState(parsed)
+      return
+    }
+    // ok:false = 探针自报失败（如 add-type failed / 权限错误）：这是不可恢复错误，
+    // 绝不能清零失败计数，否则一个永远失败的探针会被当成"健康"永远重试。
     emitState(parsed)
+    consecutiveFailures += 1
+    diag('probe reported failure: ' + String(parsed.error || 'unknown') + ' (consecutive=' + consecutiveFailures + ')')
+    if (consecutiveFailures >= maxConsecutiveFailures && child) {
+      // 达到上限：杀掉仍活着的探针并走正常退避/降级重启，避免每分钟刷同一个错误。
+      // counted：这里已经记过失败，handleFailure 不再双加；reason 带具体 parsed.error，诊断不丢。
+      const proc = child
+      child = null
+      stdoutBuffer = ''
+      try { if (proc && typeof proc.kill === 'function') proc.kill() } catch { /* ignore */ }
+      handleFailure('probe reported unrecoverable failure: ' + String(parsed.error || 'unknown'), { counted: true })
+    }
   }
 
   function onStdoutChunk(chunk) {
@@ -249,12 +275,15 @@ export function createDndWatcher(options = {}) {
     }
   }
 
-  function handleFailure(reason) {
+  function handleFailure(reason, { counted = false } = {}) {
     child = null
     clearStaleTimer()
     stdoutBuffer = ''
-    consecutiveFailures += 1
-    emitState({ ...DND_UNKNOWN_STATE, at: Date.now() })
+    // counted=true：调用方（ok:false 达上限）已经加过一次，不能双加。
+    if (!counted) consecutiveFailures += 1
+    // 把失败原因（截断）透传到 error：Host 的 /status 与诊断报告才能看出为什么是 unknown，
+    // 而不是只有一句"未知状态"。
+    emitState({ ...DND_UNKNOWN_STATE, at: Date.now(), error: String(reason || 'unknown failure').slice(0, MAX_ERROR_CHARS) })
     diag(reason + ' (consecutive=' + consecutiveFailures + ')')
     if (stopped) return
     if (consecutiveFailures >= maxConsecutiveFailures) {
@@ -292,6 +321,7 @@ export function createDndWatcher(options = {}) {
       return
     }
     child = proc
+    hasLine = false
     lastLineAt = nowMs()
     scheduleStaleCheck()
     try { if (typeof proc.unref === 'function') proc.unref() } catch { /* ignore */ }
@@ -316,7 +346,8 @@ export function createDndWatcher(options = {}) {
         if (child !== proc) return
         handleFailure('spawn error: ' + (err && err.message ? err.message : String(err)))
       })
-      proc.on('exit', (code, signal) => {
+      // 'close' 而非 'exit'：exit 先于 stdio 关闭结算，尾部 stderr 可能还没到（与 runPsFile 同口径）。
+      proc.on('close', (code, signal) => {
         if (child !== proc) return
         const tail = stderrTail ? ' stderr=' + stderrTail.replace(/\s+/g, ' ').slice(-200) : ''
         handleFailure('watch exited code=' + code + (signal ? ' signal=' + signal : '') + tail)

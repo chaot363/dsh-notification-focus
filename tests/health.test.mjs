@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
-import { evaluateHealth, buildDiagnosticReport, shouldRunFirstCheck, buildIssueUrl, clauseSeparator, ACTIONS, QUNS_NAMES, describeQuns, NOTIFICATION_SETTINGS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting, parseSuppressedSetting, dndUnknownForHealth } from '../health.js'
+import { evaluateHealth, buildDiagnosticReport, buildIssueUrl, scrubUserPaths, clauseSeparator, ACTIONS, QUNS_NAMES, describeQuns, NOTIFICATION_SETTINGS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting, parseSuppressedSetting, dndUnknownForHealth } from '../health.js'
 import { th } from '../i18n.js'
 import { shouldReprobePowerShell } from '../selfcheck.js'
 import './_test-env.mjs'
@@ -337,6 +337,25 @@ test('qunsName 缺失时用枚举表补，抑制段不含正文/会话 id', () =
   assert.ok(!/sess-|对话|正文/.test(section), '这一段不能带会话 id 或通知正文')
 })
 
+test('诊断报告消费 vbsOk / iconTargetExists，并给 QUNS 2/3/4 非阻断提示', () => {
+  const text = buildDiagnosticReport({
+    health: { code: 'ok', level: 'ok', title: '' },
+    probe: { ...goodProbe, wscriptExists: true, vbsOk: false, iconTargetExists: false, quns: 3, qunsName: 'D3D_FULL_SCREEN' },
+    psOk: true, lastDelivery: null,
+  })
+  assert.ok(/VBScript: DISABLED/.test(text), 'VBScript 被禁用要写明')
+  assert.ok(/icon target: NO/.test(text), '图标目标缺失要写明')
+  assert.ok(text.includes('informational only'), 'QUNS 2/3/4 要给非阻断提示')
+  assert.ok(text.includes('D3D_FULL_SCREEN'))
+  // 正常值/缺失时不刷噪声行
+  const clean = buildDiagnosticReport({
+    health: { code: 'ok', level: 'ok', title: '' },
+    probe: { ...goodProbe, vbsOk: true, iconTargetExists: true, quns: 5 }, psOk: true, lastDelivery: null,
+  })
+  assert.ok(!clean.includes('informational only'), 'QUNS 5 不提示')
+  assert.ok(clean.includes('VBScript: enabled'))
+})
+
 // ── 路由 ────────────────────────────────────────────────────────────────
 const routes = new Map()
 const ctx = {
@@ -394,14 +413,8 @@ test('export 路由也在鉴权围栏后面', async () => {
   ctx.connection.requestRejection = saved
   assert.equal(r.status, 403)
 })
-// ── 首次安装的主动验证 ──────────────────────────────────────────────────
-test('首次验证只做一次；失败也不反复打扰', () => {
-  assert.equal(shouldRunFirstCheck(null, { enabled: true }), true, '没验过就要验')
-  assert.equal(shouldRunFirstCheck({ testedAt: 1, ok: true }, { enabled: true }), false, '验过就不再弹')
-  assert.equal(shouldRunFirstCheck({ testedAt: 1, ok: false }, { enabled: true }), false, '失败也不反复弹，否则变骚扰')
-  assert.equal(shouldRunFirstCheck(null, { enabled: false }), false, '总开关关着就别发')
-  assert.equal(shouldRunFirstCheck(null, { enabled: true, noToast: true }), false, '测试模式不发')
-})
+// ── 首次安装的主动验证（shouldRunFirstCheck 已删除：它是 health.js 里无人调用的死函数；
+// 生产用 index.js 的 shouldRunSetupAgain，测试覆盖在 first-run.test.mjs）──────────
 test('注册表 Enabled=0 但系统仍报 Enabled 时，也必须认定"本应用被关掉"', () => {
   // 2026-11-29 真机实测：ToastNotifier.Setting 会缓存，用户把开关关掉它仍返回 Enabled
   const h = evaluateHealth({ probe: { ...goodProbe, setting: 'Enabled', appEnabled: 0 }, psOk: true })
@@ -670,6 +683,67 @@ test('dsh:// 目标程序缺失或 wscript 缺失 → warn（US-3 P2）', () => 
   assert.equal(legacy.code, 'ok')
 })
 
+test('vbsOk=false（wscript 在但 VBScript/WSH 被禁用）与 wscript 缺失同样告警', () => {
+  const vbsDisabled = evaluateHealth({
+    probe: { ...goodProbe, protocolOk: true, wscriptExists: true, vbsOk: false },
+    psOk: true, lastDelivery: { ok: true, code: 0 },
+  })
+  assert.equal(vbsDisabled.code, 'wscript_missing', '按钮点不动与缺 wscript 同一症状')
+  assert.equal(vbsDisabled.level, 'warn')
+  const ok = evaluateHealth({
+    probe: { ...goodProbe, protocolOk: true, wscriptExists: true, vbsOk: true },
+    psOk: true, lastDelivery: { ok: true, code: 0 },
+  })
+  assert.equal(ok.code, 'ok', '两项都正常时不误报')
+})
+
+test('WSH 禁用但已回退到 notify-action-handler.ps1 且目标为当前版 → 不误报 wscript_missing', () => {
+  const fallback = evaluateHealth({
+    probe: {
+      ...goodProbe, protocolOk: true, wscriptExists: false, vbsOk: false,
+      protocolCommand: '"C:\\plugins\\dsh-notification\\notify-action-handler.ps1" %1',
+      protocolTargetExists: true, protocolTargetCurrent: true,
+    },
+    psOk: true, lastDelivery: { ok: true, code: 0 },
+  })
+  assert.notEqual(fallback.code, 'wscript_missing', '已回退到 PowerShell 处理器时按钮不依赖 WSH')
+  assert.equal(fallback.code, 'ok')
+  assert.equal(fallback.level, 'ok')
+})
+
+test('WSH 禁用且未回退成功 → 保持 wscript_missing 告警', () => {
+  // 协议仍指向 .vbs：按钮只能靠 wscript/VBScript。
+  const stillVbs = evaluateHealth({
+    probe: {
+      ...goodProbe, protocolOk: true, wscriptExists: false,
+      protocolCommand: '"C:\\plugins\\dsh-notification\\notify-action-hidden.vbs" %1',
+      protocolTargetExists: true, protocolTargetCurrent: true,
+    },
+    psOk: true, lastDelivery: { ok: true, code: 0 },
+  })
+  assert.equal(stillVbs.code, 'wscript_missing')
+  // 已指 .ps1 但目标缺失或不是当前版：不能当成回退成功。
+  const targetMissing = evaluateHealth({
+    probe: {
+      ...goodProbe, protocolOk: true, vbsOk: false,
+      protocolCommand: '"C:\\plugins\\dsh-notification\\notify-action-handler.ps1" %1',
+      protocolTargetExists: false, protocolTargetCurrent: true,
+    },
+    psOk: true, lastDelivery: { ok: true, code: 0 },
+  })
+  assert.notEqual(targetMissing.code, 'wscript_missing', '目标缺失由更前面的 protocol_target_missing 分支负责')
+  assert.equal(targetMissing.code, 'protocol_target_missing')
+  const unknownTarget = evaluateHealth({
+    probe: {
+      ...goodProbe, protocolOk: true, wscriptExists: false,
+      protocolCommand: '"C:\\plugins\\dsh-notification\\notify-action-handler.ps1" %1',
+      protocolTargetExists: null, protocolTargetCurrent: null,
+    },
+    psOk: true, lastDelivery: { ok: true, code: 0 },
+  })
+  assert.equal(unknownTarget.code, 'wscript_missing', '探针没证实时按原逻辑告警')
+})
+
 // ── 2026-11-30 复核 V3/V4：导出"已知/已知且非禁用"判定，供 index.js 复用 ─────
 test('V3/V4: isKnownSetting / isKnownGoodSetting 的边界与真实枚举一致', () => {
   for (const s of ['Enabled', 'NoIdentity', 'Unknown', ...DISABLED_SETTINGS]) {
@@ -886,4 +960,73 @@ test('F14: 多句提示分隔符按 locale（zh/zh-Hant/ja 用「；」，en/ru/
     assert.equal(noDnd.hint, baseNever, locale + '：无 dndUnknown 时原提示逐字不变、不追加分隔符')
     assert.ok(!noDnd.hint.includes('；') && !noDnd.hint.includes('; '), locale + '：无附加提示不得出现任一拼接分隔符')
   }
+})
+
+// ── issue #4：诊断报告补全 + 动态 issue 标题 ─────────────────────────────
+test('issue4: 诊断报告补全开关/身份/最近点击/VBScript/协议命令，并脱敏用户目录', () => {
+  const at = 1700000000000
+  const text = buildDiagnosticReport({
+    health: { code: 'ok', level: 'ok', title: '' },
+    probe: {
+      ...goodProbe,
+      protocolCommand: '"C:\\Users\\alice\\AppData\\Local\\dsh-notification\\notify-action-hidden.vbs" "%1"',
+      dshOpenCommand: 'C:\\Users\\alice\\AppData\\Local\\Programs\\DSH\\DeepSeek Harness.exe',
+      vbsOk: false,
+      wshDisabledReason: 'WSH policy blocked VBScript',
+      settingSource: 'registry-live',
+    },
+    psOk: true, lastDelivery: null,
+    settingsSummary: { clickEnabled: true, approvalButtons: false, approveEnabled: false },
+    identity: { mode: 'host', source: 'shortcut:C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\DSH.lnk', matched: 'exec-path' },
+    lastClickAction: { event: 'open-dropped-token', at },
+  })
+  assert.ok(text.includes('== 插件设置与最近动作 =='), '要有插件设置/最近动作段')
+  assert.ok(text.includes('点通知回到 DSH(clickEnabled): on'))
+  assert.ok(text.includes('审批按钮(approvalButtons): off'))
+  assert.ok(text.includes('批准一次(approveEnabled): off'))
+  assert.ok(text.includes('最近点击动作(lastClickAction): open-dropped-token @ ' + new Date(at).toISOString()))
+  assert.ok(text.includes('Setting 来源(settingSource): registry-live'), '探针给了 settingSource 要显示')
+  assert.ok(text.includes('VBScript: DISABLED'), 'VBScript 行必须永远输出，实际：\n' + text)
+  assert.ok(text.includes('WSH policy blocked VBScript'), 'wshDisabledReason 要一并输出')
+  assert.ok(text.includes('dshnotify:// 命令(脱敏):'), '要输出协议命令摘要')
+  assert.ok(text.includes('dsh:// 命令(脱敏):'), '要输出 dsh:// 命令摘要')
+  assert.ok(text.includes('<USERPROFILE>'), '用户目录必须脱敏成 <USERPROFILE>')
+  assert.ok(!text.includes('alice'), '绝不能泄露个人用户名，实际：\n' + text)
+  assert.ok(text.includes('mode=host') && text.includes('matched=exec-path'), '身份要有 mode/source/matched')
+})
+
+test('issue4: 旧探针/旧调用缺新字段时报告不崩：VBScript=unknown、lastClickAction=none、identity 兜底', () => {
+  const text = buildDiagnosticReport({
+    health: { code: 'ok', level: 'ok', title: '' },
+    probe: { aumid: 'DshNotification' }, psOk: true, lastDelivery: null,
+  })
+  assert.ok(text.includes('VBScript: unknown'), '非布尔/缺失一律 unknown')
+  assert.ok(text.includes('最近点击动作(lastClickAction): none'), '没有动作写 none')
+  assert.ok(text.includes('通知身份(identity): mode=unknown source=- matched=none'), '身份缺失要有兜底')
+  assert.ok(text.includes('点通知回到 DSH(clickEnabled): unknown'), '开关摘要缺失写 unknown，不能猜 off')
+  assert.ok(!text.includes('dshnotify:// 命令'), '探针没给命令时不输出该行')
+  assert.ok(!text.includes('Setting 来源'), '探针没给 settingSource 时不输出该行')
+})
+
+test('issue4: scrubUserPaths 把本机 USERPROFILE 与任意 C:\\Users\\<name> 都替换成 <USERPROFILE>', () => {
+  const profile = process.env.USERPROFILE || ''
+  const out = scrubUserPaths('a C:\\Users\\bob\\x.wav b ' + profile + ' c')
+  assert.ok(out.includes('<USERPROFILE>'))
+  assert.ok(!out.includes('bob'), '任意用户名都要脱敏：' + out)
+  if (profile) assert.ok(!out.includes(profile), '本机 USERPROFILE 必须脱敏：' + out)
+})
+
+test('issue4: buildIssueUrl 标题随健康级别动态变化，正文顶部带症状引导', () => {
+  const okUrl = buildIssueUrl('诊断正文', undefined, 'zh', { level: 'ok' })
+  assert.equal(decodeURIComponent(okUrl.split('?title=')[1].split('&')[0]), '[自动诊断] 通知问题反馈', '全绿时用中性反馈标题')
+  const okBody = decodeURIComponent(okUrl.split('&body=')[1])
+  assert.ok(okBody.startsWith('请勾选/补充实际症状'), '正文顶部要有症状引导，实际：' + okBody.slice(0, 80))
+  assert.ok(okBody.includes('诊断正文'), '原诊断摘要必须保留')
+
+  const badUrl = buildIssueUrl('诊断正文', undefined, 'zh', { level: 'error' })
+  assert.equal(decodeURIComponent(badUrl.split('?title=')[1].split('&')[0]), '[自动诊断] 通知无法显示', '非 ok 沿用原标题')
+
+  const enUrl = buildIssueUrl('body', undefined, 'en', { level: 'ok' })
+  assert.equal(decodeURIComponent(enUrl.split('?title=')[1].split('&')[0]), '[Auto-diagnosis] Notification issue feedback')
+  assert.ok(!CJK_RE.test(decodeURIComponent(enUrl.split('&body=')[1])), '英文 issue 正文不得残留 CJK')
 })

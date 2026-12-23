@@ -158,3 +158,16 @@ test('自绘下拉：状态只加在 SettingsView 现有 state，不新增 hooks
   assert.ok(!block.includes('function Select'), '下拉实现不许新增 React 子组件')
   assert.ok(!block.includes('class Select'), '下拉实现不许新增 React class 组件')
 })
+
+// ── WS3 精修：箭头旋转、细滚动条、菜单入场动画（尊重 reduced-motion）、当前项淡蓝底 ─────────
+test('WS3: 下拉箭头展开旋转、菜单细滚动条与入场动画（reduce 关闭）、当前项淡蓝底', () => {
+  const arrow = ruleBody(css, '.dshnotify-select-arrow')
+  assert.ok(arrow.includes('transition:transform'), '箭头要有旋转过渡，实际：' + arrow)
+  assert.ok(css.includes('.dshnotify-select-arrow-open{transform:rotate(180deg)}'), '展开时箭头旋转 180deg')
+  const menu = ruleBody(css, '.dshnotify-menu')
+  assert.ok(menu.includes('scrollbar-width:thin'), '菜单要用细滚动条，实际：' + menu)
+  assert.ok(menu.includes('animation:dshnotify-menu-in'), '菜单轻入场动画，实际：' + menu)
+  assert.ok(css.includes('@media (prefers-reduced-motion:reduce){.dshnotify-menu{animation:none}}'), 'reduce 时必须关闭动画')
+  const current = ruleBody(css, '.dshnotify-option-current')
+  assert.ok(current.includes('color-mix('), '当前项要有淡蓝底区分，实际：' + current)
+})

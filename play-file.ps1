@@ -48,16 +48,21 @@ try {
   $player.Source = [Windows.Media.Core.MediaSource]::CreateFromUri((New-Object System.Uri($escaped)))
   $player.Play()
   # Deadcorner fix: never report success without real playback. WinRT open/decode
-  # failures do not throw - the state falls back without reaching Playing. Success
-  # requires reaching Playing (ended, or still playing at the 5s cap = long file).
+  # failures do not throw - the state falls back without reaching Playing.
+  # Wait for the sound to finish naturally, capped at 25s (the Host kills this
+  # child at 30s): disposing at 5s used to cut every custom sound longer than 5s.
+  # Very short sounds can start AND end between two 50ms polls; the playback
+  # position is then the only proof it really ran (state may already be Paused/
+  # None again), so a non-zero position also counts as "started".
   $sawPlaying = $false
   $firstSeen = [DateTime]::UtcNow
-  $deadline = $firstSeen.AddSeconds(5)
+  $deadline = $firstSeen.AddSeconds(25)
   while ([DateTime]::UtcNow -lt $deadline) {
     $stateName = $player.PlaybackState.ToString()
+    try { if ($player.PlaybackSession.Position.Ticks -gt 0) { $sawPlaying = $true } } catch { }
     if ($stateName -eq 'Playing') { $sawPlaying = $true }
-    elseif ($sawPlaying) { break }
-    elseif ($stateName -eq 'None' -and ([DateTime]::UtcNow - $firstSeen).TotalSeconds -gt 2) { break }
+    elseif ($sawPlaying -and ($stateName -eq 'Paused' -or $stateName -eq 'None')) { break }
+    elseif (-not $sawPlaying -and $stateName -eq 'None' -and ([DateTime]::UtcNow - $firstSeen).TotalSeconds -gt 2) { break }
     Start-Sleep -Milliseconds 50
   }
   try { $player.Dispose() } catch { }

@@ -182,6 +182,18 @@ test('F15 并发守卫: baseRev 过期 → 409 且不改设置；带当前 rev �
   assert.equal(back.status, 200)
 })
 
+test('issue4: clickEnabled 默认开启；POST false 落盘为 false（重启后仍尊重）；再 POST true 恢复', async () => {
+  const expectedDefault = process.env.DSH_NOTIFICATION_CLICK !== '0'
+  const def = JSON.parse((await postConfig({})).body)
+  assert.equal(def.clickEnabled, expectedDefault, '新默认开启（env=0 时除外）')
+  const off = JSON.parse((await postConfig({ clickEnabled: false })).body)
+  assert.equal(off.clickEnabled, false, '用户显式关闭必须立即生效')
+  const saved = JSON.parse(readFileSync(join(stateDir, 'settings.json'), 'utf8'))
+  assert.equal(saved.clickEnabled, false, '显式 false 必须落盘，重启加载时仍保持 false')
+  const on = JSON.parse((await postConfig({ clickEnabled: true })).body)
+  assert.equal(on.clickEnabled, true, '再次开启恢复 true')
+})
+
 test('config POST 写盘失败：返回 persisted=false（不再静默假装已保存）', async () => {
   // 把状态目录换成一个同名文件 → mkdir(dirname) 必然失败，save() 走 fail-open 返回 false
   rmSync(stateDir, { recursive: true, force: true })

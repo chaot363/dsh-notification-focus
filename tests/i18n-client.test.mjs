@@ -71,6 +71,12 @@ test('P2: STRINGS_UI 六语逐 locale 与 en 比键集/占位符/非空全等，
   }
 })
 
+test('词表卫生：死键 ui.banner.openSystem 已从六语删除（全仓无渲染/测试引用）', () => {
+  for (const loc of HOST_LOCALES) {
+    assert.equal(Object.prototype.hasOwnProperty.call(STRINGS_UI[loc], 'ui.banner.openSystem'), false, loc + ' 仍残留死键')
+  }
+})
+
 test('STRINGS_UI: zh 值与改造前关键字面量逐字一致（抽样钉住）', () => {
   assert.equal(STRINGS_UI.zh['ui.row.enabled'], '启用通知提醒')
   assert.equal(STRINGS_UI.zh['ui.savebar.default'], '设置改动会自动保存')

@@ -150,6 +150,24 @@ test('接线守卫: 音频校验门 + 旁路失败用默认音重投（F2 回退
   assert.ok(src.includes("notifyFail('play script missing')"), '脚本 TOCTOU 缺失必须走默认音回退')
 })
 
+test('接线守卫: 旁路音频在 toast 结果之后启动，重投前复核现场且不覆盖 failStreak', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  const iAwaitToast = src.indexOf('const result = await toastLimiter.run(() => runToastScript(TOAST_SCRIPT, env))')
+  const iAudio = src.indexOf('spawnExternalAudio(opts, (why)')
+  assert.ok(iAwaitToast > 0 && iAudio > iAwaitToast, '必须先等 toast 结果再触发旁路音频（Windows 明确拒发时不外放）')
+  assert.ok(src.includes('if (!suppressed) {'), '只在非 suppressed 时启动旁路')
+  for (const guard of [
+    'applyDisposed || !enabled',
+    'isQuietNow(now, QUIET_START, QUIET_END) || isSnoozed(now, snoozeUntil)',
+    'MUTED_SESSIONS.includes(opts.sessionId)',
+    'opts._approvalKey && !pendingApprovals.has(opts._approvalKey)',
+    '_keepFailStreak: true',
+    'if (!opts._keepFailStreak) {',
+  ]) {
+    assert.ok(src.includes(guard), '缺少重投复核: ' + guard)
+  }
+})
+
 test('validatePlayableFile: wma/aac 魔数 + 大小上限 + 符号链接拒绝 + 异步版一致（死角审查）', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dshnotify-audioval2-'))
   tmpDirs.push(dir)

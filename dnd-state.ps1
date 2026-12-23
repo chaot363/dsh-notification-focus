@@ -19,7 +19,9 @@ param(
   [switch]$Once,
   [switch]$Watch,
   [int]$IntervalMs = 5000,
-  [int]$ParentPid = 0
+  [int]$ParentPid = 0,
+  # Optional parent start time (UTC ticks): guards against PID reuse when watching.
+  [long]$ParentStartTimeUtc = 0
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::ASCII
@@ -121,14 +123,15 @@ function Get-DndNowMs {
   }
 }
 
-function New-DndSample([string]$source, [object]$active, [object]$level, [object]$profile, [object]$error, [long]$at) {
+# $err, not $error: $Error is an automatic variable and must not be shadowed.
+function New-DndSample([string]$source, [object]$active, [object]$level, [object]$profile, [object]$err, [long]$at) {
   return [ordered]@{
     ok      = ($source -ne 'none')
     source  = $source
     active  = $active
     level   = $level
     profile = $profile
-    error   = $error
+    error   = $err
     at      = $at
   }
 }
@@ -148,7 +151,21 @@ function Get-DndSample {
       $level = [int]$value
       if ($level -lt 0) { $level = 0 }
       if ($level -gt 2) { $level = 2 }
-      return (New-DndSample 'wnf' $active $level $null $null $at)
+      $sample = New-DndSample 'wnf' $active $level $null $null $at
+      # Cross-check against the QuietHours COM API when WNF says "active", for
+      # diagnostics only: Win11 quick-settings DND is driven by WNF while the
+      # legacy COM profile can legitimately stay Unrestricted. Never overwrite
+      # WNF's verdict here - doing so would break the Win11 DND gate.
+      if ($active) {
+        try {
+          $crossProfile = $null
+          $hrX = [DndQuietHoursProbe]::Query([ref]$crossProfile)
+          if ($hrX -eq 0 -and $crossProfile -eq 'Microsoft.QuietHoursProfile.Unrestricted') {
+            $sample.crossCheck = 'com-unrestricted'
+          }
+        } catch { }
+      }
+      return $sample
     }
     $wnfErr = 'wnf 0x{0:X8}' -f $hr
   } catch {
@@ -198,7 +215,15 @@ function Test-ParentAlive {
   if ($ParentPid -le 0) { return $true }
   try {
     $proc = Get-Process -Id $ParentPid -ErrorAction Stop
-    return ($null -ne $proc)
+    if ($null -eq $proc) { return $false }
+    # Optional start-time check: a recycled PID would otherwise keep this watcher
+    # alive forever. A few seconds of tolerance covers clock/rounding noise.
+    if ($ParentStartTimeUtc -gt 0) {
+      $actual = $proc.StartTime.ToUniversalTime().Ticks
+      $drift = [Math]::Abs($actual - $ParentStartTimeUtc)
+      if ($drift -gt ([TimeSpan]::FromMinutes(2)).Ticks) { return $false }
+    }
+    return $true
   } catch {
     return $false
   }

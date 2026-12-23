@@ -148,6 +148,28 @@ test('脚本自身仍然摘掉 LIB/INCLUDE（历史根因，保留防御）', ()
   assert.ok(TOAST_SCRIPT.includes("foreach ($v in 'LIB','INCLUDE','LIBPATH')"), '发通知脚本要自己摘掉')
 })
 
+// ── Host 加固：静态 send-toast.ps1（不再每条通知写临时脚本）────────────────
+test('send-toast.ps1: 纯 ASCII 无 BOM，与内联 TOAST_SCRIPT 的非注释行一致（防漂移）', () => {
+  const file = join(dirname(fileURLToPath(import.meta.url)), '..', 'send-toast.ps1')
+  const buf = readFileSync(file)
+  const hasBom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf
+  assert.equal(hasBom, false, '纯 ASCII 脚本不得带 BOM')
+  const text = buf.toString('utf8')
+  assert.ok(!/[^\x00-\x7F]/.test(text), '必须纯 ASCII（PS 5.1 会按 GBK 解码非 ASCII 无 BOM 脚本）')
+  const codeLines = (s) => s.replace(/\r\n/g, '\n').split('\n')
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim() && !l.trim().startsWith('#'))
+  assert.deepEqual(codeLines(text), codeLines(TOAST_SCRIPT), '静态脚本与内联脚本的可执行行必须逐行相同')
+})
+
+test('toast 投递优先静态脚本 + 插件目录 cwd，缺失才回退临时脚本', () => {
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'index.js'), 'utf8')
+  assert.ok(src.includes("const SEND_TOAST_SCRIPT = fileURLToPath(new URL('./send-toast.ps1'"), '必须引用静态脚本')
+  assert.ok(src.includes('scriptText === TOAST_SCRIPT && existsSync(SEND_TOAST_SCRIPT)'), '静态脚本优先且 fail-open')
+  assert.ok(src.includes('cwd: PLUGIN_DIR'), 'cwd 不再用 %TEMP%')
+  assert.ok(src.includes('tempScript = true'), '静态脚本缺失时回退临时脚本')
+})
+
 // ── 2026-11-30 用户模拟复核 P0-1/P1-1：Show 前检查 Setting，把"静默丢弃"变成可见失败 ──
 test('toast 脚本在 Show 前读 $notifier.Setting，命中已知禁用值时以非零退出码结束', () => {
   const iRead = TOAST_SCRIPT.indexOf('$notifier.Setting')

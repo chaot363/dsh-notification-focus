@@ -59,7 +59,7 @@ const STRINGS_UI = {
     'ui.ctrl.send': '发送', 'ui.ctrl.export': '导出诊断', 'ui.ctrl.exportBusy': '导出中…', 'ui.ctrl.report': '报告问题', 'ui.ctrl.reportBusy': '准备中…',
     'ui.grace.empty': '未填写数字，已按 0 秒保存（0 表示立即弹通知）', 'ui.grace.over': '0 表示关闭；最多 {max} 秒，已按 {max} 秒保存', 'ui.grace.negative': '不能为负数，已按 0 秒保存',
     'ui.banner.title': '通知提醒', 'ui.banner.closeTitle': '关闭（同类问题不再打扰）', 'ui.banner.openSettings': '打开 Windows 通知设置',
-    'ui.banner.openedSettings': '已打开系统通知设置页', 'ui.banner.openFailed': '没能自动打开，请手动打开：设置 → 系统 → 通知', 'ui.banner.openSystem': '开启系统通知',
+    'ui.banner.openedSettings': '已打开系统通知设置页', 'ui.banner.openFailed': '没能自动打开，请手动打开：设置 → 系统 → 通知',
     'ui.diag.copied': '诊断已复制到剪贴板，直接粘给作者即可', 'ui.diag.reportOpened': '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）',
     'ui.diag.generated': '诊断已生成（复制失败，请到 %TEMP% 找 dsh-notification-delivery.log）',
     'ui.savebar.default': '设置改动会自动保存', 'ui.savebar.saved': '已保存 {fields} @ {at}', 'ui.savebar.retry': '重试保存',
@@ -76,6 +76,7 @@ const STRINGS_UI = {
     'ui.loadFailure.applyFailed': '设置未能应用，已按默认值补全；保存设置会重建配置文件', 'ui.firstRunWriteFailed': '首次启动标记写入失败，重启后可能会再次弹出首启通知',
     'ui.test.title': '示例提醒', 'ui.test.desc': '立刻弹一条示例提醒，只用于确认通知链路；测试通知会绕过静音时段',
     'ui.test.sent': '已发送', 'ui.test.notSent': '没有发出', 'ui.test.status': '测试通知：{note}', 'ui.test.statusAt': '测试通知：{note} @ {at}',
+    'ui.test.clickOffHint': '当前未开启「点通知回到 DSH」，点击测试通知不会切窗',
     'ui.sec.typesSounds': '提醒类型与提示音', 'ui.sec.typesSoundsNote': '四类都关 = 这四类都不提醒（不会退化成「全开」）；要连空闲提醒等一起关，请用上面的总开关',
     'ui.sec.timing': '提醒时机', 'ui.sec.idle': '空闲提醒', 'ui.sec.tts': '语音与自定义音', 'ui.sec.history': '通知历史', 'ui.sec.more': '更多设置',
     'ui.row.quietTitle': '静音时段', 'ui.row.quietDesc': '两边都填才生效（HH:mm，如 08:30），留空表示不静音；起止填成同一个时间等于不静音；这段时间内不通知，结束后不补发',
@@ -149,7 +150,7 @@ const STRINGS_UI = {
     'ui.ctrl.send': 'Send', 'ui.ctrl.export': 'Export diagnostics', 'ui.ctrl.exportBusy': 'Exporting…', 'ui.ctrl.report': 'Report an issue', 'ui.ctrl.reportBusy': 'Preparing…',
     'ui.grace.empty': 'No number entered; saved as 0 seconds (0 means notify immediately)', 'ui.grace.over': '0 disables the wait; maximum {max} seconds, saved as {max} seconds', 'ui.grace.negative': 'Negative values are not allowed; saved as 0 seconds',
     'ui.banner.title': 'Notifications', 'ui.banner.closeTitle': 'Close (do not show this problem again)', 'ui.banner.openSettings': 'Open Windows notification settings',
-    'ui.banner.openedSettings': 'System notification settings opened', 'ui.banner.openFailed': 'Could not open them automatically; open Settings → System → Notifications manually', 'ui.banner.openSystem': 'Turn on system notifications',
+    'ui.banner.openedSettings': 'System notification settings opened', 'ui.banner.openFailed': 'Could not open them automatically; open Settings → System → Notifications manually',
     'ui.diag.copied': 'Diagnostics copied to the clipboard; paste them to the author directly', 'ui.diag.reportOpened': 'GitHub new-issue page opened (body pre-filled; submit to confirm)',
     'ui.diag.generated': 'Diagnostics generated (copy failed; look for dsh-notification-delivery.log in %TEMP%)',
     'ui.savebar.default': 'Changes are saved automatically', 'ui.savebar.saved': 'Saved {fields} @ {at}', 'ui.savebar.retry': 'Retry save',
@@ -166,6 +167,7 @@ const STRINGS_UI = {
     'ui.loadFailure.applyFailed': 'Settings could not be applied and were filled in with defaults; saving settings rebuilds the settings file', 'ui.firstRunWriteFailed': 'The first-run marker could not be written; the first-run notice may appear again after a restart',
     'ui.test.title': 'Sample reminder', 'ui.test.desc': 'Immediately show a sample reminder to confirm the notification path; test notifications bypass quiet hours',
     'ui.test.sent': 'sent', 'ui.test.notSent': 'not sent', 'ui.test.status': 'Test notification: {note}', 'ui.test.statusAt': 'Test notification: {note} @ {at}',
+    'ui.test.clickOffHint': '"Click to return to DSH" is off, so clicking the test notification will not switch windows',
     'ui.sec.typesSounds': 'Notification types and sounds', 'ui.sec.typesSoundsNote': 'All four off = none of these types notify (it does not fall back to all on); to also turn off idle reminders, use the master switch above',
     'ui.sec.timing': 'Timing', 'ui.sec.idle': 'Idle reminders', 'ui.sec.tts': 'Voice and custom sounds', 'ui.sec.history': 'Notification history', 'ui.sec.more': 'More settings',
     'ui.row.quietTitle': 'Quiet hours', 'ui.row.quietDesc': 'Takes effect only when both times are set (HH:mm, e.g. 08:30); blank means no quiet hours; the same start and end time means no quiet hours; no notifications are sent during this period and none are replayed afterwards',
@@ -303,7 +305,6 @@ Object.assign(STRINGS_UI, {
     "ui.banner.openSettings": "開啟 Windows 通知設定",
     "ui.banner.openedSettings": "已開啟系統通知設定頁",
     "ui.banner.openFailed": "無法自動開啟，請手動開啟：設定 → 系統 → 通知",
-    "ui.banner.openSystem": "開啟系統通知",
     "ui.diag.copied": "診斷已複製到剪貼簿，直接貼給作者即可",
     "ui.diag.reportOpened": "已開啟 GitHub 新增 issue（內容已預填，確認後提交即可）",
     "ui.diag.generated": "診斷已產生（複製失敗，請至 %TEMP% 找 dsh-notification-delivery.log）",
@@ -344,6 +345,7 @@ Object.assign(STRINGS_UI, {
     "ui.test.notSent": "沒有傳出",
     "ui.test.status": "測試通知：{note}",
     "ui.test.statusAt": "測試通知：{note} @ {at}",
+    "ui.test.clickOffHint": "目前未開啟「點通知回 DSH」，點擊測試通知不會切換視窗",
     "ui.sec.typesSounds": "提醒類型與通知音效",
     "ui.sec.typesSoundsNote": "四類都關 = 這四類都不提醒（不會退化成「全開」）；若要連閒置提醒等一起關閉，請使用上方的總開關",
     "ui.sec.timing": "提醒時機",
@@ -542,7 +544,6 @@ Object.assign(STRINGS_UI, {
     "ui.banner.openSettings": "Windows 通知設定を開く",
     "ui.banner.openedSettings": "システム通知設定を開きました",
     "ui.banner.openFailed": "自動で開けませんでした。手動で開いてください：設定 → システム → 通知",
-    "ui.banner.openSystem": "システム通知をオンにする",
     "ui.diag.copied": "診断情報をクリップボードにコピーしました。作者にそのまま貼り付けてください",
     "ui.diag.reportOpened": "GitHub の新規 Issue ページを開きました（本文は入力済みです。確認して提出してください）",
     "ui.diag.generated": "診断情報を生成しました（コピーに失敗しました。%TEMP% 内の dsh-notification-delivery.log を確認してください）",
@@ -583,6 +584,7 @@ Object.assign(STRINGS_UI, {
     "ui.test.notSent": "未送信",
     "ui.test.status": "テスト通知：{note}",
     "ui.test.statusAt": "テスト通知：{note}（{at}）",
+    "ui.test.clickOffHint": "「通知クリックで DSH に戻る」がオフのため、テスト通知をクリックしてもウィンドウは切り替わりません",
     "ui.sec.typesSounds": "通知タイプと通知音",
     "ui.sec.typesSoundsNote": "4 種類すべてオフにすると、その 4 種類は通知されません（すべてオンに戻ることはありません）。アイドルリマインダーも含めてオフにする場合は、上のメインスイッチを使用してください",
     "ui.sec.timing": "通知タイミング",
@@ -781,7 +783,6 @@ Object.assign(STRINGS_UI, {
     "ui.banner.openSettings": "Открыть параметры уведомлений Windows",
     "ui.banner.openedSettings": "Страница параметров системных уведомлений открыта",
     "ui.banner.openFailed": "Не удалось открыть автоматически; открыть вручную: Параметры → Система → Уведомления",
-    "ui.banner.openSystem": "Включить системные уведомления",
     "ui.diag.copied": "Диагностика скопирована в буфер обмена: можно сразу вставить и отправить автору",
     "ui.diag.reportOpened": "Открыта страница создания новой задачи на GitHub (текст предзаполнен; после подтверждения отправить её)",
     "ui.diag.generated": "Диагностика создана (не удалось скопировать; найти файл dsh-notification-delivery.log в %TEMP%)",
@@ -822,6 +823,7 @@ Object.assign(STRINGS_UI, {
     "ui.test.notSent": "Не отправлено",
     "ui.test.status": "Тестовое уведомление: {note}",
     "ui.test.statusAt": "Тестовое уведомление: {note} @ {at}",
+    "ui.test.clickOffHint": "«Переход в DSH при щелчке по уведомлению» выключен, поэтому щелчок по тестовому уведомлению не переключит окно",
     "ui.sec.typesSounds": "Типы уведомлений и звуки",
     "ui.sec.typesSoundsNote": "Если все четыре типа выключены, ни один из них не уведомляет (этот режим не превращается в режим «все включены»); чтобы выключить и напоминание о простое, используйте главный переключатель выше",
     "ui.sec.timing": "Момент уведомления",
@@ -1020,7 +1022,6 @@ Object.assign(STRINGS_UI, {
     "ui.banner.openSettings": "Windows 알림 설정 열기",
     "ui.banner.openedSettings": "시스템 알림 설정 페이지를 열었어요",
     "ui.banner.openFailed": "자동으로 열지 못했어요. 설정 → 시스템 → 알림을 직접 열어 주세요",
-    "ui.banner.openSystem": "시스템 알림 켜기",
     "ui.diag.copied": "진단을 클립보드에 복사했어요. 작성자에게 바로 붙여넣어 주세요",
     "ui.diag.reportOpened": "GitHub 새 이슈 페이지를 열었어요 (내용을 미리 채웠으니 확인 후 제출해 주세요)",
     "ui.diag.generated": "진단을 만들었어요 (복사에 실패했으니 %TEMP%에서 dsh-notification-delivery.log를 찾아 주세요)",
@@ -1061,6 +1062,7 @@ Object.assign(STRINGS_UI, {
     "ui.test.notSent": "보내지 않았어요",
     "ui.test.status": "테스트 알림: {note}",
     "ui.test.statusAt": "테스트 알림: {note} @ {at}",
+    "ui.test.clickOffHint": "「알림 클릭 시 DSH로 이동」이 꺼져 있어 테스트 알림을 클릭해도 창이 전환되지 않습니다",
     "ui.sec.typesSounds": "알림 유형과 알림 소리",
     "ui.sec.typesSoundsNote": "네 가지를 모두 끄면 이 네 유형은 알림을 보내지 않아요 (전부 켜진 상태로 돌아가지는 않아요). 유휴 알림까지 끄려면 위의 메인 스위치를 사용해 주세요",
     "ui.sec.timing": "알림 시점",
@@ -1368,6 +1370,8 @@ const FIELD_LABELS = {
   get respectSystemDnd() { return tUi('ui.field.respectSystemDnd') },
   get language() { return tUi('ui.field.language') },
 }
+// 保存条「重试」按钮覆盖的错误码：只有这些可重发的保存错误才给出口（结构化 key，跟随语言切换）。
+const RETRYABLE_SAVE_ERRORS = ['ui.err.save', 'ui.err.savePersist', 'ui.err.custom', 'ui.err.customPersist', 'ui.err.muted', 'ui.err.mutedPersist']
 
 // 修复模式：需要动"全局通知总开关"时（health.actions 含 fix-os），要明确告诉后端改全局
 // 安装自检报告说人话
@@ -1730,22 +1734,28 @@ function filterMuteGroups(groups, query) {
   return out
 }
 
-// 复制诊断文本：优先 clipboard API，失败退到 execCommand（Electron 里两条都可用）
+// 复制诊断文本：优先异步 clipboard API，失败自动回退 execCommand（Electron 里两条都可用）。
+// 返回 Promise<boolean>：调用方必须 await 并按真实结果反馈（旧实现 fire-and-forget，永远报成功）。
 function copyText(text) {
+  const value = String(text ?? '')
+  const fallback = () => {
+    try {
+      const ta = document.createElement('textarea')
+      ta.value = value
+      try { ta.style.position = 'fixed'; ta.style.opacity = '0' } catch { /* 假 DOM 没有 style：继续尝试 */ }
+      document.body.appendChild(ta)
+      try { ta.select() } catch { /* ignore */ }
+      const ok = document.execCommand('copy')
+      document.body.removeChild(ta)
+      return Boolean(ok)
+    } catch { return false }
+  }
   try {
-    if (navigator.clipboard && navigator.clipboard.writeText) { void navigator.clipboard.writeText(text); return true }
+    if (typeof navigator !== 'undefined' && navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return Promise.resolve(navigator.clipboard.writeText(value)).then(() => true).catch(() => fallback())
+    }
   } catch { /* fall through */ }
-  try {
-    const ta = document.createElement('textarea')
-    ta.value = text
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    const ok = document.execCommand('copy')
-    document.body.removeChild(ta)
-    return ok
-  } catch { return false }
+  return Promise.resolve(fallback())
 }
 
 // ── 悬浮健康横幅（0.4.3）──────────────────────────────────────────────────────
@@ -1760,7 +1770,7 @@ function mountHealthBanner(tFn) {
     'ui.banner.openedSettings': '已打开系统通知设置页', 'ui.banner.openFailed': '没能自动打开，请手动打开：设置 → 系统 → 通知',
     'ui.primary.global': '开启系统通知', 'ui.primary.repair': '自动修复', 'ui.primary.test': '发送测试通知', 'ui.ctrl.export': '导出诊断', 'ui.ctrl.report': '报告问题',
     'ui.diag.copied': '诊断已复制到剪贴板，直接粘给作者即可', 'ui.diag.reportOpened': '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）',
-    'ui.err.test': '测试通知发送失败',
+    'ui.err.test': '测试通知发送失败', 'ui.err.selfcheck': '自检失败', 'ui.err.export': '导出诊断失败', 'ui.err.report': '生成报告链接失败', 'ui.diag.generated': '诊断已生成（复制失败，请到 %TEMP% 找 dsh-notification-delivery.log）',
   }
   const _tr = (key, params) => {
     if (typeof tFn === 'function') return tFn(key, params)
@@ -1775,9 +1785,12 @@ function mountHealthBanner(tFn) {
   let box = null
   let timer = null
   let busy = false
+  let busyExport = false
+  let busyReport = false
   let lastHealth = null
   let lastPayload = null
   let lastActionKey = null
+  let lastCode = ''
 
   function el(tag, style, text) {
     const n = document.createElement(tag)
@@ -1788,6 +1801,9 @@ function mountHealthBanner(tFn) {
   function readDismissed() { try { return window.sessionStorage.getItem(DISMISS_KEY) || '' } catch { return '' } }
   function writeDismissed(code) { try { window.sessionStorage.setItem(DISMISS_KEY, code || '') } catch { /* ignore */ } }
   function remove() { if (box && box.parentNode) box.parentNode.removeChild(box); box = null }
+  // 按钮回调一律按当前 box 现查 hint 节点：重建横幅后旧闭包里的节点已脱离文档，写它用户永远看不到。
+  function hintEl() { return box ? box.querySelector('[data-role="hint"]') : null }
+  function setHint(text) { const n = hintEl(); if (n) n.textContent = text }
 
   async function getJson(url, opts) {
     const r = await fetch(url, opts)
@@ -1800,6 +1816,7 @@ function mountHealthBanner(tFn) {
     lastPayload = payload
     if (!health || health.level !== 'error') { remove(); lastActionKey = null; return }
     const code = String(health.code || 'error')
+    lastCode = code
     if (code === readDismissed()) { remove(); lastActionKey = null; return }
     // 安全调用：mountHealthBanner 被测试按函数抽取时 deliveryStateLine 不在作用域内，绝不能让它吞掉挂载
     const deliveryText = (() => { try { return deliveryStateLine(payload || {}) } catch { return '' } })()
@@ -1822,17 +1839,21 @@ function mountHealthBanner(tFn) {
     }
     box = el('div', [
       'position:fixed', 'right:16px', 'bottom:16px', 'z-index:2147483000',
-      'max-width:420px', 'padding:12px 14px', 'border-radius:10px',
-      'background:#2b1d1d', 'color:#fff', 'box-shadow:0 8px 24px rgba(0,0,0,.35)',
-      'font:13px/1.5 "Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif', 'border:1px solid #a33',
+      'max-width:420px', 'padding:14px 16px', 'border-radius:var(--dsw-radius-md,10px)',
+      'background:var(--dsw-alias-bg-layer-3,#2b1d1d)', 'color:var(--dsw-alias-label-primary,#fff)',
+      'box-shadow:var(--dsw-elevation-prominent,0 8px 24px rgba(0,0,0,.35))',
+      'font:13px/1.5 "Microsoft YaHei UI","Microsoft YaHei","Yu Gothic UI","Hiragino Kaku Gothic ProN","Malgun Gothic",system-ui,sans-serif',
+      'border:.5px solid var(--dsw-alias-border-l4,#a33)', 'border-left:3px solid var(--dsw-alias-state-error-primary,#c62828)',
     ].join(';'))
     box.setAttribute('data-dsh-notify-banner', code)
+    box.setAttribute('role', 'alert')
 
     const head = el('div', 'display:flex;align-items:center;gap:8px;margin-bottom:6px')
-    head.appendChild(el('span', 'font-weight:700;color:#ff9a9a', _tr('ui.banner.title')))
+    head.appendChild(el('span', 'font-weight:400;color:var(--dsw-alias-state-error-primary,#ff9a9a)', _tr('ui.banner.title')))
     head.appendChild(el('span', 'flex:1'))
-    const close = el('button', 'background:transparent;border:0;color:#bbb;cursor:pointer;font-size:16px;line-height:1', '×')
+    const close = el('button', 'width:24px;height:24px;display:flex;align-items:center;justify-content:center;padding:0;background:transparent;border:0;border-radius:6px;color:var(--dsw-alias-label-tertiary,#bbb);cursor:pointer;font-size:16px;line-height:1', '×')
     close.setAttribute('title', _tr('ui.banner.closeTitle'))
+    close.setAttribute('aria-label', _tr('ui.banner.closeTitle'))
     close.addEventListener('click', () => { writeDismissed(code); remove() })
     head.appendChild(close)
     box.appendChild(head)
@@ -1840,17 +1861,24 @@ function mountHealthBanner(tFn) {
     const title = el('div', 'margin-bottom:4px', health.title || '')
     title.setAttribute('data-role', 'title')
     box.appendChild(title)
-    const hint = el('div', 'color:#ddd;margin-bottom:10px', health.hint || '')
+    const hint = el('div', 'color:var(--dsw-alias-label-secondary,#ddd);margin-bottom:10px', health.hint || '')
     hint.setAttribute('data-role', 'hint')
     box.appendChild(hint)
     // Tier-1 状态行同源：横幅里也常驻一行去向（横幅/免打扰/上条结果），用户不用切回设置页
-    const delivery = el('div', 'color:#bbb;font-size:12px;margin-bottom:10px', deliveryText)
+    const delivery = el('div', 'color:var(--dsw-alias-label-tertiary,#bbb);font-size:12px;margin-bottom:10px', deliveryText)
     delivery.setAttribute('data-role', 'delivery')
     box.appendChild(delivery)
 
     const row = el('div', 'display:flex;gap:8px;flex-wrap:wrap')
+    let firstAction = true
     const btn = (label, onClick) => {
-      const b = el('button', 'padding:5px 10px;border-radius:6px;border:1px solid #666;background:#3a2a2a;color:#fff;cursor:pointer;font:inherit', label)
+      // 首个动作按钮用反色高亮（主 CTA），其余为描边次级样式
+      const isPrimary = firstAction
+      firstAction = false
+      const style = isPrimary
+        ? 'padding:6px 12px;border-radius:6px;border:.5px solid transparent;background:var(--dsw-alias-label-primary,#fff);color:var(--dsw-alias-bg-base,#2b1d1d);cursor:pointer;font:inherit'
+        : 'padding:6px 12px;border-radius:6px;border:.5px solid var(--dsw-alias-border-l4,#666);background:transparent;color:var(--dsw-alias-label-primary,#fff);cursor:pointer;font:inherit'
+      const b = el('button', style, label)
       b.addEventListener('click', onClick)
       return b
     }
@@ -1860,9 +1888,9 @@ function mountHealthBanner(tFn) {
       row.appendChild(btn(_tr('ui.banner.openSettings'), async () => {
         try {
           const d = await getJson(OPEN_SETTINGS_ROUTE, { method: 'POST' })
-          if (hint) hint.textContent = d && d.ok ? _tr('ui.banner.openedSettings') : _tr('ui.banner.openFailed')
+          setHint(d && d.ok ? _tr('ui.banner.openedSettings') : _tr('ui.banner.openFailed'))
         } catch {
-          if (hint) hint.textContent = _tr('ui.banner.openFailed')
+          setHint(_tr('ui.banner.openFailed'))
         }
       }))
     }
@@ -1881,8 +1909,8 @@ function mountHealthBanner(tFn) {
             body: JSON.stringify({ mode: repairMode }),
           })
           if (d && d.health) render(d.health, d)
-          if (d && d.regFix && d.regFix.note && hint) hint.textContent = d.regFix.note
-        } catch { /* ignore */ } finally { busy = false }
+          if (d && d.regFix && d.regFix.note) setHint(d.regFix.note)
+        } catch { setHint(_tr('ui.err.selfcheck')) } finally { busy = false }
       }))
     }
     // 错误横幅原本漏渲染 actions 里的 test（delivery_failed / powershell_blocked 的提示叫用户点发送测试通知，
@@ -1895,30 +1923,30 @@ function mountHealthBanner(tFn) {
           const d = await getJson(TEST_ROUTE, { method: 'POST' })
           if (d && d.check && d.check.health) render(d.check.health, d.check)
           else if (d && d.health) render(d.health, d)
-          if (d && d.note) {
-            const curHint = box && box.querySelector('[data-role="hint"]')
-            if (curHint) curHint.textContent = d.note
-          }
-        } catch {
-          const curHint = box && box.querySelector('[data-role="hint"]')
-          if (curHint) curHint.textContent = _tr('ui.err.test')
-        } finally { busy = false }
+          if (d && d.note) setHint(d.note)
+        } catch { setHint(_tr('ui.err.test')) } finally { busy = false }
       }))
     }
     row.appendChild(btn(_tr('ui.ctrl.export'), async () => {
+      if (busyExport) return
+      busyExport = true
       try {
         const d = await getJson(EXPORT_ROUTE, { method: 'POST' })
         const text = (d && d.text) || ''
-        if (text && copyText(text)) { if (hint) hint.textContent = _tr('ui.diag.copied') }
-      } catch { /* ignore */ }
+        if (!text) { setHint(_tr('ui.err.export')); return }
+        const copied = await copyText(text)
+        setHint(copied ? _tr('ui.diag.copied') : _tr('ui.diag.generated'))
+      } catch { setHint(_tr('ui.err.export')) } finally { busyExport = false }
     }))
     row.appendChild(btn(_tr('ui.ctrl.report'), async () => {
+      if (busyReport) return
+      busyReport = true
       try {
         const d = await getJson(REPORT_PATH, { method: 'POST' })
-        if (d && d.url) {
-          try { window.open(d.url, '_blank', 'noopener') } catch { /* ignore */ }
-          if (hint) hint.textContent = _tr('ui.diag.reportOpened') }
-      } catch { /* ignore */ }
+        if (!d || !d.url) { setHint(_tr('ui.err.report')); return }
+        try { window.open(d.url, '_blank', 'noopener') } catch { /* ignore */ }
+        setHint(_tr('ui.diag.reportOpened'))
+      } catch { setHint(_tr('ui.err.report')) } finally { busyReport = false }
     }))
     box.appendChild(row)
     lastActionKey = actionKey
@@ -1941,16 +1969,27 @@ function mountHealthBanner(tFn) {
   const onVis = () => { if (!document.hidden) void poll() }
   try { window.addEventListener('focus', onFocus) } catch { /* ignore */ }
   try { document.addEventListener('visibilitychange', onVis) } catch { /* ignore */ }
-  // 语言变化时重挂横幅（按钮标签是建节点时写死的）：有错误态就删掉旧盒子按新语言重建
+  // 语言变化：按钮标签/标题都是建节点时写死的 → 有错误态就按新语言重建，并立刻重拉一次 /status
+  // （Host 返回的 health.title/hint 也随生效语言变化）。
   let localeNotify = null
   try {
     if (typeof uiLocaleListeners !== 'undefined' && uiLocaleListeners && typeof uiLocaleListeners.add === 'function') {
       localeNotify = () => {
         if (lastHealth && lastHealth.level === 'error') { remove(); try { render(lastHealth, lastPayload) } catch { /* ignore */ } }
+        void poll()
       }
       uiLocaleListeners.add(localeNotify)
     }
   } catch { /* ignore */ }
+  // Escape 关闭横幅：只在焦点位于横幅内时生效。用户在设置弹窗里按 Escape 关弹窗时，
+  // 不能顺手把桌面错误横幅也永久关掉（dismiss 是按错误码记忆的，关了就不再出现）。
+  const onKeyDown = (e) => {
+    if (!e || e.key !== 'Escape' || !box) return
+    try { if (typeof box.contains === 'function' && !box.contains(document.activeElement)) return } catch { /* 假 DOM 无 contains/activeElement：保持旧行为 */ }
+    try { writeDismissed(lastCode) } catch { /* ignore */ }
+    remove()
+  }
+  try { document.addEventListener('keydown', onKeyDown) } catch { /* ignore */ }
 
   return () => {
     try { if (localeNotify && typeof uiLocaleListeners !== 'undefined' && uiLocaleListeners && typeof uiLocaleListeners.delete === 'function') uiLocaleListeners.delete(localeNotify) } catch { /* ignore */ }
@@ -1958,6 +1997,7 @@ function mountHealthBanner(tFn) {
     try { clearInterval(interval) } catch { /* ignore */ }
     try { window.removeEventListener('focus', onFocus) } catch { /* ignore */ }
     try { document.removeEventListener('visibilitychange', onVis) } catch { /* ignore */ }
+    try { document.removeEventListener('keydown', onKeyDown) } catch { /* ignore */ }
     remove()
   }
 }
@@ -1991,7 +2031,7 @@ function previewSound(sound) {
 }
 
 window.__ModuleLoader__.load({
-  id: '@local/dsh-notification',
+  id: 'dsh-notification-focus',
   factory(require) {
     cdiag('factory called')
     // React 是宿主静态 seed，try/catch 防御；失败不影响焦点/静音等核心功能。
@@ -2045,14 +2085,20 @@ window.__ModuleLoader__.load({
         style.id = SETTINGS_CSS_ID
       }
       style.textContent = `
-.dshnotify-wrap{display:flex;flex-direction:column;gap:12px;max-width:760px;min-width:0;width:100%;box-sizing:border-box;color:var(--dsw-alias-label-primary,#0f1115);font-family:"Microsoft YaHei UI","Microsoft YaHei","Yu Gothic UI","Hiragino Kaku Gothic ProN","Malgun Gothic","PingFang SC","Hiragino Sans GB","Segoe UI",Arial,sans-serif;font-synthesis-weight:none}
+.dshnotify-wrap{display:flex;flex-direction:column;gap:12px;max-width:760px;min-width:0;width:100%;box-sizing:border-box;padding-bottom:16px;color:var(--dsw-alias-label-primary,#0f1115);font-family:"Microsoft YaHei UI","Microsoft YaHei","Yu Gothic UI","Hiragino Kaku Gothic ProN","Malgun Gothic","PingFang SC","Hiragino Sans GB","Segoe UI",Arial,sans-serif;font-synthesis-weight:none}
 /* 兼容旧 DSH 构建：0.2.2 起主题层已把 colorScheme 写到根元素，原生弹层自动深色；
    早期构建没写，这里在插件作用域内兜底（当前版本同值，无副作用）。
    0.5.12 起两处下拉已改自绘（.dshnotify-menu 全走主题 token），这条兜底只剩 time 等原生控件需要。 */
 body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
-.dshnotify-sec{font-size:12px;line-height:18px;font-weight:400;letter-spacing:.02em;color:var(--dsw-alias-label-secondary,#61666b)}
-.dshnotify-row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1))}
+.dshnotify-sec{margin-top:20px;padding-bottom:6px;border-bottom:.5px solid var(--dsw-alias-border-l3,rgba(0,0,0,.08));font-size:12px;line-height:18px;font-weight:400;letter-spacing:.04em;color:var(--dsw-alias-label-secondary,#61666b)}
+.dshnotify-row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:12px 0;border-bottom:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1))}
 .dshnotify-row:last-child{border-bottom:none}
+.dshnotify-row+.dshnotify-row{margin-top:-12px}
+.dshnotify-row:has(+.dshnotify-sec){border-bottom:none}
+.dshnotify-row>div:first-child{min-width:0;overflow-wrap:anywhere}
+/* 安装结果摘要横幅自带底色/圆角：不参与普通行 +12/-12 的贴边节奏，上下留正常间距。 */
+.dshnotify-row.dshnotify-install-banner{margin:12px 0;border-bottom:none}
+.dshnotify-install-banner+.dshnotify-row{margin-top:12px}
 /* task-32：真机全局设置（内容区约 548–566px）非中文状态行被右侧动作按钮组挤到 ~79px 且 ru 按钮越界。
    仅状态行允许整体换行：左列可收缩/长文可断行；按钮组可落到下一行并右对齐，超宽时在组内换行。
    zh/zh-Hant 三按钮总宽约 300px：首列 flex-basis 220 + 列距 24 + 300 = 544px，仍可同一行保持旧观感。 */
@@ -2060,9 +2106,18 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 .dshnotify-statusrow>div:first-child{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
 .dshnotify-rowtitle{font-size:14px;line-height:20px;color:var(--dsw-alias-label-primary,#0f1115)}
 .dshnotify-rowdesc{margin-top:4px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}
+/* 状态行次要信息（身份说明、去向行）再降一级：11px 三级文字色 + 等宽数字 */
+.dshnotify-status-meta{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#81858c);font-variant-numeric:tabular-nums}
 .dshnotify-select{display:inline-flex;align-items:center;justify-content:space-between;gap:12px;min-width:130px;height:34px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-3,#fff);font:inherit;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary,#0f1115);cursor:pointer}
+/* 伪装成下拉的文本输入（静音时段/自定义音路径）：光标必须是文本光标而不是 pointer */
+input.dshnotify-select{cursor:text}
+input[inputmode="numeric"].dshnotify-select{width:92px;min-width:86px;padding:0 8px;text-align:center;font-variant-numeric:tabular-nums;letter-spacing:.03em}
+input[type="number"].dshnotify-select{width:96px;min-width:88px;padding:0 10px;text-align:right;font-variant-numeric:tabular-nums}
+.dshnotify-select[aria-invalid="true"]{border-color:var(--dsw-alias-state-error-primary,#c62828)}
 .dshnotify-select:focus-visible{outline:none;border-color:var(--dsw-alias-state-business-primary,#4176e6)}
-@media (hover:hover){.dshnotify-select:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}}
+@media (hover:hover){button.dshnotify-select:hover,.dshnotify-mini:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}}
+input.dshnotify-select:hover:not(:disabled),.dshnotify-search:hover:not(:disabled),.dshnotify-name-editor input:hover:not(:disabled){border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 45%,var(--dsw-alias-border-l4,rgba(0,0,0,.16)))}
+input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-name-editor input:focus-visible{outline:none;border-color:var(--dsw-alias-state-business-primary,#4176e6);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 18%,transparent)}
 /* 自绘下拉（issue #1 第 ② 点：深色下原生 select 弹层白底/近白字）。触发器沿用 .dshnotify-select；
    弹层在组件内绝对定位渲染（不 portal），颜色全部走 DSH 主题 token，跟随主题切换。 */
 .dshnotify-selectwrap{position:relative;display:inline-flex;flex-direction:column;min-width:130px;max-width:100%}
@@ -2070,46 +2125,66 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 .dshnotify-select:disabled{opacity:.55;cursor:default}
 .dshnotify-select:disabled:hover{background:var(--dsw-alias-bg-layer-3,#fff)}
 .dshnotify-select-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
-.dshnotify-select-arrow{flex:none;font-size:10px;line-height:1;color:var(--dsw-alias-label-tertiary,#81858c)}
-.dshnotify-menu{position:absolute;top:calc(100% + 6px);right:0;left:auto;z-index:60;min-width:100%;max-width:320px;max-height:340px;overflow:auto;display:flex;flex-direction:column;gap:2px;padding:6px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-3,#fff);box-shadow:var(--dsw-elevation-prominent,rgba(0,0,0,.2));color:var(--dsw-alias-label-primary,#0f1115)}
+.dshnotify-select-arrow{flex:none;font-size:10px;line-height:1;color:var(--dsw-alias-label-tertiary,#81858c);transition:transform .15s ease}
+.dshnotify-select-arrow-open{transform:rotate(180deg)}
+.dshnotify-menu{position:absolute;top:calc(100% + 6px);right:0;left:auto;z-index:60;min-width:100%;max-width:320px;max-height:340px;overflow:auto;scrollbar-width:thin;display:flex;flex-direction:column;gap:2px;padding:6px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-3,#fff);box-shadow:var(--dsw-elevation-prominent,rgba(0,0,0,.2));color:var(--dsw-alias-label-primary,#0f1115);animation:dshnotify-menu-in .12s ease}
 .dshnotify-menu-up{top:auto;bottom:calc(100% + 6px)}
+@keyframes dshnotify-menu-in{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.dshnotify-menu{animation:none}}
 .dshnotify-option{display:flex;align-items:center;gap:8px;width:100%;padding:7px 10px;border:none;border-radius:8px;background:transparent;font:inherit;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary,#0f1115);text-align:left;cursor:pointer}
 .dshnotify-option:hover,.dshnotify-option-active{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}
-.dshnotify-option-current{color:var(--dsw-alias-state-business-primary,#4176e6)}
+.dshnotify-option-current{color:var(--dsw-alias-state-business-primary,#4176e6);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 10%,transparent)}
 .dshnotify-option-check{flex:none;width:12px;font-size:11px;line-height:1;color:var(--dsw-alias-state-business-primary,#4176e6)}
 .dshnotify-option-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dshnotify-save{height:34px;padding:0 16px;border:.5px solid transparent;border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-base,#fff);font:inherit;font-size:13px;font-weight:400;cursor:pointer;white-space:nowrap}
-.dshnotify-save:hover{filter:brightness(1.08)}
+.dshnotify-save{height:34px;padding:0 16px;border:.5px solid transparent;border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-base,#fff);font:inherit;font-size:13px;font-weight:400;cursor:pointer;white-space:nowrap;transition:opacity .15s ease,background .15s ease,border-color .15s ease,transform .08s ease}
+.dshnotify-save:hover:not(:disabled){opacity:.86}
+.dshnotify-save:active:not(:disabled){transform:translateY(.5px)}
 .dshnotify-save:disabled{opacity:.55;cursor:default}
-.dshnotify-save:disabled:hover{filter:none}
+.dshnotify-save:disabled:hover{opacity:.55}
 /* 状态行动作按钮用次级样式（评审）：浅色白底描边、深色层底亮字，避免一排高对比蓝按钮；主 CTA（示例提醒的发送）仍用默认蓝 */
 .dshnotify-save-plain{background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16))}
-.dshnotify-save-plain:hover{filter:none;background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}
+.dshnotify-save-plain:hover:not(:disabled){opacity:1;background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}
+/* 统一键盘焦点环：只在 :focus-visible 出现，鼠标点击不闪 */
+.dshnotify-save:focus-visible,.dshnotify-mini:focus-visible,.dshnotify-savebar-retry:focus-visible,.dshnotify-name-btn:focus-visible,.dshnotify-hitem button:focus-visible,.dshnotify-wsgroup-toggle:focus-visible,.dshnotify-wsgroup:focus-visible,.dshnotify-check:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:2px}
 /* 健康状态小圆点：颜色只落在圆点上，正文用中性的次级文字色（评审：整段绿字太刺眼） */
 .dshnotify-statusdot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px}
 .dshnotify-note{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#81858c)}
 /* 2026-11-30 P2：保存反馈条提到 wrap 顶层（sticky top）。旧写法挂在 flex 行里，包含块只有行高，sticky 无效。 */
-.dshnotify-savebar{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:8px;min-height:28px;padding:6px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2,#fff);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b);box-shadow:0 1px 0 var(--dsw-alias-border-l2,rgba(0,0,0,.06))}
+.dshnotify-savebar{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:8px;min-height:32px;padding:6px 12px;border:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-2,#fff);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b);transition:background .18s ease,border-color .18s ease,color .18s ease}
 /* 插件详情页内嵌表单挂在 bg-base 页面上（深色 #151517），保存条跟随该表面；全局设置页用上面的 bg-layer-2（深色 #2C2C2E）。两者都必须不透明，sticky 才能挡住滚动内容。 */
 .dshnotify-savebar-base{background:var(--dsw-alias-bg-base,#fff)}
-.dshnotify-savebar-error{color:var(--dsw-alias-state-error-primary,#c62828);background:rgba(198,40,40,.06)}
-.dshnotify-savebar-retry{height:24px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:6px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+/* 错误态底色改为 color-mix 与表面混合（不再用半透明 rgba，避免 sticky 滚动时透出文字） */
+.dshnotify-savebar-error{color:var(--dsw-alias-state-error-primary,#c62828);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c62828) 10%,var(--dsw-alias-bg-layer-2,#fff));border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c62828) 32%,transparent)}
+.dshnotify-savebar-base.dshnotify-savebar-error{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c62828) 12%,var(--dsw-alias-bg-base,#fff))}
+/* 保存成功：淡绿描边 + 前置 6px 绿点（状态点语义与状态行一致） */
+.dshnotify-savebar[data-state="saved"]{border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#1a7f37) 40%,transparent)}
+.dshnotify-savebar[data-state="saved"]::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-success-primary,#1a7f37)}
+.dshnotify-savebar-retry{height:24px;margin-left:auto;padding:0 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:6px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;transition:background .15s ease,border-color .15s ease}
+.dshnotify-savebar-retry:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));border-color:var(--dsw-alias-state-business-primary,#4176e6)}
 .dshnotify-inline-error{font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary,#c62828)}
 .dshnotify-inline-warn{font-size:12px;line-height:18px;color:var(--dsw-alias-state-warn-primary,#b26a00)}
-.dshnotify-search{flex:1;min-width:0;height:32px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);font:inherit;font-size:13px;color:var(--dsw-alias-label-primary,#0f1115)}
+.dshnotify-search{flex:1 1 180px;min-width:160px;height:32px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);font:inherit;font-size:13px;color:var(--dsw-alias-label-primary,#0f1115)}
+.dshnotify-search::placeholder{color:var(--dsw-alias-label-tertiary,#81858c)}
+/* 工具栏里的小按钮与搜索框同高，视觉基线对齐 */
+.dshnotify-toolbar .dshnotify-mini{height:32px}
 .dshnotify-check{width:18px;height:18px;accent-color:var(--dsw-alias-state-business-primary,#4176e6);cursor:pointer}
-.dshnotify-history{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto}
+.dshnotify-history{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto;scrollbar-width:thin}
+/* 空态给一张圆角虚线卡片，避免一行灰字显得像坏了 */
+.dshnotify-history-empty{margin-top:4px;padding:12px;border:1px dashed var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08))}
 .dshnotify-hitem{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:6px;background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08));font-size:12px}
-.dshnotify-hitem button{cursor:pointer;background:none;border:none;color:var(--dsw-alias-state-business-primary,#4176e6)}
-.dshnotify-risk{font-size:11px;line-height:16px;color:var(--dsw-alias-state-warn-primary,#b26a00);opacity:.9}
-.dshnotify-wsgroup{display:flex;align-items:center;gap:8px;min-height:28px;padding:8px 0 2px;border-bottom:2px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));cursor:pointer;font-size:14px;font-weight:400;line-height:22px;color:var(--dsw-alias-label-primary,#0f1115)}
+.dshnotify-hitem>span{flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.45;font-variant-numeric:tabular-nums}
+.dshnotify-hitem button{flex:none;white-space:nowrap;cursor:pointer;background:none;border:none;border-radius:4px;padding:2px 4px;color:var(--dsw-alias-state-business-primary,#4176e6)}
+.dshnotify-hitem button:hover{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 12%,transparent)}
+.dshnotify-risk{font-size:11px;line-height:16px;color:var(--dsw-alias-state-warn-primary,#b26a00);padding:4px 10px;border-left:3px solid var(--dsw-alias-state-warn-primary,#b26a00);border-radius:0 6px 6px 0;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 8%,transparent)}
+.dshnotify-wsgroup{display:flex;align-items:center;gap:8px;min-height:28px;padding:8px 8px 2px;border-radius:8px;border-bottom:2px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));font-size:14px;font-weight:400;line-height:22px;color:var(--dsw-alias-label-primary,#0f1115)}
+.dshnotify-wsgroup-toggle{display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0;padding:0;border:none;background:none;font:inherit;font-size:14px;font-weight:400;line-height:22px;color:var(--dsw-alias-label-primary,#0f1115);text-align:left;cursor:pointer;border-radius:6px}
+@media (hover:hover){.dshnotify-wsgroup:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}}
 .dshnotify-wsgroup-open{border-bottom:none;padding-bottom:0}
 .dshnotify-wsgroup-open + .dshnotify-mute-row{padding-top:8px}
 .dshnotify-mute-row{position:relative;padding-left:20px}
 /* 子会话之间细线；每组最后一项用粗线分隔下一个工作区 */
 .dshnotify-mute-row:not(.dshnotify-mute-row-last)::after{content:"";position:absolute;left:20px;right:0;bottom:0;height:1px;background:var(--dsw-alias-border-l3,rgba(0,0,0,.06))}
 .dshnotify-mute-row-last::after{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--dsw-alias-border-l4,rgba(0,0,0,.16))}
-.dshnotify-name-editor input{font-size:14px;line-height:22px}
 .dshnotify-wsgroup-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dshnotify-wsgroup-count{margin-left:auto;flex:none;text-align:right;font-size:12px;font-weight:400;line-height:16px;color:var(--dsw-alias-label-tertiary,#81858c);font-variant-numeric:tabular-nums}
 .dshnotify-folder{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:none;color:var(--dsw-alias-label-tertiary,#81858c)}
@@ -2118,13 +2193,22 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 .dshnotify-mute-title{font-size:14px;line-height:22px;font-weight:400;color:var(--dsw-alias-label-primary,#0f1115);word-break:break-word;overflow-wrap:anywhere}
 .dshnotify-mute-line{position:relative;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0}
 .dshnotify-name-bubble{position:absolute;left:0;top:100%;margin-top:6px;z-index:5;max-width:280px;padding:6px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));box-shadow:var(--dsw-elevation-prominent,rgba(0,0,0,.2));font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,#61666b)}
-.dshnotify-name-btn{flex:none;padding:0 2px;border:none;background:none;color:var(--dsw-alias-state-business-primary,#4176e6);font:inherit;font-size:11px;line-height:18px;cursor:pointer;opacity:.85}
+.dshnotify-name-btn{flex:none;padding:0 2px;border:none;background:none;color:var(--dsw-alias-state-business-primary,#4176e6);font:inherit;font-size:11px;line-height:18px;cursor:pointer;opacity:.85;border-radius:4px}
 .dshnotify-name-btn:hover{opacity:1;text-decoration:underline}
-.dshnotify-name-editor{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
-.dshnotify-name-editor input{flex:1;min-width:0;height:28px;padding:0 10px;font:inherit;font-size:14px;line-height:22px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115)}
-.dshnotify-mini{flex:none;min-width:0;height:28px;padding:0 10px;font:inherit;font-size:12px;line-height:20px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);cursor:pointer}
+.dshnotify-name-editor{display:flex;align-items:center;gap:8px;flex:1;min-width:0;flex-wrap:wrap;row-gap:6px}
+.dshnotify-name-editor input{flex:1 1 140px;min-width:120px;height:28px;padding:0 10px;font:inherit;font-size:14px;line-height:22px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115)}
+.dshnotify-mini{flex:none;min-width:0;height:28px;padding:0 10px;font:inherit;font-size:12px;line-height:20px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);cursor:pointer;transition:background .15s ease,border-color .15s ease,color .15s ease}
+/* 历史筛选 chips 激活态：反色实心，明确区分「已选中」 */
+.dshnotify-mini[aria-pressed="true"]{background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-base,#fff);border-color:transparent}
 .dshnotify-mini-save{border:none;background:var(--dsw-alias-state-business-primary,#4176e6);color:var(--dsw-alias-label-primary-foreground,#fff)}
 .dshnotify-name-count{font-size:11px;line-height:16px;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#81858c)}
+/* 单行免打扰按钮：保留 .dshnotify-select 外观，内容居中；已静音时淡蓝高亮 */
+.dshnotify-mutebtn{justify-content:center;text-align:center}
+.dshnotify-mutebtn[aria-pressed="true"]{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 12%,var(--dsw-alias-bg-layer-3,#fff));border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 30%,transparent);color:var(--dsw-alias-state-business-primary,#4176e6)}
+/* 自定义音路径行：窄屏输入框独占一行，Windows 长路径不被挤断 */
+.dshnotify-custom-row{flex-wrap:wrap;row-gap:8px}
+/* 分区标题后的说明升级为左竖线轻提示条（比纯灰字更有层次） */
+.dshnotify-sec+.dshnotify-note{padding:6px 10px;border-left:3px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:0 6px 6px 0;background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08))}
 `
       if (!style.isConnected) document.head.appendChild(style)
     }
@@ -2303,7 +2387,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
     // （深色 = --dsw-alias-bg-base #151517）上。保存条跟随入口表面，避免深色下出现偏亮横带。
     function SettingsView(props = {}) {
       const surface = props && props.surface === 'base' ? 'base' : 'panel'
-    const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: false, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], voicesLoadFailed: false, customSounds: {}, historyEnabled: true, historyItems: [], historyReadFailed: false, settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null })
+    const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: true, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], voicesLoadFailed: false, customSounds: {}, historyEnabled: true, historyItems: [], historyReadFailed: false, settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', saveErrorKey: '', configLoadFailed: false, clearPending: false, autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null })
       // D2（2026-11-30 发版前复核）：请求生命周期按动作管理，不再共用一个 busy 槽位。
       // inflightRef 是同步镜像（setState 异步：同一 tick 连点也要被挡）；watchdogRef 每个 kind 一个，
       // 只清自己的计时器；完成/超时都走 finishInflight(kind) → withoutInflight(只删自己)。
@@ -2316,9 +2400,14 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       const finishInflight = (kind, patch = {}) => {
         clearWatchdog(kind)
         inflightRef.current = withoutInflight(inflightRef.current, kind)
+        // 非保存类错误（超时/测试/导出/报告…）只带 saveError 文案：默认清掉 saveErrorKey，
+        // 否则切语言时 onLocale 会按陈旧 key 取词，把已消失的可重试错误“复活”出重试按钮。
+        const safePatch = patch && Object.prototype.hasOwnProperty.call(patch, 'saveError') && !Object.prototype.hasOwnProperty.call(patch, 'saveErrorKey')
+          ? { ...patch, saveErrorKey: '' }
+          : patch
         setState(s => {
           const next = withoutInflight(s.inflight, kind)
-          return { ...s, inflight: next, ...patch }
+          return { ...s, inflight: next, ...safePatch }
         })
       }
       const startInflight = (kind, timeoutMs, timeoutMsg) => {
@@ -2339,6 +2428,10 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       stateRef.current = state
       const aliveFlag = React.useRef(true)
       const dirtyRef = React.useRef(false) // 用户在启动 GET 返回前已改过，则 GET 不得覆盖
+      // 并发/自动保存三件套统一在这里声明（历史上散落在下方 save 附近，读代码时不易发现）：
+      const revRef = React.useRef(0) // 最近一次 GET/POST 响应的配置版本号，随每次写请求带回（宿主不匹配即 409）
+      const baselineRef = React.useRef(null) // 已落盘基线：自动保存只提交相对它真正变化的字段
+      const autoSaveRef = React.useRef({ ready: false, last: '', timer: null, fields: null }) // 就绪标记 / 上次签名 / 防抖定时器 / 上次字段指纹
       // F15 409 重载：记录冲突时刻的本地配置快照。重载 GET 返回时以宿主真值为底，只把
       // 「当前本地状态相对快照的差量」当作 409 之后的新编辑保留；其余一律回到宿主真值。
       const conflictReloadRef = React.useRef(null)
@@ -2348,6 +2441,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       const graceNoticeTimer = React.useRef(null) // 审批秒数超界提示 2.5s 自动隐
       const timeNoticeTimer = React.useRef(null) // 静音时段非法输入提示 4s 自动隐
       const snoozeTimer = React.useRef(null) // 临时静音到期自动刷新（到期后 +1s 重渲染，卸载必清）
+      const clearPendingTimer = React.useRef(null) // 「清空历史」二次确认 4s 自动复位（卸载必清）
       const showTimeNotice = (raw) => {
         if (timeNoticeTimer.current) clearTimeout(timeNoticeTimer.current)
         setState(s => ({ ...s, timeNotice: tUi('ui.time.invalid', { raw }) }))
@@ -2375,13 +2469,22 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         if (timeNoticeTimer.current) clearTimeout(timeNoticeTimer.current)
         if (snoozeTimer.current) { clearTimeout(snoozeTimer.current); snoozeTimer.current = null }
         if (dndSamplePollRef.current) { clearTimeout(dndSamplePollRef.current); dndSamplePollRef.current = null }
+        // 自动保存防抖与「清空历史」二次确认定时器：卸载后不得再 setState
+        if (autoSaveRef.current && autoSaveRef.current.timer) { clearTimeout(autoSaveRef.current.timer); autoSaveRef.current.timer = null }
+        if (clearPendingTimer.current) { clearTimeout(clearPendingTimer.current); clearPendingTimer.current = null }
         for (const t of Object.values(watchdogRef.current)) { try { clearTimeout(t) } catch { /* ignore */ } }
         watchdogRef.current = {}
       }, [])
-      // 语言变化（DSH 全局切换 / 设置里改语言）→ 版本号 +1 触发重渲染；文案全走 tUi 现查
+      // 语言变化（DSH 全局切换 / 设置里改语言）→ 版本号 +1 触发重渲染；文案全走 tUi 现查。
+      // 保存错误同时按结构化 key 重新取词：报错后切语言，保存条与重试按钮都跟随新语言。
       React.useEffect(() => {
         const onLocale = () => {
-          if (aliveFlag.current) setState(s => ({ ...s, uiLocaleVersion: (s.uiLocaleVersion || 0) + 1 }))
+          if (!aliveFlag.current) return
+          setState(s => ({
+            ...s,
+            uiLocaleVersion: (s.uiLocaleVersion || 0) + 1,
+            saveError: s.saveErrorKey ? tUi(s.saveErrorKey) : s.saveError,
+          }))
         }
         try { uiLocaleListeners.add(onLocale) } catch { /* ignore */ }
         return () => { try { uiLocaleListeners.delete(onLocale) } catch { /* ignore */ } }
@@ -2432,7 +2535,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           .then(d => {
             if (!alive) return
             // Host 路由缺失（插件 Host 没加载 / DSH 接口不兼容）时不能永远停在「加载中…」
-            if (!d) { setState(s => ({ ...s, loading: false, saveError: tUi('ui.err.configUnavailable') })); return }
+            if (!d) { setState(s => ({ ...s, loading: false, configLoadFailed: true, saveError: tUi('ui.err.configUnavailable'), saveErrorKey: 'ui.err.configUnavailable' })); return }
             if (typeof d.rev === 'number') revRef.current = d.rev
             // F15：这次 GET 是否是 409 触发的冲突重载？是则不再走旧的 dirtyRef「保留本地四字段」分支：
             // 被拒的差量必须被宿主真值覆盖；只有冲突快照之后用户新做的编辑才保留（按字段/按差量叠加）。
@@ -2447,11 +2550,13 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             setState(s => {
             const host = {
             ...s,
+            configLoadFailed: false,
+            ...(s.saveErrorKey === 'ui.err.configUnavailable' ? { saveError: '', saveErrorKey: '' } : {}),
             enabled: d.enabled !== false, types: d.types || [], typesMode: d.typesMode === 'custom' ? 'custom' : 'all', sounds: d.sounds || {}, choices: d.choices || [],
             idleEnabled: d.idleEnabled === true, idleSeconds: Math.max(1, Math.min(86400, Math.round(Number(d.idleMs) / 1000) || 60)),
             quietStart: d.quietStart || '', quietEnd: d.quietEnd || '',
             graceSeconds: Math.max(0, Math.min(60, Math.round(Number(d.approvalGraceMs) / 1000) || 0)),
-            alwaysNotify: d.alwaysNotify === true, clickEnabled: d.clickEnabled === true, pauseButtons: false,
+            alwaysNotify: d.alwaysNotify === true, clickEnabled: d.clickEnabled !== false, pauseButtons: false,
             approvalButtons: d.approvalButtons === true, approveEnabled: d.approveEnabled === true,
             ttsEnabled: d.ttsEnabled === true, ttsVoice: d.ttsVoice || '', customSounds: d.customSounds || {},
             historyEnabled: d.historyEnabled !== false,
@@ -2545,6 +2650,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             // 自动保存基线：正常路径沿用「以合并结果为基线」；409 重载以宿主真值为基线。
             // 若保留了 409 后的新编辑：autoSave.last 停在宿主真值签名（≠ 当前 state）→ 下一拍自动按新 rev 保存新编辑。
             baselineRef.current = conflictMode ? configFields(host) : configFields(merged)
+            if (conflictMode) autoSaveRef.current.fields = null // 409 重载后字段指纹作废，按新宿主真值重新取
             autoSaveRef.current.last = conflictMode && keptPostConflictEdits ? configSignature(configFields(host)) : configSignature(merged)
             autoSaveRef.current.ready = true
             return merged
@@ -2558,12 +2664,10 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           .catch(() => {
             if (!alive) return
             conflictReloadRef.current = null
-            setState(s => {
-              baselineRef.current = configFields(s)
-              autoSaveRef.current.last = configSignature(s)
-              autoSaveRef.current.ready = true
-              return { ...s, loading: false }
-            })
+            // 加载失败绝不把默认值当已同步基线：保持 ready=false，自动保存不会把未加载的默认值当差量发出去；
+            // 明确提示失败，保存条上的重试按钮改为重新加载配置。
+            autoSaveRef.current.ready = false
+            setState(s => ({ ...s, loading: false, configLoadFailed: true, saveError: tUi('ui.err.configUnavailable'), saveErrorKey: 'ui.err.configUnavailable' }))
           })
         void fetch(VOICES_ROUTE, { headers: { accept: 'application/json' } })
           .then(r => {
@@ -2624,10 +2728,6 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       const captureSendSnapshot = (override) => {
         try { return configFields({ ...(stateRef.current || {}), ...(override || {}) }) } catch { return null }
       }
-      const baselineRef = React.useRef(null)
-      // F15 并发版本号：来自最近一次 GET/POST 响应的 rev，随每次写请求带回（宿主不匹配即 409）。
-      const revRef = React.useRef(0)
-      const autoSaveRef = React.useRef({ ready: false, last: '', timer: null })
       const changedFields = () => {
         const now = configFields(stateRef.current)
         const base = baselineRef.current || {}
@@ -2738,6 +2838,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         const sentSnapshot = captureSendSnapshot(null)
         fetch(CONFIG_ROUTE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...changed, baseRev: revRef.current }) })
           .then(r => {
+            if (!aliveFlag.current) return null
             // F15：另一处界面已改动（rev 过期）→ 重新拉取宿主真值并放弃本轮差量，绝不覆盖。
             if (r.status === 409) { beginConflictReload(sentRev, sentSnapshot); return null }
             if (!r.ok) throw new Error('HTTP ' + r.status)
@@ -2747,6 +2848,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             return r.json().catch(() => ({}))
           })
           .then(d => {
+            if (!aliveFlag.current) return
             if (!d) return // F15 409：已触发重载
             if (typeof d.rev === 'number') revRef.current = d.rev
             // 只有真正落盘才推进基线：persisted=false 的字段必须下次重试，不能被当成已保存
@@ -2784,11 +2886,11 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             }
             const warnText = (d && Array.isArray(d.warnings) && d.warnings.length) ? d.warnings.join(tUi('ui.save.warnSep')) : ''
             if (!persisted) {
-              setState(s => ({ ...s, saved: false, previewNote: warnText || s.previewNote, saveError: tUi('ui.err.savePersist') }))
+              setState(s => ({ ...s, saved: false, previewNote: warnText || s.previewNote, saveError: tUi('ui.err.savePersist'), saveErrorKey: 'ui.err.savePersist' }))
             } else {
               // types 和 typesMode 总是一起变，提示里只显示一次"提醒类型"
               const labels = [...new Set(keys.map(k => FIELD_LABELS[k] || k))]
-              setState(s => ({ ...s, saved: true, saveError: '', stickyNote: '', previewNote: warnText || s.previewNote,
+              setState(s => ({ ...s, saved: true, saveError: '', saveErrorKey: '', stickyNote: '', previewNote: warnText || s.previewNote,
                 // B10：保存成功 = 配置文件已重建，Host 不再返回 settingsLoadFailure → 提示随之消失
                 settingsLoadFailure: (d && d.settingsLoadFailure && typeof d.settingsLoadFailure.reason === 'string')
                   ? { reason: d.settingsLoadFailure.reason, at: Number(d.settingsLoadFailure.at) || 0 } : null,
@@ -2813,6 +2915,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
               void fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
                 .then(r => r.ok ? r.json() : null)
                 .then(d => {
+                  if (!aliveFlag.current) return
                   if (d) setState(s => ({ ...s, selfCheck: d }))
                   if (keys.includes('respectSystemDnd')) {
                     const stillOn = !!(stateRef.current && stateRef.current.respectSystemDnd === true)
@@ -2826,16 +2929,37 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                 .catch(() => {})
             }
           })
-          .catch(() => setState(s => ({ ...s, saved: false, saveError: tUi('ui.err.save'), autoStatus: tUi('ui.err.saveStatusFailed') })))
+          .catch(() => { if (aliveFlag.current) setState(s => ({ ...s, saved: false, saveError: tUi('ui.err.save'), saveErrorKey: 'ui.err.save', autoStatus: tUi('ui.err.saveStatusFailed') })) })
       }
+      // 自动保存：只在 state 变化后跑，并先用字段指纹短路（搜索打字/下拉高亮等只改 UI 字段的 setState
+      // 不再每次都做全量序列化）。last === '' 是 409 收敛的强制重排信号，必须绕过指纹短路。
+      const autoSaveFields = (s) => [
+        s.enabled, s.types, s.typesMode, s.sounds, s.idleEnabled, s.idleSeconds, s.quietStart, s.quietEnd,
+        s.graceSeconds, s.alwaysNotify, s.clickEnabled, s.approvalButtons, s.approveEnabled, s.ttsEnabled,
+        s.ttsVoice, s.customSounds, s.historyEnabled, s.mutedSessions, s.respectSystemDnd, s.language,
+      ]
+      const sameAutoSaveFields = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
       React.useEffect(() => {
         if (!autoSaveRef.current.ready) return
+        const fields = autoSaveFields(stateRef.current)
+        if (autoSaveRef.current.last !== '' && sameAutoSaveFields(fields, autoSaveRef.current.fields)) return
+        autoSaveRef.current.fields = fields
         const sig = configSignature(stateRef.current)
         if (sig === autoSaveRef.current.last) return
         autoSaveRef.current.last = sig
         if (autoSaveRef.current.timer) clearTimeout(autoSaveRef.current.timer)
         autoSaveRef.current.timer = setTimeout(() => save(), 400)
-      })
+      }, [state])
+      // 配置首次加载失败时的「重试」：清掉加载错误并重跑配置 effect（不是按默认值发保存差量）。
+      const retryConfigLoad = () => {
+        setState(s => ({
+          ...s,
+          configLoadFailed: false,
+          saveError: s.saveErrorKey === 'ui.err.configUnavailable' ? '' : s.saveError,
+          saveErrorKey: s.saveErrorKey === 'ui.err.configUnavailable' ? '' : s.saveErrorKey,
+        }))
+        setReloadTick(t => t + 1)
+      }
       // 自定义音效路径：本地绝对路径 + 合法扩展名；无效时立刻给可见反馈，不静默丢弃
       const validAudioPath = (v) => typeof v === 'string' && v.length > 0 && v.length <= 4096
         && /^[A-Za-z]:[\\\/]/.test(v) && !v.includes('://') && !v.startsWith('\\\\')
@@ -2856,16 +2980,18 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ customSounds: delta, baseRev: revRef.current }),
         }).then(r => {
+          if (!aliveFlag.current) return null
           if (r.status === 409) { beginConflictReload(sentRev, sentSnapshot); return null }
           if (!r.ok) throw new Error('HTTP ' + r.status)
           return r.json().catch(() => ({}))
         }).then(d => {
+          if (!aliveFlag.current) return
           if (!d) return // F15 409：已触发重载
           if (typeof d.rev === 'number') revRef.current = d.rev
           const warnText = (d && Array.isArray(d.warnings) && d.warnings.length) ? d.warnings.join(tUi('ui.save.warnSep')) : ''
           // 死角审查 P3：写盘失败不能当成功——不推进基线、不清错，自动保存/重试按钮还能补发
           if (d && d.persisted === false) {
-            setState(s => ({ ...s, previewNote: warnText || s.previewNote, saveError: tUi('ui.err.customPersist') }))
+            setState(s => ({ ...s, previewNote: warnText || s.previewNote, saveError: tUi('ui.err.customPersist'), saveErrorKey: 'ui.err.customPersist' }))
             return
           }
           // 推进基线（按差量合并，空串删键）：下一次自动保存的 diff 以这里为起点
@@ -2876,12 +3002,12 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             baselineRef.current = { ...b, customSounds: cs }
           } catch { /* ignore */ }
           // B10：写盘成功 = 配置文件已重建，Host 不再返回 settingsLoadFailure → 提示随其他保存路径一起清掉
-          setState(s => ({ ...s, saveError: '', previewNote: warnText || s.previewNote,
+          setState(s => ({ ...s, saveError: '', saveErrorKey: '', previewNote: warnText || s.previewNote,
             settingsLoadFailure: (d && d.settingsLoadFailure && typeof d.settingsLoadFailure.reason === 'string')
               ? { reason: d.settingsLoadFailure.reason, at: Number(d.settingsLoadFailure.at) || 0 } : null,
             settingsApplyFailed: !!(d && d.settingsApplyFailed === true),
             firstRunWriteFailed: !!(d && d.firstRunWriteFailed === true) }))
-        }).catch(() => setState(s => ({ ...s, saveError: tUi('ui.err.custom') })))
+        }).catch(() => { if (aliveFlag.current) setState(s => ({ ...s, saveError: tUi('ui.err.custom'), saveErrorKey: 'ui.err.custom' })) })
       }
       // 铃铛是即时开关：点一下就写盘，否则图标变了但通知照弹。
       // 死角审查 P2：只发相对基线的增删差量，整表发会覆盖另一实例刚加的免打扰。
@@ -2903,15 +3029,17 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ ...payload, baseRev: revRef.current }),
         }).then(r => {
+          if (!aliveFlag.current) return null
           if (r.status === 409) { beginConflictReload(sentRev, sentSnapshot); return null }
           if (!r.ok) throw new Error('HTTP ' + r.status)
           return r.json().catch(() => ({}))
         }).then(d => {
+          if (!aliveFlag.current) return
           if (!d) return // F15 409：已触发重载
           if (typeof d.rev === 'number') revRef.current = d.rev
           // 写盘失败不推进基线、不清错：之后自动保存仍会按差量补发
           if (d && d.persisted === false) {
-            setState(s => ({ ...s, saveError: tUi('ui.err.mutedPersist') }))
+            setState(s => ({ ...s, saveError: tUi('ui.err.mutedPersist'), saveErrorKey: 'ui.err.mutedPersist' }))
             return
           }
           try {
@@ -2924,13 +3052,13 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           // B10：写盘成功时同样清掉设置文件读取失败提示（Host 已完成重建）
           setState(s => ({
             ...s,
-            ...(([STRINGS_UI.zh['ui.err.mutedPersist'], STRINGS_UI.en['ui.err.mutedPersist'], STRINGS_UI.zh['ui.err.muted'], STRINGS_UI.en['ui.err.muted']].includes(s.saveError)) ? { saveError: '' } : {}),
+            ...((['ui.err.mutedPersist', 'ui.err.muted'].includes(s.saveErrorKey)) ? { saveError: '', saveErrorKey: '' } : {}),
             settingsLoadFailure: (d && d.settingsLoadFailure && typeof d.settingsLoadFailure.reason === 'string')
               ? { reason: d.settingsLoadFailure.reason, at: Number(d.settingsLoadFailure.at) || 0 } : null,
             settingsApplyFailed: !!(d && d.settingsApplyFailed === true),
             firstRunWriteFailed: !!(d && d.firstRunWriteFailed === true),
           }))
-        }).catch(() => setState(s => ({ ...s, saveError: tUi('ui.err.muted') })))
+        }).catch(() => { if (aliveFlag.current) setState(s => ({ ...s, saveError: tUi('ui.err.muted'), saveErrorKey: 'ui.err.muted' })) })
       }
       // Tier-1 工作区整组静默：一键增删整组会话，走同一 saveMuted 差量通道（基线差量防双开覆盖）
       // 红队 B1：Host 侧上限 200（state-store MAX_MUTED_SESSIONS）。旧实现先加再 slice，
@@ -3000,7 +3128,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       const folderIcon = (expanded, active) => {
         const Icon = P && (expanded ? P.IconFolderOpenRegular : P.IconFolderCloseRegular)
         return h('span', { className: 'dshnotify-folder' + (active ? ' dshnotify-folder-active' : '') },
-          Icon ? h(Icon, { size: 16 }) : h('span', null, '📁'))
+          Icon ? h(Icon, { size: 16 }) : h('span', { 'aria-hidden': 'true' }, '📁'))
       }
       // 展开工作区时懒加载完整首句（DSH 的 s.title 已在入库时被截断）
       const toggleGroup = (g, expanded) => {
@@ -3089,6 +3217,13 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         return setState(s => ({ ...s, openSelect: key, selectFlipUp: m.flip, selectMenuMaxH: m.maxH, selectActive: typeof active === 'number' ? active : selectActiveIndex(key) }))
       }
       const closeSelectMenu = () => setState(s => (s.openSelect === null ? s : { ...s, openSelect: null }))
+      // 键盘高亮移动时把选项滚进视口（假 DOM 没有 scrollIntoView 时静默跳过）
+      const scrollActiveOption = (key, idx) => {
+        try {
+          const node = typeof document !== 'undefined' && document.getElementById ? document.getElementById('dshnotify-list-' + key + '-' + idx) : null
+          if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' })
+        } catch { /* ignore */ }
+      }
       // 键盘：ArrowUp/Down 循环移动高亮、Home/End 到首尾、Enter/Space 选中、Escape 关闭（不冒泡给设置面板）
       const selectKeyDown = (e, key) => {
         const options = selectOptions(key)
@@ -3103,13 +3238,17 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           e.preventDefault()
           if (!open) { openSelectMenu(key, e.key === 'ArrowUp' ? Math.max(count - 1, 0) : active, e.currentTarget); return }
           const delta = e.key === 'ArrowDown' ? 1 : -1
-          setState(s => ({ ...s, selectActive: (active + delta + count) % count }))
+          const nextIdx = (active + delta + count) % count
+          setState(s => ({ ...s, selectActive: nextIdx }))
+          scrollActiveOption(key, nextIdx)
           return
         }
         if (e.key === 'Home' || e.key === 'End') {
           if (!open) return
           e.preventDefault()
-          setState(s => ({ ...s, selectActive: e.key === 'Home' ? 0 : Math.max(count - 1, 0) }))
+          const nextIdx = e.key === 'Home' ? 0 : Math.max(count - 1, 0)
+          setState(s => ({ ...s, selectActive: nextIdx }))
+          scrollActiveOption(key, nextIdx)
           return
         }
         if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
@@ -3179,7 +3318,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             onKeyDown: (e) => selectKeyDown(e, key),
           },
             h('span', { className: 'dshnotify-select-label' }, hit ? hit.label : value),
-            h('span', { className: 'dshnotify-select-arrow', 'aria-hidden': 'true' }, '▾')),
+            h('span', { className: 'dshnotify-select-arrow' + (open ? ' dshnotify-select-arrow-open' : ''), 'aria-hidden': 'true' }, '▾')),
           open && h('div', {
             className: 'dshnotify-menu' + (state.selectFlipUp ? ' dshnotify-menu-up' : ''),
             role: 'listbox',
@@ -3222,11 +3361,13 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
           className: 'dshnotify-savebar' + (surface === 'base' ? ' dshnotify-savebar-base' : '') +
             (state.saveError ? ' dshnotify-savebar-error' : ''),
           role: 'status',
+          'data-state': state.saveError ? 'error' : (state.saved ? 'saved' : 'idle'),
         }, state.saveError || state.stickyNote || state.autoStatus || tUi('ui.savebar.default'),
-          // 保存失败给个明确出路（死角审查 P3）：不自动循环重试，只让用户点一次按当前差量重发
-          // 多语言下按两份词表的完整错误句比对（旧写法靠中文子串匹配，英文界面会失效）
-          state.saveError && [STRINGS_UI.zh['ui.err.save'], STRINGS_UI.en['ui.err.save'], STRINGS_UI.zh['ui.err.savePersist'], STRINGS_UI.en['ui.err.savePersist'], STRINGS_UI.zh['ui.err.customPersist'], STRINGS_UI.en['ui.err.customPersist'], STRINGS_UI.zh['ui.err.custom'], STRINGS_UI.en['ui.err.custom'], STRINGS_UI.zh['ui.err.mutedPersist'], STRINGS_UI.en['ui.err.mutedPersist'], STRINGS_UI.zh['ui.err.muted'], STRINGS_UI.en['ui.err.muted']].includes(state.saveError)
-            ? h('button', { type: 'button', className: 'dshnotify-savebar-retry', style: { marginLeft: '8px' }, onClick: () => save() }, tUi('ui.savebar.retry'))
+          // 保存失败给个明确出路（死角审查 P3）：不自动循环重试，只让用户点一次按当前差量重发。
+          // 是否显示一律按结构化 saveErrorKey 判断（六语 + 报错后切语言都不丢按钮）；
+          // 配置首次加载失败时同一个按钮改为重新加载配置。
+          (state.saveErrorKey && RETRYABLE_SAVE_ERRORS.includes(state.saveErrorKey) && state.saveError === tUi(state.saveErrorKey)) || state.configLoadFailed
+            ? h('button', { type: 'button', className: 'dshnotify-savebar-retry', onClick: () => (state.configLoadFailed ? retryConfigLoad() : save()) }, tUi('ui.savebar.retry'))
             : null),
         // B10：设置文件损坏/无法读取 → 常驻提示（两处设置入口共用本渲染，都能看到）。
         // 只在 Host 真的回报最近一次 load 失败时出现；保存成功后 Host 不再返回该字段，提示自动消失。
@@ -3257,7 +3398,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         // 🔴 不能只用 install.ok 门控：首启那条验证通知失败时 ok=false，
         // 于是"已自动打开系统通知总开关"这句披露永远不会出现 —— 那就成了静默改用户设置。
         showInstall &&
-          h('div', { className: 'dshnotify-row', style: { background: state.selfCheck.install.ok ? 'rgba(26,127,55,0.08)' : 'rgba(255,180,0,0.10)', borderRadius: 8, padding: '8px 10px' } },
+          h('div', { className: 'dshnotify-row dshnotify-install-banner', style: { background: state.selfCheck.install.ok ? 'rgba(26,127,55,0.08)' : 'rgba(255,180,0,0.10)', borderRadius: 8, padding: '8px 10px' } },
             h('div', null,
               h('div', { className: 'dshnotify-rowtitle' },
                 state.selfCheck.install.ok ? tUi('ui.install.doneTitle') : tUi('ui.install.failTitle')),
@@ -3282,11 +3423,11 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
               : null,
             // 2026-11-29：身份披露与系统抑制说明。都是"有确切证据才显示"，没有就整行不出现。
             (state.selfCheck && state.selfCheck.identity && state.selfCheck.identity.text)
-              ? h('div', { className: 'dshnotify-rowdesc' }, state.selfCheck.identity.text)
+              ? h('div', { className: 'dshnotify-rowdesc dshnotify-status-meta' }, state.selfCheck.identity.text)
               : null,
             // Tier-1：横幅/免打扰/上条去向常驻一行（无证据时整行不显示）
             deliveryStateLine(state.selfCheck)
-              ? h('div', { className: 'dshnotify-rowdesc' }, deliveryStateLine(state.selfCheck))
+              ? h('div', { className: 'dshnotify-rowdesc dshnotify-status-meta' }, deliveryStateLine(state.selfCheck))
               : null,
             systemStateNote(state.selfCheck)
               ? h('div', { className: 'dshnotify-rowdesc' }, systemStateNote(state.selfCheck))
@@ -3343,7 +3484,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                     .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
                     .then(d => {
                       finishInflight('primary', {
-                        saveError: '',
+                        saveError: '', saveErrorKey: '',
                         selfCheck: (d && d.check) || stateRef.current.selfCheck,
                         autoStatus: tUi('ui.test.status', { note: (d && d.note) || (d && d.delivered ? tUi('ui.test.sent') : tUi('ui.test.notSent')) }),
                       })
@@ -3374,11 +3515,11 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                 if (!startInflight('export', 30000, tUi('ui.timeout.export'))) return
                 void fetch(EXPORT_ROUTE, { method: 'POST' })
                   .then(r => r.ok ? r.json() : null)
-                  .then(d => {
+                  .then(async d => {
                     const text = (d && d.text) || ''
-                    const copied = text ? copyText(text) : false
+                    const copied = text ? await copyText(text) : false
                     finishInflight('export', {
-                      saveError: '',
+                      saveError: '', saveErrorKey: '',
                       autoStatus: copied ? tUi('ui.diag.copied') : tUi('ui.diag.generated'),
                       // 常驻不自动隐（2.5s 一闪太易错过，体验官 P3-4）；下次任意保存成功再切换
                       stickyNote: copied ? tUi('ui.diag.copied') : '',
@@ -3414,10 +3555,13 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                 .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
                 .then(d => {
                   const note = d && d.note ? d.note : (d && d.delivered ? tUi('ui.test.sent') : tUi('ui.test.notSent'))
+                  // issue #4：点通知回 DSH 关着时，点击测试通知本来就不会切窗 —— 说明一句，避免误判点击坏了。
+                  const clickOff = (d && d.clickEnabled === false) || (stateRef.current && stateRef.current.clickEnabled === false)
+                  const noteWithHint = clickOff ? note + tUi('ui.save.warnSep') + tUi('ui.test.clickOffHint') : note
                   finishInflight('test', {
-                    saveError: '',
+                    saveError: '', saveErrorKey: '',
                     selfCheck: (d && d.check) || stateRef.current.selfCheck,
-                    autoStatus: tUi('ui.test.statusAt', { note, at: fmtUiTime(new Date()) }),
+                    autoStatus: tUi('ui.test.statusAt', { note: noteWithHint, at: fmtUiTime(new Date()) }),
                   })
                   // D4：/test 写入了历史 → 重拉，空态立即变成真实记录
                   refreshHistory()
@@ -3429,8 +3573,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         state.enabled && h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.typesSounds')),
         state.enabled && h('div', { className: 'dshnotify-note' }, tUi('ui.sec.typesSoundsNote')),
         ...(state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row', key: k },
-          h('div', { className: 'dshnotify-rowtitle' }, KIND_LABELS[k] || k),
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
+          h('div', { className: 'dshnotify-rowtitle', style: { flex: '1 1 0', minWidth: 0 } }, KIND_LABELS[k] || k),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, flex: 'none' } },
             selectControl(k, { label: KIND_LABELS[k] || k }),
             toggleSwitch(typesSelection(state, ALL_KINDS).has(k), () => toggle(k), KIND_LABELS[k] || k)))) : []),
         // 静音时段 / 审批等待 / 在场也提醒：原来是环境变量，普通用户根本用不了，现在直接可配。
@@ -3501,7 +3645,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
         state.muteNotice ? h('div', { className: 'dshnotify-inline-warn', role: 'status' }, state.muteNotice) : null,
         h('div', { className: 'dshnotify-risk' }, tUi('ui.mute.risk')),
         // 2026-11-30 P2：工作区多时列表很长 —— 纯前端过滤 + 一键收起全部对话（分组标题行保留，默认折叠语义不变）。
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 } },
+        h('div', { className: 'dshnotify-toolbar', style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 } },
           h('input', {
             type: 'search', className: 'dshnotify-search', placeholder: tUi('ui.mute.searchPlaceholder'),
             'aria-label': tUi('ui.mute.searchAria'),
@@ -3537,18 +3681,16 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             const expanded = !!(state.muteExpanded && state.muteExpanded[g.key])
             rows.push(h('div', {
               className: 'dshnotify-wsgroup' + (expanded ? ' dshnotify-wsgroup-open' : ''), key: 'ws-' + g.key,
-              role: 'button', tabIndex: 0,
-              onClick: () => toggleGroup(g, expanded),
-              // 键盘可达：Enter/空格与点击等价（C1-3）
-              onKeyDown: (e) => {
-                if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return
-                e.preventDefault()
-                toggleGroup(g, expanded)
-              },
             },
-              h('span', { className: 'dshnotify-chevron' }, expanded ? '▾' : '▸'),
-              folderIcon(expanded, !!g.containsCurrent),
-              h('span', { className: 'dshnotify-wsgroup-name' }, g.workspace),
+              // 折叠区是真正的 <button>：不在 role=button 的 div 里嵌套 button（无障碍违规），
+              // 整组静音按钮作为兄弟节点并列。
+              h('button', {
+                type: 'button', className: 'dshnotify-wsgroup-toggle', 'aria-expanded': expanded ? 'true' : 'false',
+                onClick: () => toggleGroup(g, expanded),
+              },
+                h('span', { className: 'dshnotify-chevron', 'aria-hidden': 'true' }, expanded ? '▾' : '▸'),
+                folderIcon(expanded, !!g.containsCurrent),
+                h('span', { className: 'dshnotify-wsgroup-name' }, g.workspace)),
               // 数量按 Apple/Huawei 惯例放行尾、灰色小字、无括号；静态总数显示精确值
               h('span', {
                 className: 'dshnotify-wsgroup-count',
@@ -3612,6 +3754,11 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                         h('input', {
                           type: 'text', value: draft.value, 'aria-label': tUi('ui.rename.aria'),
                           onChange: (e) => setState(prev => ({ ...prev, renameDraft: { ...prev.renameDraft, value: e.target.value } })),
+                          // 键盘快捷操作：Enter 保存、Escape 取消（阻止冒泡，不连带关闭设置弹窗）
+                          onKeyDown: (e) => {
+                            if (e.key === 'Enter') { e.preventDefault(); saveDraft() }
+                            else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setState(prev => ({ ...prev, renameDraft: null })) }
+                          },
                         }),
                         h('button', { type: 'button', className: 'dshnotify-mini dshnotify-mini-save', onClick: saveDraft }, tUi('ui.rename.save')),
                         h('button', { type: 'button', className: 'dshnotify-mini', onClick: () => setState(prev => ({ ...prev, renameDraft: null })) }, tUi('ui.rename.cancel')),
@@ -3623,7 +3770,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                     !draft && h('button', { type: 'button', className: 'dshnotify-name-btn', onClick: openDraft }, tUi('ui.rename.trigger')),
                     notice && h('span', { className: 'dshnotify-name-bubble', role: 'status' }, notice))),
                 h('button', {
-                  type: 'button', className: 'dshnotify-select',
+                  type: 'button', className: 'dshnotify-select dshnotify-mutebtn',
                   'aria-pressed': muted ? 'true' : 'false',
                   onClick: () => setState(prev => {
                     const next = new Set(Array.isArray(prev.mutedSessions) ? prev.mutedSessions : [])
@@ -3685,14 +3832,15 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.dnd.title')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.dnd.desc'))),
           toggleSwitch(state.respectSystemDnd, () => setState(s => ({ ...s, respectSystemDnd: !s.respectSystemDnd, saved: false })), tUi('ui.dnd.title'))),
-        ...(state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row', key: 'custom-' + k },
+        ...(state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row dshnotify-custom-row', key: 'custom-' + k },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.custom.rowTitle', { kind: KIND_LABELS[k] || k })),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.custom.desc'))),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: '1 1 auto' } },
             h('input', {
               type: 'text', className: 'dshnotify-select', placeholder: tUi('ui.custom.placeholder'), 'aria-label': tUi('ui.custom.aria', { kind: KIND_LABELS[k] || k }),
-              style: { width: '100%', minWidth: 0, boxSizing: 'border-box' },
+              'aria-invalid': state.customSoundError && state.customSoundError.kind === k ? 'true' : undefined,
+              style: { flex: '1 1 100%', width: '100%', minWidth: 0, boxSizing: 'border-box' },
               value: state.customSounds[k] || '',
               onChange: (e) => {
                 const v = e.target.value
@@ -3705,7 +3853,9 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                 }))
               },
               onBlur: (e) => {
-                const v = e.target.value
+                // 先 trim 再校验：路径首尾空格（复制粘贴常见）不该被判成非法，也不该原样存进配置
+                const v = String(e.target.value || '').trim()
+                try { if (e.target.value !== v) e.target.value = v } catch { /* ignore */ }
                 if (!v) {
                   const next = { ...state.customSounds }; delete next[k]
                   setState(s => ({ ...s, customSounds: next, customSoundError: null }))
@@ -3717,7 +3867,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                   return
                 }
                 const next = { ...state.customSounds, [k]: v }
-                setState(s => ({ ...s, customSoundError: null }))
+                // 必须把 trim 后的值写回 state：否则 400ms 后的自动保存会拿 onChange 留下的未 trim 旧值再发一次
+                setState(s => ({ ...s, customSounds: { ...s.customSounds, [k]: v }, customSoundError: null }))
                 saveCustomSounds(next)
               },
             }),
@@ -3732,7 +3883,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.history.recordDesc'))),
           toggleSwitch(state.historyEnabled, () => setState(s => ({ ...s, historyEnabled: !s.historyEnabled, saved: false })), tUi('ui.history.recordTitle'))),
         // Tier-1 历史筛选：类型 chips + 关键词搜索，只过滤已加载条目（不改后端与落盘）。
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 } },
+        h('div', { className: 'dshnotify-toolbar', style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 } },
           ...[['all', tUi('ui.history.all')], ['success', KIND_LABELS.success], ['approval', KIND_LABELS.approval], ['needs-input', KIND_LABELS['needs-input']], ['error', KIND_LABELS.error], ['idle', KIND_LABELS.idle]].map(([k, label]) =>
             h('button', {
               type: 'button', className: 'dshnotify-mini',
@@ -3752,7 +3903,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             : tUi('ui.history.countAll', { shown: Math.min(state.historyShown || 20, state.historyItems.length), total: state.historyItems.length }) +
               (state.historyItems.length > (state.historyShown || 20) ? tUi('ui.history.moreHint') : '')),
         state.historyItems.length === 0
-          ? h('div', { className: 'dshnotify-note', role: state.historyReadFailed ? 'alert' : undefined, style: { padding: '8px 0', ...(state.historyReadFailed ? { color: 'var(--dsw-alias-state-warn-label,#b8860b)' } : {}) } }, state.historyReadFailed ? tUi('ui.history.readFailedNotice') : tUi('ui.history.empty'))
+          ? h('div', { className: 'dshnotify-note' + (state.historyReadFailed ? '' : ' dshnotify-history-empty'), role: state.historyReadFailed ? 'alert' : undefined, style: { ...(state.historyReadFailed ? { padding: '8px 0', color: 'var(--dsw-alias-state-warn-label,#b8860b)' } : {}) } }, state.historyReadFailed ? tUi('ui.history.readFailedNotice') : tUi('ui.history.empty'))
           : histFiltered.length === 0
             ? h('div', { className: 'dshnotify-note', style: { padding: '8px 0' } }, tUi('ui.history.noMatch'))
             : h('div', { className: 'dshnotify-history' },
@@ -3785,9 +3936,15 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                 // 🔴 体验修复：清空历史原来一点就没、没有二次确认也没有撤销。
                 if (!state.clearPending) {
                   setState(s => ({ ...s, clearPending: true }))
-                  setTimeout(() => { try { setState(s => ({ ...s, clearPending: false })) } catch { /* ignore */ } }, 4000)
+                  if (clearPendingTimer.current) clearTimeout(clearPendingTimer.current)
+                  clearPendingTimer.current = setTimeout(() => {
+                    clearPendingTimer.current = null
+                    if (!aliveFlag.current) return
+                    try { setState(s => ({ ...s, clearPending: false })) } catch { /* ignore */ }
+                  }, 4000)
                   return
                 }
+                if (clearPendingTimer.current) { clearTimeout(clearPendingTimer.current); clearPendingTimer.current = null }
                 setState(s => ({ ...s, clearPending: false }))
                 void fetch(HISTORY_ROUTE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'clear' }) })
                   .then(r => {
@@ -3796,12 +3953,12 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
                   })
                   .then(d => {
                     if (d && d.persisted === false) {
-                      setState(s => ({ ...s, saveError: tUi('ui.history.clearFailed') }))
+                      setState(s => ({ ...s, saveError: tUi('ui.history.clearFailed'), saveErrorKey: '' }))
                       return
                     }
-                    setState(s => ({ ...s, historyItems: [], historyReadFailed: false, saveError: '' }))
+                    setState(s => ({ ...s, historyItems: [], historyReadFailed: false, saveError: '', saveErrorKey: '' }))
                   })
-                  .catch(() => setState(s => ({ ...s, saveError: tUi('ui.err.clear') })))
+                  .catch(() => setState(s => ({ ...s, saveError: tUi('ui.err.clear'), saveErrorKey: '' })))
               },
             }, state.clearPending ? tUi('ui.history.clearConfirm') : tUi('ui.history.clear'))))
       )
@@ -3843,6 +4000,8 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
       apply(ctx) {
         viewCtx = ctx
         cdiag('apply called; effect=' + (ctx && typeof ctx.effect))
+        // 生效语言上报的退避定时器是模块级状态：插件 dispose 时必须清掉，避免卸载后仍发请求。
+        try { if (typeof ctx.on === 'function') ctx.on('dispose', () => { try { clearUiReportRetry() } catch { /* ignore */ } }) } catch { /* ignore */ }
         if (!ctx || typeof ctx.effect !== 'function') return
 
         // 0.4.3：把"通知坏了"直接摆到用户眼前，而不是等他去设置页发现
@@ -4114,7 +4273,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
             cdiag('plugins.bundle.config callback fired')
             const dispose = ctx.slots.register({
               name: 'plugins.bundle.config',
-              key: '@local/dsh-notification',
+              key: 'dsh-notification-focus',
             }, SettingsViewForBundle)
             // 诊断打在 register 之后 + 打印真实账本，验证真的进了账本
             try {

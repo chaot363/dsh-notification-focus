@@ -303,6 +303,14 @@ test('decideRepairs: 正常 Enabled 且快捷方式在时不重注册（不打�
   assert.equal(plan.actionable, false)
 })
 
+test('decideRepairs: AUMID 图标目标缺失时也要重注册（iconTargetExists=false）', () => {
+  const plan = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true, iconTargetExists: false })
+  assert.equal(plan.needsAumid, true, '图标缺失只有重跑 install-aumid 能修')
+  assert.equal(plan.needsAumidReason, 'icon-missing')
+  // 字段缺失（旧探针）不影响原判定
+  assert.equal(decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true }).needsAumid, false)
+})
+
 // ── 2026-11-30 用户模拟复核：真实枚举名 / MANIFEST 可修 / 未知枚举兜底 / 协议目标文件 ──
 test('decideRepairs: DisabledByManifest 不能当"系统拦着不可修"的死路（与 health 的 REPAIR 一致）', () => {
   const plan = decideRepairs({ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledByManifest', protocolOk: true })
@@ -565,10 +573,71 @@ test('P2-9/P2 候选接线守卫: 成功投递恢复 psOk、自检路径走 30s 
 test('ensureNotificationReady 单飞：并发调用共享同一个 in-flight promise', () => {
   const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
   assert.ok(src.includes('if (selfRunning) {') && src.includes('return selfRunning'), '已在跑时直接复用，不再起一轮')
-  assert.ok(src.includes('.finally(() => { selfRunning = null })'),
-    '结束后必须清空，下一轮才能重新跑')
+  assert.ok(src.includes('.finally(() => { if (selfRunning === p) selfRunning = null })'),
+    '结束后必须清空（只清自己那个 promise，防 dispose 重入误清新锁）')
   assert.ok(src.includes("if (trigger === 'repair') selfQueuedRepair = true"), '修复请求不能被在飞的自检吞掉')
   assert.ok(src.includes('async function runSelfCheck(trigger)'), '原实现抽成内部函数')
+  // 补跑的修复在同一生命周期内串行跑完（while 循环），返回最后一次结果
+  assert.ok(src.includes('while (selfQueuedRepair)'), '排队修复必须在同一生命周期里循环补跑')
+  assert.ok(src.includes("result = await runSelfCheck('repair')"), '循环里跑修复并覆盖结果')
+})
+
+test('/repair 不再清空 selfState（超时/失败也不丢上次诊断）', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  const start = src.indexOf('path: REPAIR_PATH')
+  const end = src.indexOf("'dsh-notification: repair route'")
+  assert.ok(start > 0 && end > start)
+  const route = src.slice(start, end)
+  assert.ok(!/selfState\s*=\s*null/.test(route), '旧实现开跑前 selfState = null，超时就只剩空白')
+  assert.ok(route.includes('await withTimeout(ensureNotificationReady(\'repair\'))'))
+})
+
+test('ShowBanner 策略：常规自检不改横幅，只有手动修复才改，且尊重 enabled', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes("const needBanner = enabled && trigger === 'repair' && state.appShowBanner === 0"),
+    '横幅只在 enabled 且用户点了自动修复时才改（与 regfix.shouldAutoFix 同策略）')
+  assert.ok(!src.includes('const needBanner = state.appShowBanner === 0'), '旧的常规自检静默改横幅必须消失')
+})
+
+test('selfCheckPayload：host 身份 repairable=false；REFUSED 提示覆盖 protocol_target_stale', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes('repairable: hostMode ? false : Boolean(plan.actionable)'),
+    'host 身份下修复动作会注册我们自己的身份，界面已换成打开设置 → 不能说可修复')
+  assert.ok(src.includes("health.code === 'protocol_target_missing' || health.code === 'protocol_target_stale'"),
+    '协议目标过期时也要追加 REFUSED 原因')
+})
+
+test('宿主回退先确认新状态再覆盖 identity（瞬态超时不锁死 mode:none）', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes('probeNotificationState(OWN_AUMID)'), '确认自有身份时用 aumid 覆盖参数，不在 await 期间改模块级 identity')
+  assert.ok(!src.includes('const hostIdentity = identity'), '不再临时改写模块级 identity 再恢复')
+  assert.ok(src.includes("ownState.timedOut === true || ownState.error"), '探针不可用时保留原身份')
+})
+
+test('启动加载链在 dispose 后不再写运行期状态', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(/settingsReady = settingsStore\.load\(envBaseline\)\s*\n\s*\.then\(\(s\) => \{\s*\n\s*\/\/[^\n]*\n\s*if \(disposed\) return/.test(src),
+    'settingsReady 首个 .then 必须开头检查 disposed')
+})
+
+test('dispose 复位运行期状态（单飞锁 / 音频队列 / toast 队列 / 导航 / 网关 / 令牌）', () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  for (const needle of [
+    'selfRunning = null',
+    'selfQueuedRepair = false',
+    'audioJobQueue.length = 0',
+    'audioJobRunning = false',
+    'toastLimiter.clear()',
+    "pendingNavigation.sessionId = ''",
+    'typertGateway = null',
+    'dismissFailures = 0',
+    'lastRenderErrorMsg =',
+    'actionVerifier.consume(t, Number.MAX_SAFE_INTEGER)',
+    'rejectStore.revokeKey(rec.key)',
+    'approveStore.revokeKey(rec.key)',
+  ]) {
+    assert.ok(src.includes(needle), 'dispose 缺少复位: ' + needle)
+  }
 })
 
 // ── 2026-11-30 P2 候选：协议被别的程序占用（REFUSED）的原因要能被界面看到 ──
@@ -643,4 +712,49 @@ test('en 烟测：describeSelfCheck 各分支不含 CJK；错误码按 locale �
   assert.equal(zhTimeout.text, '自检没跑通：探针超时（20s 内未跑完）', 'zh 路径错误码文案逐字不变')
   const enHealthy = describeSelfCheck({ shortcut: 'C:\\x\\DSH.lnk', setting: 'Enabled', protocolOk: true }, { done: ['aumid', 'protocol'] }, 'en')
   assert.ok(enHealthy.hint.includes('aumid, protocol'), '英文列表分隔符应为逗号：' + enHealthy.hint)
+})
+
+// ── 行为测试：ensureNotificationReady 的串行补跑（抽函数 + 注入假 runSelfCheck）────────
+test('ensureNotificationReady: 修复请求排队、串行补跑、返回最后一次结果', async () => {
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  const start = src.indexOf('async function ensureNotificationReady(')
+  assert.ok(start >= 0, '找不到 ensureNotificationReady')
+  const open = src.indexOf('{', start)
+  let depth = 0
+  let end = -1
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '{') depth++
+    else if (src[i] === '}') { depth--; if (depth === 0) { end = i; break } }
+  }
+  assert.ok(end > start, '函数体括号不配平')
+  const fnSrc = src.slice(start, end + 1)
+  const calls = []
+  let release
+  const runSelfCheck = async (trigger) => {
+    calls.push(trigger)
+    if (trigger === 'status') await new Promise((r) => { release = r })
+    return { trigger }
+  }
+  const factory = new Function('runSelfCheck', `
+    let selfRunning = null
+    let selfQueuedRepair = false
+    ${fnSrc}
+    return {
+      run: (t) => ensureNotificationReady(t),
+      get running() { return selfRunning },
+      get queued() { return selfQueuedRepair },
+    }
+  `)
+  const h = factory(runSelfCheck)
+  const p1 = h.run('status')
+  await new Promise((r) => setImmediate(r)) // 让 status 跑到 await
+  const p2 = h.run('repair') // 在飞期间来的修复请求：只记录，不另起一轮
+  release()
+  const r1 = await p1
+  const r2 = await p2
+  assert.deepEqual(calls, ['status', 'repair'], '修复必须在同一生命周期里补跑')
+  assert.deepEqual(r1, { trigger: 'repair' }, '调用方拿到最后一次（修复后）的结果')
+  assert.deepEqual(r2, { trigger: 'repair' })
+  assert.equal(h.running, null, '循环彻底结束后 finally 清锁')
+  assert.equal(h.queued, false)
 })

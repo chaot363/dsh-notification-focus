@@ -90,7 +90,11 @@ try {
     [void]$removed.Add("HKCU:\Software\Classes\AppUserModelId\$AUMID")
   }
 
-  # 4) 删安装标记（最后一步，失败时标记还在，下次还能重试）
+  # 4) 清掉 install-aumid.ps1 复制到标记目录的稳定图标；留着会让下面的空目录判定永远不成立
+  $stableIcon = Join-Path $markerDir 'icon.ico'
+  if (Test-Path -LiteralPath $stableIcon) { Remove-Item -LiteralPath $stableIcon -Force }
+
+  # 5) 删安装标记（最后一步，失败时标记还在，下次还能重试）
   if (Test-Path -LiteralPath $markerFile) { Remove-Item -LiteralPath $markerFile -Force }
   if ((Test-Path -LiteralPath $markerDir) -and -not (Get-ChildItem -LiteralPath $markerDir -Force | Select-Object -First 1)) {
     Remove-Item -LiteralPath $markerDir -Force

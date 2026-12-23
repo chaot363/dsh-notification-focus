@@ -143,7 +143,7 @@ after(() => {
   for (const dispose of effectDisposers) { try { dispose() } catch { /* ignore */ } }
 })
 const panel = registered.get('settings.section:dsh-notification')
-const bundle = registered.get('plugins.bundle.config:@local/dsh-notification')
+const bundle = registered.get('plugins.bundle.config:dsh-notification-focus')
 assert.ok(panel, 'settings.section 必须注册设置页组件')
 assert.ok(bundle, 'plugins.bundle.config 必须注册插件详情组件')
 
@@ -534,8 +534,8 @@ test('G4：整组静默满额提示出现后，行内解除一条会话应清掉
     assert.ok(warnTexts(warned).some((txt) => txt.includes(FULL_NOTICE)),
       '前置：整组静默满额后 muteNotice 应渲染为 inline-warn（否则后文断言无意义）')
     // ② 展开待解除组，行内按钮应显示 sess-a 已静音
-    const header = findHost(warned, (host) => host.type === 'div' && host.props && host.props.role === 'button' &&
-      String(host.props.className).includes('dshnotify-wsgroup') &&
+    const header = findHost(warned, (host) => host.type === 'button' && host.props &&
+      String(host.props.className).includes('dshnotify-wsgroup-toggle') &&
       collectText(host).join('\n').includes('待解除组'))
     assert.ok(header, '找不到「待解除组」组标题行（展开入口）')
     header.props.onClick()
@@ -764,8 +764,8 @@ test('F15 客户端 409→reload（mutedSessions）：被拒的免打扰不留�
     root = createRoot(panel, {})
     const first = await root.settle()
     assert.ok(collectText(first).join('\n').includes('静音测试组'), '前置：假工作区应渲染')
-    const header = findHost(first, (host) => host.type === 'div' && host.props && host.props.role === 'button' &&
-      String(host.props.className).includes('dshnotify-wsgroup') && collectText(host).join('\n').includes('静音测试组'))
+    const header = findHost(first, (host) => host.type === 'button' && host.props &&
+      String(host.props.className).includes('dshnotify-wsgroup-toggle') && collectText(host).join('\n').includes('静音测试组'))
     assert.ok(header, '找不到工作区组标题（展开入口）')
     header.props.onClick()
     const expanded = await root.settle()
@@ -1345,6 +1345,355 @@ test('F15 409 在途编辑边界：POST 挂起期间改的另一字段不被吞�
     assert.equal(configGets, 2, '应只重载一次')
   } finally {
     globalThis.fetch = prevFetch
+    root.unmount()
+  }
+})
+
+// ── WS3 P1：保存错误结构化 key（六语下重试按钮不丢；saveMuted 成功清错）────────────────────
+test('P1：zh-Hant/ja/ko/ru 下保存失败必显示重试按钮，saveMuted 成功必清错', async () => {
+  const clientSrc = readFileSync(CLIENT_PATH, 'utf8')
+  const b0 = clientSrc.indexOf('// === I18N STRINGS BEGIN ===')
+  const b1 = clientSrc.indexOf('// === I18N STRINGS END ===')
+  assert.ok(b0 >= 0 && b1 > b0, '找不到 client 词表块')
+  // 从 client.js 抽出六语词表，按各语言真实译文断言（不复制文案）
+  const STR = new Function(clientSrc.slice(clientSrc.indexOf('\n', b0) + 1, b1) + '\nreturn STRINGS_UI;')()
+  const prevFetch = globalThis.fetch
+  const prevSessions = fakeSessionsById
+  const prevWorkspaces = fakeWorkspacesSnap
+  fakeSessionsById = { 'sess-ws3': { title: '待静音会话', updatedAt: 2000 }, 'sess-ws3b': { title: '第二条会话', updatedAt: 1000 } }
+  fakeWorkspacesSnap = {
+    items: [{ workspaceId: 'ws-ws3', title: '精修组', sessionIds: ['sess-ws3', 'sess-ws3b'] }],
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+  }
+  let failSave = true
+  const baseFetch = makeFetch({ ...BASE_CONFIG }, [])
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = String(url)
+    const method = (opts && opts.method) || 'GET'
+    if (u.includes('/config') && method === 'POST') {
+      const b = JSON.parse(opts.body || '{}')
+      if ('languageEffective' in b) return response({ persisted: true })
+      if (failSave) return response({ persisted: false })
+      return response({ persisted: true, rev: 1 })
+    }
+    return baseFetch(url, opts)
+  }
+  const findRetry = (tree) => findHost(tree, (host) => host.type === 'button' && host.props &&
+    String(host.props.className).includes('dshnotify-savebar-retry'))
+  const findLangTrigger = (tree) => findHost(tree, (host) => host.type === 'button' && host.props &&
+    host.props['aria-haspopup'] === 'listbox')
+  const root = createRoot(panel, {})
+  let tree = null
+  let curLoc = 'zh'
+  try {
+    tree = await root.settle()
+    const pickLang = async (loc) => {
+      const trigger = findLangTrigger(tree)
+      assert.ok(trigger, '找不到语言下拉触发器')
+      trigger.props.onClick({ currentTarget: null })
+      const opened = await root.settle()
+      // 选项文案按「当前界面语言」的词典取值（各语言包对同一语言的写法可能不同）
+      const label = STR[curLoc]['ui.lang.name.' + (loc === 'zh-Hant' ? 'zhHant' : loc)]
+      const option = findHost(opened, (host) => host.type === 'button' && host.props && host.props.role === 'option' && host.props.title === label)
+      assert.ok(option, '找不到语言选项：' + label)
+      option.props.onClick()
+      curLoc = loc
+      tree = await root.settle()
+      await delay(650) // 自动保存 debounce 400ms + 回执
+      tree = await root.settle()
+    }
+    for (const loc of ['zh-Hant', 'ja', 'ko', 'ru']) {
+      await pickLang(loc)
+      const retry = findRetry(tree)
+      assert.ok(retry, loc + '：保存失败后必须显示重试按钮（旧实现按中文子串比对，四语下消失）')
+      assert.ok(collectText(tree).join('\n').includes(STR[loc]['ui.err.savePersist']),
+        loc + '：保存条应按当前语言显示写盘失败文案')
+    }
+    // saveMuted 失败 → 错误；再成功一次 → 必须清错（按钮与红色状态一起消失）
+    const header = findHost(tree, (host) => host.type === 'button' && host.props &&
+      String(host.props.className).includes('dshnotify-wsgroup-toggle'))
+    assert.ok(header, '找不到工作区分组折叠按钮')
+    header.props.onClick()
+    tree = await root.settle()
+    const muteOn = findHost(tree, (host) => host.type === 'button' && host.props &&
+      String(host.props.className).includes('dshnotify-mutebtn') && host.props['aria-pressed'] === 'false')
+    assert.ok(muteOn, '找不到未静音会话的行内按钮')
+    muteOn.props.onClick() // 失败（failSave 仍为 true）
+    tree = await root.settle()
+    assert.ok(findRetry(tree), 'saveMuted 失败也要给重试出口')
+    failSave = false
+    // 另一条未静音会话：成功保存后必须把上面的错误清掉
+    const muteNext = findHost(tree, (host) => host.type === 'button' && host.props &&
+      String(host.props.className).includes('dshnotify-mutebtn') && host.props['aria-pressed'] === 'false')
+    assert.ok(muteNext, '找不到另一条未静音会话的行内按钮')
+    muteNext.props.onClick() // 成功
+    tree = await root.settle()
+    assert.equal(findRetry(tree), null, 'saveMuted 成功后重试按钮必须消失')
+    const bar = findHost(tree, (host) => String(host.props && host.props.className).includes('dshnotify-savebar'))
+    assert.ok(bar && !String(bar.props.className).includes('dshnotify-savebar-error'), 'saveMuted 成功后保存条不再处于错误态')
+  } finally {
+    try {
+      const fresh = await root.settle()
+      const trigger = findLangTrigger(fresh)
+      if (trigger) {
+        trigger.props.onClick({ currentTarget: null })
+        const opened = await root.settle()
+        const zhOption = findHost(opened, (host) => host.type === 'button' && host.props && host.props.role === 'option' &&
+          host.props.title === STR[curLoc]['ui.lang.name.zh'])
+        if (zhOption) { zhOption.props.onClick(); await root.settle(); await delay(650); await root.settle() }
+      }
+    } catch { /* ignore */ }
+    fakeSessionsById = prevSessions
+    fakeWorkspacesSnap = prevWorkspaces
+    globalThis.fetch = prevFetch
+    root.unmount()
+  }
+})
+
+// ── WS3 P2：初始 GET /config 失败不把默认值当自动保存基线 ──────────────────────────────
+test('P2：初始 GET /config 失败不设自动保存基线，显示错误与重试；未加载前改设置不发保存差量', async () => {
+  const prevFetch = globalThis.fetch
+  let configGets = 0
+  const posts = []
+  const baseFetch = makeFetch({ ...BASE_CONFIG }, [])
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = String(url)
+    const method = (opts && opts.method) || 'GET'
+    if (u.includes('/config')) {
+      if (method === 'POST') { posts.push(opts.body); return response({ persisted: true }) }
+      configGets += 1
+      if (configGets === 1) throw new Error('network down')
+      return response({ ...BASE_CONFIG })
+    }
+    return baseFetch(url, opts)
+  }
+  const root = createRoot(panel, {})
+  try {
+    const failed = await root.settle()
+    const text = collectText(failed).join('\n')
+    assert.ok(text.includes('设置接口不可用'), '加载失败必须给出明确提示，实际：' + text.slice(0, 200))
+    const retry = findHost(failed, (host) => host.type === 'button' && host.props &&
+      String(host.props.className).includes('dshnotify-savebar-retry'))
+    assert.ok(retry, '加载失败应提供重试按钮')
+    // 加载失败后改一个设置：ready 必须仍为 false，不得把未加载的默认值当基线发差量
+    const toggle = findHost(failed, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '启用通知提醒')
+    assert.ok(toggle, '找不到总开关')
+    toggle.props.onChange()
+    await root.settle()
+    await delay(650)
+    assert.equal(posts.length, 0, '配置未加载成功前不得自动保存（会把默认值当已同步基线）')
+    // 点重试 = 重新加载配置（不是按默认值保存）
+    const getsBeforeRetry = configGets
+    retry.props.onClick()
+    const reloaded = await root.settle()
+    assert.ok(collectText(reloaded).join('\n').includes('示例提醒'), '重试成功后应渲染完整设置页')
+    assert.ok(configGets > getsBeforeRetry, '重试必须重新 GET 配置（后台空闲配置轮询可能另有 GET，故只断言增加）')
+  } finally {
+    globalThis.fetch = prevFetch
+    root.unmount()
+  }
+})
+
+// ── WS3 P2：重命名框键盘 Enter/Escape ─────────────────────────────────────────────
+test('P2：重命名框 Enter 保存、Escape 取消并 stopPropagation（不连关设置弹窗）', async () => {
+  const prevSessions = fakeSessionsById
+  const prevWorkspaces = fakeWorkspacesSnap
+  fakeSessionsById = { 'sess-rn': { title: '原会话名', updatedAt: 3000 } }
+  fakeWorkspacesSnap = {
+    items: [{ workspaceId: 'ws-rn', title: '重命名组', sessionIds: ['sess-rn'] }],
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+  }
+  const { root, tree } = await mountSettings('panel')
+  const findInput = (t) => findHost(t, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '会话名称')
+  const findNameBtn = (t) => findHost(t, (host) => host.type === 'button' && host.props && String(host.props.className).includes('dshnotify-name-btn'))
+  try {
+    const expand = findHost(tree, (host) => host.type === 'button' && host.props && String(host.props.className).includes('dshnotify-wsgroup-toggle'))
+    assert.ok(expand, '找不到分组折叠按钮')
+    expand.props.onClick()
+    let cur = await root.settle()
+    findNameBtn(cur).props.onClick()
+    cur = await root.settle()
+    let input = findInput(cur)
+    assert.ok(input, '找不到重命名输入框')
+    input.props.onChange({ target: { value: '改了一半' } })
+    cur = await root.settle()
+    input = findInput(cur)
+    let stopped = false
+    let prevented = false
+    input.props.onKeyDown({ key: 'Escape', preventDefault() { prevented = true }, stopPropagation() { stopped = true } })
+    cur = await root.settle()
+    assert.equal(findInput(cur), null, 'Escape 应关闭编辑框')
+    assert.ok(stopped, 'Escape 必须 stopPropagation（否则连设置弹窗一起关）')
+    assert.ok(prevented)
+    // Enter：名字未改 → 关闭编辑框并提示同名
+    findNameBtn(cur).props.onClick()
+    cur = await root.settle()
+    findInput(cur).props.onKeyDown({ key: 'Enter', preventDefault() { }, stopPropagation() { } })
+    cur = await root.settle()
+    assert.equal(findInput(cur), null, 'Enter 应保存并关闭编辑框')
+    assert.ok(collectText(cur).join('\n').includes('和当前名字相同'), '未改名时 Enter 应提示同名')
+  } finally {
+    fakeSessionsById = prevSessions
+    fakeWorkspacesSnap = prevWorkspaces
+    root.unmount()
+  }
+})
+
+// ── WS3 a11y：工作区标题不再是 div[role=button] 嵌套 button ──────────────────────────
+test('a11y：工作区组外层不再是 role=button，折叠区是 button[aria-expanded]，整组静音按钮为兄弟', async () => {
+  const prevSessions = fakeSessionsById
+  const prevWorkspaces = fakeWorkspacesSnap
+  fakeSessionsById = { 'sess-ax': { title: '无障碍会话', updatedAt: 1000 } }
+  fakeWorkspacesSnap = {
+    items: [{ workspaceId: 'ws-ax', title: '无障碍组', sessionIds: ['sess-ax'] }],
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+  }
+  const { root, tree } = await mountSettings('panel')
+  try {
+    const group = findHost(tree, (host) => host.type === 'div' && String(host.props && host.props.className).includes('dshnotify-wsgroup'))
+    assert.ok(group, '找不到工作区分组容器')
+    assert.equal(group.props.role, undefined, '外层容器不得再声明 role=button')
+    const toggle = group.children.find((c) => c && c.host && c.type === 'button' && String(c.props.className).includes('dshnotify-wsgroup-toggle'))
+    assert.ok(toggle, '折叠区必须是 button.dshnotify-wsgroup-toggle')
+    assert.equal(toggle.props['aria-expanded'], 'false')
+    assert.ok(toggle.children.every((c) => !c || !c.host || c.type !== 'button'), '折叠按钮内不得再嵌套按钮')
+    const muteBtn = group.children.find((c) => c && c.host && c.type === 'button' && String(c.props.className).includes('dshnotify-mini'))
+    assert.ok(muteBtn, '整组静音按钮必须是折叠按钮的兄弟节点')
+  } finally {
+    fakeSessionsById = prevSessions
+    fakeWorkspacesSnap = prevWorkspaces
+    root.unmount()
+  }
+})
+
+// ── WS3 复审 Must-Fix 1：自定义音 onBlur trim 后必须写回 state ─────────────────────────
+test('复审：自定义音 onBlur 先 trim 并把 trim 后的值写回 state，自动保存不得写回未 trim 旧值', async () => {
+  const prevFetch = globalThis.fetch
+  const calls = []
+  const base = makeFetch({ ...BASE_CONFIG }, calls)
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = String(url)
+    const method = (opts && opts.method) || 'GET'
+    if (u.includes('/config') && method === 'POST') {
+      calls.push({ url: u, method, body: opts.body })
+      return response({ persisted: true, rev: 1 })
+    }
+    return base(url, opts)
+  }
+  const root = createRoot(panel, {})
+  const findCustomInput = (t) => findHost(t, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '任务完成本地音频文件路径')
+  try {
+    let tree = await root.settle()
+    assert.ok(findCustomInput(tree), '找不到自定义音输入框')
+    findCustomInput(tree).props.onChange({ target: { value: '  C:\\a\\x.wav  ' } })
+    tree = await root.settle()
+    assert.equal(findCustomInput(tree).props.value, '  C:\\a\\x.wav  ', '前置：输入中的原值先进 state')
+    findCustomInput(tree).props.onBlur({ target: { value: '  C:\\a\\x.wav  ' } })
+    tree = await root.settle()
+    assert.equal(findCustomInput(tree).props.value, 'C:\\a\\x.wav', 'onBlur 后 state 必须是 trim 后的值')
+    await delay(650) // 等自动保存 debounce：不得再把未 trim 的旧值写回服务端
+    await root.settle()
+    const bodies = calls.filter((c) => c.method === 'POST' && c.url.includes('/config')).map((c) => JSON.parse(c.body))
+    const customPosts = bodies.filter((b) => b.customSounds)
+    assert.ok(customPosts.length >= 1, '必须发出自定义音保存，实际：' + JSON.stringify(bodies))
+    for (const b of customPosts) {
+      assert.equal(b.customSounds.success, 'C:\\a\\x.wav', '服务端只能收到 trim 后的路径，实际：' + JSON.stringify(b))
+    }
+  } finally {
+    globalThis.fetch = prevFetch
+    root.unmount()
+  }
+})
+
+// ── WS3 复审 Must-Fix 2：finishInflight 的非保存错误默认清 saveErrorKey ────────────────
+test('复审：finishInflight 非保存错误清掉 saveErrorKey，切语言后不复活重试按钮', async () => {
+  const prevFetch = globalThis.fetch
+  const base = makeFetch({ ...BASE_CONFIG }, [])
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = String(url)
+    const method = (opts && opts.method) || 'GET'
+    if (u.includes('/config') && method === 'POST') {
+      const b = JSON.parse(opts.body || '{}')
+      if ('languageEffective' in b) return response({ persisted: true })
+      return response({ persisted: false }) // 制造可重试的保存错误
+    }
+    if (u.endsWith('/api/dsh-notify/test')) return { ok: false, status: 500, json: async () => ({}) }
+    return base(url, opts)
+  }
+  const root = createRoot(panel, {})
+  const findRetry = (t) => findHost(t, (host) => host.type === 'button' && host.props &&
+    String(host.props.className).includes('dshnotify-savebar-retry'))
+  const findLangTrigger = (t) => findHost(t, (host) => host.type === 'button' && host.props && host.props['aria-haspopup'] === 'listbox')
+  try {
+    let tree = await root.settle()
+    const toggle = findHost(tree, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '在场也提醒')
+    assert.ok(toggle, '找不到「在场也提醒」开关')
+    toggle.props.onChange()
+    await root.settle()
+    await delay(650)
+    tree = await root.settle()
+    assert.ok(findRetry(tree), '前置：保存失败应有重试按钮')
+    // 非保存错误（示例提醒发送失败 → finishInflight('test', { saveError })）
+    const sendBtn = findHost(tree, (host) => host.type === 'button' && collectText(host).join('') === '发送')
+    assert.ok(sendBtn, '找不到示例提醒发送按钮')
+    sendBtn.props.onClick()
+    await root.settle()
+    await delay(50)
+    tree = await root.settle()
+    assert.equal(findRetry(tree), null, '非保存错误覆盖后不应再显示重试按钮')
+    // 切语言：旧实现会按陈旧 saveErrorKey 取词，把重试按钮复活
+    const trigger = findLangTrigger(tree)
+    assert.ok(trigger, '找不到语言下拉')
+    trigger.props.onClick({ currentTarget: null })
+    const opened = await root.settle()
+    const jaOption = findHost(opened, (host) => host.type === 'button' && host.props && host.props.role === 'option' && host.props.title === '日本語')
+    assert.ok(jaOption, '找不到日本語选项')
+    jaOption.props.onClick()
+    tree = await root.settle()
+    assert.equal(findRetry(tree), null, '切语言后陈旧 saveErrorKey 不得复活重试按钮')
+  } finally {
+    globalThis.fetch = prevFetch
+    root.unmount()
+  }
+})
+
+// ── issue #4：clickEnabled 新默认开启 + 测试通知提示 ─────────────────────────
+const CLICK_LABEL = '点通知回到 DSH'
+
+test('issue4：clickEnabled 缺字段时默认开启；Host 显式 false 时保持关闭', async () => {
+  const cases = [[{ clickEnabled: undefined }, true, '缺字段'], [{ clickEnabled: false }, false, '显式 false']]
+  for (const [patch, expected, why] of cases) {
+    const { root, tree } = await mountSettings('panel', patch)
+    try {
+      const toggle = findHost(tree, (host) => host.type === 'input' && host.props && host.props['aria-label'] === CLICK_LABEL)
+      assert.ok(toggle, why + '：找不到「点通知回到 DSH」开关')
+      assert.equal(toggle.props.checked, expected, why + '：开关状态')
+    } finally { root.unmount() }
+  }
+})
+
+test('issue4：发送测试通知回执 clickEnabled=false 时追加"不会切窗"提示', async () => {
+  const { root, tree } = await mountSettings('panel', { clickEnabled: true })
+  try {
+    const btn = findHost(tree, (host) => host.type === 'button' && collectText(host).join('') === '发送')
+    assert.ok(btn, '找不到示例提醒发送按钮')
+    globalThis.fetch = async (url) => {
+      const u = String(url)
+      if (u.endsWith('/api/dsh-notify/test')) {
+        return response({ ok: true, delivered: true, note: '已发出', clickEnabled: false, check: { health: { level: 'ok', title: '', hint: '', actions: [] } } })
+      }
+      if (u.includes('/history')) return response({ items: [] })
+      return response({})
+    }
+    btn.props.onClick()
+    await root.settle()
+    await delay(20)
+    const text = collectText(await root.settle()).join('\n')
+    assert.ok(text.includes('当前未开启「点通知回到 DSH」'), '回执后必须说明点击不会切窗，实际尾部：' + text.slice(-400))
+  } finally {
     root.unmount()
   }
 })

@@ -92,7 +92,8 @@ test('round3 probe (reject channel): A reject click must not veto B', async () =
 })
 
 test('single answerer-first still works: one unclaimed waiter is claimed and delivered', async () => {
-  const wf = waterfall({ callId: 'early-AMB4', toolName: 'Bash', reason: 'x' })
+  // downstream 永不裁决：结果只可能来自点击（与同文件其它用例一致）。
+  const wf = waterfall({ callId: 'early-AMB4', toolName: 'Bash', reason: 'x' }, new Promise(() => {}))
   await tick()
   fireAsked('askedEarly-AMB4', 'early-AMB4')
   assert.equal(t.triggerApprove('askedEarly-AMB4'), true, 'unique unclaimed waiter must be linked to askedId')

@@ -76,7 +76,10 @@ test('decided removes only the matching session', () => {
 
 test('answerer-first pending migrates to the asked session without losing askedId/waiter', async () => {
   fire('sessM', 'tool/call', { callId: 'callM', name: 'Bash', arguments: JSON.stringify({ command: 'echo migrate' }) })
-  const pendingWf = waterfall({ callId: 'callM', toolName: 'Bash', reason: 'x' })
+  // race 的下游保持挂起：本测试只验证 waiter 迁移（结算后 waiter 会被 finally 摘除，另有测试锁定）。
+  let releaseDownstream
+  const heldDownstream = new Promise((resolve) => { releaseDownstream = resolve })
+  const pendingWf = waterfall({ callId: 'callM', toolName: 'Bash', reason: 'x' }, heldDownstream)
   await tick() // answerer 走微任务链，等它建出 ['', callM]
   let st = getState().approvals.filter((a) => a.key === 'callM')
   assert.equal(st.length, 1)
@@ -89,12 +92,15 @@ test('answerer-first pending migrates to the asked session without losing askedI
   assert.equal(st[0].askedId, 'askedM', 'askedId backfilled and kept')
   // waiter 同步到了 askedId（迁移前它挂在裸 callId 上）
   assert.equal(t.triggerReject('askedM'), true, 'reject waiter survived migration')
+  releaseDownstream('allowed-once')
   await pendingWf
 })
 
 test('answerer-first migration keeps approve binding (preview + token) after asked', async () => {
   fire('sessM2', 'tool/call', { callId: 'callM2', name: 'Bash', arguments: JSON.stringify({ command: 'echo migrate2' }) })
-  const pendingWf = waterfall({ callId: 'callM2', toolName: 'Bash', reason: 'x' })
+  let releaseDownstream
+  const heldDownstream = new Promise((resolve) => { releaseDownstream = resolve })
+  const pendingWf = waterfall({ callId: 'callM2', toolName: 'Bash', reason: 'x' }, heldDownstream)
   await tick()
   fire('sessM2', 'approval/asked', { id: 'askedM2', callId: 'callM2', toolName: 'Bash', reason: 'x' })
   const toast = t.buildApprovalToast('callM2')
@@ -102,6 +108,7 @@ test('answerer-first migration keeps approve binding (preview + token) after ask
   assert.ok(toast.actionsXml.includes('op=approve&amp;'), 'approve button issued only with real binding')
   assert.ok(toast.actionsXml.includes('c=callM2') && toast.actionsXml.includes('s=sessM2'))
   assert.equal(t.triggerApprove('askedM2'), true, 'approve waiter survived migration')
+  releaseDownstream('allowed-once')
   await pendingWf
 })
 

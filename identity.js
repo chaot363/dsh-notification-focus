@@ -69,6 +69,56 @@ function scopeRank(shortcut) {
   return String(shortcut && shortcut.scope) === 'startmenu' ? 0 : 1
 }
 
+function hintRank(aumid, hints) {
+  const i = hints.indexOf(aumid)
+  return i >= 0 ? i : hints.length
+}
+
+/**
+ * 多个快捷方式都精确指向当前 DSH 时的确定性排序（Issue #3：不能靠文件系统枚举顺序）。
+ * 同一台机器上常有升级前的僵尸身份（com.deepseek.dsh）和现役身份
+ * （electron.app.DeepSeek Harness）并存，枚举顺序一变就可能选中旧的。
+ * 优先级（高 → 低）：
+ *   1. 实际注册（registered === true）优先；
+ *   2. HOST_AUMID_HINTS 顺序（electron.app.DeepSeek Harness 最优先）；
+ *   3. 开始菜单优先于桌面；
+ *   4. Setting === 'Enabled' 优先于 'Unknown' / 禁用态；
+ *   5. AUMID、路径字典序兜底（彻底与输入顺序无关）。
+ */
+function compareHostCandidates(a, b, settings, hints) {
+  const meta = (s) => {
+    const p = settings.get(s.aumid) || {}
+    const shortcutSetting = typeof s.setting === 'string' ? s.setting : ''
+    const probeSetting = typeof p.setting === 'string' ? p.setting : ''
+    return {
+      registered: typeof p.registered === 'boolean' ? p.registered : (typeof s.registered === 'boolean' ? s.registered : null),
+      // 非空优先：快捷方式自带的 setting 为空串时不能遮蔽探针里的真实值。
+      setting: shortcutSetting || probeSetting,
+    }
+  }
+  const ma = meta(a)
+  const mb = meta(b)
+  const ra = ma.registered === true ? 0 : 1
+  const rb = mb.registered === true ? 0 : 1
+  if (ra !== rb) return ra - rb
+  const ha = hintRank(a.aumid, hints)
+  const hb = hintRank(b.aumid, hints)
+  if (ha !== hb) return ha - hb
+  const sa = scopeRank(a)
+  const sb = scopeRank(b)
+  if (sa !== sb) return sa - sb
+  const ea = ma.setting === 'Enabled' ? 0 : 1
+  const eb = mb.setting === 'Enabled' ? 0 : 1
+  if (ea !== eb) return ea - eb
+  const ka = String(a.aumid || '')
+  const kb = String(b.aumid || '')
+  if (ka !== kb) return ka < kb ? -1 : 1
+  const pa = normalizePath(a.path || a.name || '')
+  const pb = normalizePath(b.path || b.name || '')
+  if (pa !== pb) return pa < pb ? -1 : 1
+  return 0
+}
+
 function settingMap(probes) {
   const map = new Map()
   for (const p of Array.isArray(probes) ? probes : []) {
@@ -118,12 +168,13 @@ export function pickIdentity({ execPath = '', shortcuts = [], probes = [], ownAu
     return true
   }
   const list = (Array.isArray(shortcuts) ? shortcuts : []).filter((s) => s && typeof s.aumid === 'string' && s.aumid)
+  const hintList = Array.isArray(hints) ? hints : []
 
   const found = (s) => (s.path || s.name || s.aumid || '')
 
   // 1) 自己已经注册过
   if (usable(ownAumid)) {
-    const own = list.filter((s) => s.aumid === ownAumid).sort((a, b) => scopeRank(a) - scopeRank(b))[0]
+    const own = list.filter((s) => s.aumid === ownAumid).sort((a, b) => compareHostCandidates(a, b, settings, hintList))[0]
     return {
       mode: 'own', aumid: ownAumid, source: own ? 'shortcut:' + found(own) : 'registered',
       zeroWrites: false, matched: 'own', setting: settings.get(ownAumid).setting,
@@ -133,7 +184,7 @@ export function pickIdentity({ execPath = '', shortcuts = [], probes = [], ownAu
   // 2) 快捷方式精确指向当前正在运行的程序（且 AUMID 形状像 DSH）
   const exact = list
     .filter((s) => sameAppTarget(s.target, execPath) && isPlausibleHostAumid(s.aumid) && usable(s.aumid))
-    .sort((a, b) => scopeRank(a) - scopeRank(b))
+    .sort((a, b) => compareHostCandidates(a, b, settings, hintList))
   if (exact.length) {
     const hit = exact[0]
     return {
@@ -144,7 +195,7 @@ export function pickIdentity({ execPath = '', shortcuts = [], probes = [], ownAu
   }
 
   // 3) 已知线索。必须：形状像 DSH + 已注册（Get-StartApps 或旧系统的 Setting 兜底）。
-  for (const id of hints) {
+  for (const id of hintList) {
     if (!isPlausibleHostAumid(id)) continue
     if (!usable(id)) continue
     return {

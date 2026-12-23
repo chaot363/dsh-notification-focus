@@ -87,7 +87,10 @@ test('diagnose.ps1：-Aumid 自动解析身份、递归扫描、历史字段 ts�
   const s = readScript('diagnose.ps1')
   assert.ok(s.hasBom, 'diagnose.ps1 含中文，必须 UTF-8 with BOM')
   assert.ok(s.text.includes('param([switch]$NoToast, [string]$Aumid'), '必须支持 -NoToast 与 -Aumid')
-  assert.ok(s.text.includes('-Recurse'), '开始菜单扫描必须递归（子目录里的快捷方式也要找到）')
+  // 递归扫描必须走防 junction 的安全遍历（Get-ChildItem -Recurse 会跟进目录联接，实测慢 7 秒）
+  assert.ok(s.text.includes('function Get-LnkFiles'), '开始菜单扫描必须递归（子目录里的快捷方式也要找到）')
+  assert.ok(s.text.includes('EnumerateDirectories'), '安全遍历用 .NET 枚举目录')
+  assert.ok(s.text.includes('ReparsePoint'), '递归扫描不得跟随 junction/reparse point')
   assert.ok(s.text.includes('aumid-install.json'), '默认应先读插件安装标记里的实际身份')
   assert.ok(s.text.includes('$_.ts'), '历史条目的时间字段是 ts（旧代码读 at → 时间列空白）')
   assert.ok(!/\$_\s*\.at\b/.test(s.text), '不许再读不存在的 at 字段')
@@ -95,4 +98,34 @@ test('diagnose.ps1：-Aumid 自动解析身份、递归扫描、历史字段 ts�
   assert.ok(s.text.includes('electron.app.DeepSeek Harness'), '宿主身份要作为自动解析的候选')
   // 2026-11-30 复核 V9：示例值含空格，必须加引号，否则实测被拆成两个参数、只剩 electron.app.DeepSeek
   assert.ok(s.text.includes('-Aumid "electron.app.DeepSeek Harness"'), '-Aumid 示例必须带引号')
+})
+
+test('diagnose.ps1：默认写 %TEMP%、可 -OutFile 覆盖、导出脱敏', () => {
+  const s = readScript('diagnose.ps1')
+  assert.ok(s.text.includes('[string]$OutFile'), '必须支持 -OutFile')
+  assert.ok(s.text.includes("Join-Path $env:TEMP 'dsh-notify-diagnose.txt'"), '默认输出必须是 %TEMP%\\dsh-notify-diagnose.txt（插件目录可能只读）')
+  assert.ok(!s.text.includes("$outDir = if ($PSScriptRoot)"), '不许再默认写向 $PSScriptRoot')
+  assert.ok(s.text.includes('function Mask-Text'), '必须脱敏用户名/主机名/用户目录/sessionId')
+  assert.ok(s.text.includes('<USERPROFILE>') && s.text.includes('<HOST>'), '脱敏占位符要齐全')
+  assert.ok(s.text.includes('隐私提示'), '报告头必须有敏感信息检查提示')
+  assert.ok(s.text.includes("Say ('  解析失败: ' + $_.Exception.Message)"), '字符串拼接必须加括号（L251 笔误）')
+  assert.ok(!s.text.includes("[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument"), '程序集名笔误必须修掉')
+  assert.ok(s.text.includes('[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime]'))
+})
+
+test('diagnose.ps1：用户路径脱敏同时兼容正斜杠与反斜杠', () => {
+  const s = readScript('diagnose.ps1')
+  assert.ok(s.hasBom, 'diagnose.ps1 含中文，必须 UTF-8 with BOM')
+  assert.ok(s.text.includes('C:[\\\\/]Users[\\\\/]'), '正则必须写成 C:[\\\\/]Users[\\\\/] 才能同时命中 C:\\Users 与 C:/Users')
+  assert.ok(s.text.includes("[^\\\\/\\s\"'']"), '用户名段也必须同时排除正/反斜杠')
+})
+
+test('uninstall-aumid.ps1：卸载时清理稳定图标，不留下孤立 icon.ico', () => {
+  const s = readScript('uninstall-aumid.ps1')
+  assert.ok(s.hasBom, 'uninstall-aumid.ps1 含中文，必须 UTF-8 with BOM')
+  assert.ok(s.text.includes("Join-Path $markerDir 'icon.ico'"), '必须定位 %LOCALAPPDATA%\\dsh-notification\\icon.ico')
+  assert.ok(s.text.includes('Remove-Item -LiteralPath $stableIcon'), '图标必须用 -LiteralPath 删除')
+  const iIcon = s.text.indexOf('Remove-Item -LiteralPath $stableIcon')
+  const iMarker = s.text.indexOf('Remove-Item -LiteralPath $markerFile')
+  assert.ok(iIcon > 0 && iMarker > iIcon, '先清图标再删标记：图标删除失败时标记还在，下次还能重试')
 })
