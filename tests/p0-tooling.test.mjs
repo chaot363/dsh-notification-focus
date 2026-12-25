@@ -220,7 +220,9 @@ test('3-platform GitHub Actions CI workflow covers Windows, Linux and macOS matr
   assert.match(yaml, /actions\/setup-node@v4/)
   assert.match(yaml, /node-version:\s*\$\{\{\s*matrix\.node\s*\}\}/)
   assert.match(yaml, /DSH_NOTIFICATION_NO_TOAST:\s*'1'/)
-  assert.match(yaml, /node --test "tests\/\*\.test\.mjs"/)
+  // Windows runner expands test files itself (Node 20 does not expand quoted globs).
+  assert.match(yaml, /fs\.readdirSync\('tests'\)\.filter\(n=>n\.endsWith\('\.test\.mjs'\)\)/)
+  assert.match(yaml, /spawnSync\(process\.execPath,\['--test',\.\.\.files\]/)
   assert.match(yaml, /sudo apt-get install -y dbus libnotify-bin libglib2\.0-bin/)
   // Inline non-Windows runner must mirror the tools/test.mjs classification.
   assert.match(yaml, /function spawnsPowerShell\(text\)/)

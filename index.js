@@ -5367,7 +5367,7 @@ export function apply(ctx, hooks = {}) {
           sendJson(400, { ok: false, error: 'unsupported-platform' })
           return
         }
-        if (onWin32 && activeChannel === 'web') {
+        if (activeChannel === 'web') {
           sendJson(400, { ok: false, error: 'unsupported-platform' })
           return
         }
