@@ -21,9 +21,11 @@ function esc(s) {
 
 // 把"显示 toast"替换成"打印 XML"，避免测试弹窗；其余脚本原样执行。
 function runXml(env) {
-  // PS 5.1 默认按 GBK 写 stdout，中文会变 ?；显式设 UTF-8 才能断言中文
-  const script = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n'
-    + TOAST_SCRIPT.replace('$notifier.Show($toast)', 'Write-Output $xml')
+  // PS 5.1 默认按 GBK 写 stdout，中文会变 ?；显式设 UTF-8 才能断言中文。
+  // param(...) 必须是脚本首条语句，所以插入在 $ErrorActionPreference 之后。
+  const script = TOAST_SCRIPT
+    .replace("$ErrorActionPreference = 'Stop'", "$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8")
+    .replace('$notifier.Show($toast)', 'Write-Output $xml')
   const path = join(process.env.TEMP || process.cwd(), `dsh-toast-xml-test-${process.pid}.ps1`)
   // 与 index.js deliver() 一致：PS 5.1 必须带 UTF-8 BOM，否则中文注释会破坏后续代码
   writeFileSync(path, '\uFEFF' + script, 'utf8')
@@ -116,9 +118,9 @@ test('toast 脚本的 AUMID 来自环境变量，且缺省时退回自己的身�
 })
 
 test('注入的 AUMID 真的会被拿去做 CreateToastNotifier', () => {
-  const script = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n'
-    + TOAST_SCRIPT
-      .replace('$notifier.Show($toast)', 'Write-Output ("AUMID=" + $aumid)')
+  const script = TOAST_SCRIPT
+    .replace("$ErrorActionPreference = 'Stop'", "$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8")
+    .replace('$notifier.Show($toast)', 'Write-Output ("AUMID=" + $aumid)')
   const path = join(process.env.TEMP || process.cwd(), `dsh-toast-aumid-test-${process.pid}.ps1`)
   writeFileSync(path, '\uFEFF' + script, 'utf8')
   try {

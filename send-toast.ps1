@@ -1,4 +1,8 @@
 # origin: subq/savant-1.4 | 2026-12-23T00:00:00+08:00 | static toast delivery script (pure-ASCII mirror of the inline TOAST_SCRIPT)
+param(
+  [string]$Tag = '',
+  [string]$Group = ''
+)
 $ErrorActionPreference = 'Stop'
 # Static copy of the inline TOAST_SCRIPT in index.js (keep both in sync; a test compares
 # the non-comment lines). Chinese comments are translated to English on purpose: this
@@ -55,6 +59,19 @@ $xml = @"
 $doc = New-Object Windows.Data.Xml.Dom.XmlDocument
 $doc.LoadXml($xml)
 $toast = New-Object Windows.UI.Notifications.ToastNotification($doc)
+# Coalesce / replace in-place in Windows Notification Center when Tag/Group are supplied.
+$tagVal = if ($Tag) { $Tag } else { [string]$env:DSH_TOAST_TAG }
+$groupVal = if ($Group) { $Group } else { [string]$env:DSH_TOAST_GROUP }
+if ($tagVal) {
+  $tagSafe = [regex]::Replace($tagVal, '[^A-Za-z0-9._-]', '')
+  if ($tagSafe.Length -gt 64) { $tagSafe = $tagSafe.Substring(0, 64) }
+  if ($tagSafe) { try { $toast.Tag = $tagSafe } catch { } }
+}
+if ($groupVal) {
+  $groupSafe = [regex]::Replace($groupVal, '[^A-Za-z0-9._-]', '')
+  if ($groupSafe.Length -gt 64) { $groupSafe = $groupSafe.Substring(0, 64) }
+  if ($groupSafe) { try { $toast.Group = $groupSafe } catch { } }
+}
 # Tier-1: clear stale toasts after reboot (1903+).
 try { $toast.ExpiresOnReboot = $true } catch { }
 $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid)

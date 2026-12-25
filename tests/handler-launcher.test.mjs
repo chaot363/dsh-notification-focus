@@ -121,7 +121,7 @@ test('op=open 失败不静默：固定字面量不变，异常写一行动作日
   assert.ok(/\$written\s*-and\s*\$op\s*-eq\s*'open'/.test(code), '只有动作文件写成功才尝试 open')
 })
 
-test('a hidden activation still delivers the action payload', () => {
+test('a hidden activation still delivers the action payload', async () => {
   // 🔴 必须把 TEMP 指向沙箱目录（审计 C）：以前直接用真实 %TEMP%，会写进生产动作文件
   //    %TEMP%\dsh-notify-action.json，被常驻 Host 读到 → 生产日志出现 95 条假的
   //    "reject dropped: verdict=bad-token-shape"，还把真人的点击覆盖掉。
@@ -133,9 +133,8 @@ test('a hidden activation still delivers the action payload', () => {
     assert.equal(r.status, 0, 'wscript must exit cleanly: ' + String(r.stderr))
     const written = join(sandbox, 'dsh-notify-action.json')
     // VBS 用 Run(..., 0, False) 异步启动 PowerShell，wscript 立刻返回 → 必须轮询等文件落地
-    for (let i = 0; i < 100 && !existsSync(written); i++) {
-      const until = Date.now() + 100
-      while (Date.now() < until) { /* busy wait 100ms */ }
+    for (let i = 0; i < 250 && !existsSync(written); i++) {
+      await new Promise((r) => setTimeout(r, 100))
     }
     assert.ok(existsSync(written), 'handler must write the action payload into TEMP')
     const payload = JSON.parse(readFileSync(written, 'utf8'))

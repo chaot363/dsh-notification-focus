@@ -92,7 +92,10 @@ try {
 
   # 4) 清掉 install-aumid.ps1 复制到标记目录的稳定图标；留着会让下面的空目录判定永远不成立
   $stableIcon = Join-Path $markerDir 'icon.ico'
-  if (Test-Path -LiteralPath $stableIcon) { Remove-Item -LiteralPath $stableIcon -Force }
+  if (Test-Path -LiteralPath $stableIcon) {
+    Remove-Item -LiteralPath $stableIcon -Force
+    [void]$removed.Add($stableIcon)
+  }
 
   # 5) 删安装标记（最后一步，失败时标记还在，下次还能重试）
   if (Test-Path -LiteralPath $markerFile) { Remove-Item -LiteralPath $markerFile -Force }

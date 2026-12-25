@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
 const here = dirname(fileURLToPath(import.meta.url))
+const PACKAGE_JSON = JSON.parse(readFileSync(resolve(here, '..', 'package.json'), 'utf8'))
+const PACKAGE_NAME = PACKAGE_JSON.name // '@local/dsh-notification' (私有) 或 'dsh-notification-focus' (公开镜像)
 const CLIENT_PATH = resolve(here, '..', 'client.js')
 const CLIENT_SOURCE = readFileSync(CLIENT_PATH, 'utf8')
 
@@ -72,7 +74,7 @@ function makeSandbox(loaded) {
   }
 }
 
-test('HMR 二次求值：真实 client.js 在同一 vm context 以 classic script 连续执行两次都能注册 dsh-notification-focus', () => {
+test('HMR 二次求值：真实 client.js 在同一 vm context 以 classic script 连续执行两次都能注册 ' + PACKAGE_NAME, () => {
   const loaded = []
   const context = vm.createContext(makeSandbox(loaded))
   const runClassicScript = (code, filename) => vm.runInContext(code, context, { filename })
@@ -85,7 +87,7 @@ test('HMR 二次求值：真实 client.js 在同一 vm context 以 classic scrip
   assert.doesNotThrow(() => runClassicScript(rev2, 'client.hmr-rev2.js'), '同一 context 第二次 classic script 求值不得抛 SyntaxError')
   assert.equal(loaded.length, 2, '第二次执行也必须调用 window.__ModuleLoader__.load（否则即 loaded without registering）')
   for (let i = 0; i < 2; i++) {
-    assert.equal(loaded[i] && loaded[i].id, 'dsh-notification-focus', '第 ' + (i + 1) + ' 次注册 id 必须是 dsh-notification-focus')
+    assert.equal(loaded[i] && loaded[i].id, PACKAGE_NAME, '第 ' + (i + 1) + ' 次注册 id 必须是 ' + PACKAGE_NAME)
     assert.equal(typeof (loaded[i] && loaded[i].factory), 'function', '第 ' + (i + 1) + ' 次注册 factory 必须是函数')
   }
   assert.notEqual(loaded[1], loaded[0], '二次求值应得到新的注册对象')

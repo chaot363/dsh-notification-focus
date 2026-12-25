@@ -1,15 +1,19 @@
 # dsh-notification-focus
 
-[![npm](https://img.shields.io/npm/v/dsh-notification-focus)](https://www.npmjs.com/package/dsh-notification-focus)
-[![tests](https://github.com/chaot363/dsh-notification-focus/actions/workflows/test.yml/badge.svg)](https://github.com/chaot363/dsh-notification-focus/actions/workflows/test.yml)
-[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
-![languages](https://img.shields.io/badge/6%20Languages-EN%20%7C%20%E7%AE%80%E4%B8%AD%20%7C%20%E7%B9%81%E4%B8%AD%20%7C%20%E6%97%A5%E6%9C%AC%E8%AA%9E%20%7C%20%ED%95%9C%EA%B5%AD%EC%96%B4%20%7C%20%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-4B5563)
-![DSH](https://img.shields.io/badge/DSH-%3E%3D0.3.0--rc.1-5B21B6)
+[![npm version](https://img.shields.io/npm/v/dsh-notification-focus)](https://www.npmjs.com/package/dsh-notification-focus)
+[![npm monthly downloads](https://img.shields.io/npm/dm/dsh-notification-focus)](https://www.npmjs.com/package/dsh-notification-focus)
+[![DSH Desktop](https://img.shields.io/badge/DSH%20Desktop-%3E%3D0.3.0--rc.1-5B21B6)](https://github.com/chaot363/dsh-notification-focus)
+![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Web-4B5563)
+![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
+[![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![tests](https://github.com/chaot363/dsh-notification-focus/actions/workflows/ci.yml/badge.svg)](https://github.com/chaot363/dsh-notification-focus/actions/workflows/ci.yml)
+![6 Languages](https://img.shields.io/badge/6%20Languages-EN%20%7C%20%E7%AE%80%E4%B8%AD%20%7C%20%E7%B9%81%E4%B8%AD%20%7C%20%E6%97%A5%E6%9C%AC%E8%AA%9E%20%7C%20%E9%9F%A9%EA%B5%AD%EC%96%B4%20%7C%20%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-4B5563)
 
-**Focus-aware native Windows toast notifications for DSH Desktop** — six languages, no admin rights, no external network calls.
+**Focus-aware notifications for DeepSeek Harness — quiet when you're watching, actionable when you step away: native WinRT toasts on Windows, native notifications on macOS and Linux, and a universal Web fallback.**
 
-[English](#english) · [简体中文](#简体中文)
+> **Native delivery on every desktop, plus a universal fallback:** Windows 10/11 uses native WinRT toasts, macOS uses `terminal-notifier` / `osascript` (with `afplay`, `say`, `choose file` and Focus DND), Linux uses native Freedesktop D-Bus notifications (with PipeWire/PulseAudio, `spd-say`/`espeak-ng`, `zenity`/`kdialog` and GNOME/dunst/KDE DND), and DSH Web, headless or remote sessions fall back to the standard browser `Notification` API. Compatible with **DSH Desktop 0.3 / 0.4** (`>=0.3.0-rc.1`); no admin rights required and no remote phone push.
+
+[English](#english) | [简体中文](#简体中文) | [繁體中文](https://github.com/chaot363/dsh-notification-focus/blob/main/README.zh-TW.md) | [日本語](https://github.com/chaot363/dsh-notification-focus/blob/main/README.ja.md) | [한국어](https://github.com/chaot363/dsh-notification-focus/blob/main/README.ko.md) | [Русский](https://github.com/chaot363/dsh-notification-focus/blob/main/README.ru.md)
 
 ---
 
@@ -19,23 +23,39 @@ Native Windows toasts for DSH Desktop that know when to stay quiet. Four event t
 
 ### Screenshots
 
-| Approval needed | Task finished |
-|:---:|:---:|
-| ![Approval toast with Reject, Open in DSH and Approve once buttons](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/screenshot-approval.png) | ![Task finished toast](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/screenshot-complete.png) |
+![DSH Notification Focus overview — native alerts on Windows, macOS, Linux and Web](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/01-hero-overview.png)
 
-*Real Windows 11 toast screenshots, not mockups.*
-
-| Global settings · English · Dark | Global settings · English · Light |
+| Six languages · dark & light themes | Presets & audio studio |
 |:---:|:---:|
-| ![Global settings in English, dark mode](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/screenshot-settings-en-dark.png) | ![Global settings in English, light mode](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/screenshot-settings-en-light.png) |
+| ![Six-language display-language switcher beside dark and light DSH settings views](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/02-multilingual-themes.png) | ![Quick presets, per-type sound preview, volume slider, custom audio picker and TTS](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/03-smart-presets-audio.png) |
+| **Focus-aware & smart silence** | **History & cross-platform engine** |
+| ![Focus suppression, DND and quiet hours, workspace mute and opt-in in-toast approval flow](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/04-approval-focus-dnd.png) | ![Local notification history with filter chips and the four-platform delivery matrix](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/05-history-crossplatform.png) |
+
+*Showcase cards illustrating the real plugin capabilities (not raw OS screenshots).*
+
+### Platform Support Matrix
+
+| Platform | Delivery | Highlights | Verification notes |
+|---|---|---|---|
+| **Windows 10/11 (DSH Desktop)** | Native **WinRT Toast** notifications (Host) | 4 alert types + idle reminder; in-toast **Reject / Open in DSH** and opt-in argument-bound **Approve once**; TTS (`speak.ps1`); custom local audio with native `Browse…` picker (6 formats); 0–100% volume; Windows DND gate; AUMID identity and click-to-jump | **Flagship — full real-machine verification** |
+| **macOS (DSH Desktop)** | Native notifications via **`terminal-notifier`** (preferred) or **`osascript`** fallback (Host) | 4 alert types + idle reminder; click-to-jump via `dsh://` / `dshnotify://`; **`afplay`** local audio with volume (8+ formats); **`say`** TTS; native **`choose file`** audio picker; Focus / Do Not Disturb probe (`Assertions.json` + `defaults` fallback, fail-open); automatic **Web fallback** when headless or no backend is available | Covered by the macOS GitHub Actions CI job; live smoke tests skip cleanly on non-macOS |
+| **Linux (DSH Desktop / Server)** | Native **Freedesktop** notifications via `gdbus` (`org.freedesktop.Notifications`) or `notify-send` (Host) | 4 alert types + idle reminder; urgency levels, `replaces_id` coalescing; local audio via PipeWire / PulseAudio (`pw-play` / `paplay` / `ffplay` / `aplay`); **`spd-say` / `espeak-ng` / `espeak`** TTS; native **`zenity` / `kdialog`** audio picker (8+ formats); fail-open DND probing (GNOME / dunst / KDE); auto **Web fallback** in headless or remote environments | Covered by cross-platform CI (`ubuntu-latest`, with `dbus` / `libnotify-bin` / `libglib2.0-bin`) and real Ubuntu VPS E2E. **Wayland window focus-stealing depends on desktop compositor policies** |
+| **DSH Web / any OS fallback** | Standard browser **`Notification` API** + Web Audio chime | Automatic fallback when no native backend is available (headless, remote, unsupported OS); unfocused tab-title markers (`🔔` / `✅`), App Badge, Web Audio chime; zero unsigned native helper binaries required | Guarded by 3-platform GitHub Actions CI (`windows-latest`, `macos-latest`, `ubuntu-latest`) |
 
 ### Features
 
-**Focus-aware native Windows toasts**
+**Focus-aware native notifications**
 
 - Four event types: **Task finished**, **Approval needed**, **Needs input**, **Error** — plus an optional **Idle reminder** when a turn ends and you stay away.
 - When you are already looking at the active session, toasts are suppressed; when you switch away (or focus cannot be determined) you are alerted as usual. An "always notify even when focused" switch is available.
-- Structured three-line copy: a title, a subtitle and a short body. Raw model output and your own text are not dumped into the toast.
+- Structured three-line copy: a status title, the session name, and — for completion — **only a short, sanitized excerpt** of the reply (at most 140 Unicode codepoints, with emoji, markdown emphasis and illegal XML characters stripped). It is never a full raw transcript, and no secret-handling or redaction guarantee is implied beyond that short excerpt; avoid putting credentials in text that may be summarised.
+
+**Cross-platform native delivery, one configuration**
+
+- **Windows:** native WinRT toasts with AUMID identity, in-toast actions and click-to-jump.
+- **macOS:** native delivery through `terminal-notifier` or an `osascript` fallback, with `afplay` audio, `say` speech, an `osascript` `choose file` picker and fail-open Focus DND probing.
+- **Linux:** native Freedesktop D-Bus notifications through `gdbus` / `notify-send`, with PipeWire / PulseAudio playback, `spd-say` / `espeak-ng` / `espeak` TTS, `zenity` / `kdialog` audio picker and fail-open GNOME / dunst / KDE DND probing.
+- **Any OS / DSH Web fallback:** browser `Notification` API + Web Audio chime, unfocused tab-title markers (`🔔` / `✅`) and App Badge; automatically used when headless or when no native backend is available. Override with `DSH_NOTIFICATION_CHANNEL` (`auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`).
 
 **Six built-in UI and notification languages**
 
@@ -44,16 +64,16 @@ Native Windows toasts for DSH Desktop that know when to stay quiet. Four event t
 
 **Click-to-focus and opt-in in-toast approval actions**
 
-- Click the toast body to jump back to the exact DSH session. **Enabled by default**, toggleable at any time.
-- Optional **Reject / Open in DSH** buttons on approval toasts (opt-in).
-- **Approve once** is an advanced opt-in, **disabled by default**. It appears only when a command preview is actually available, and uses a single-use 120-second token bound to the real tool call and its arguments. Reject uses a single-use token valid for 30 minutes.
+- Click the toast body to jump back to the exact DSH session (Windows WinRT and macOS native notifications). **`clickEnabled` defaults to `true`**, toggleable at any time.
+- Optional **Reject / Open in DSH** buttons on approval toasts (`approvalButtons` defaults to `false`, opt-in).
+- **Approve once** is an advanced opt-in, with **`approveEnabled` defaulting to `false`**. It appears only when a command preview is actually available, and uses a single-use token valid for at most 120 seconds bound to the real tool call and its arguments. It **never calls `ctx.approval.decide` or `ctx.approval.request`**; the in-app DSH approval card remains the authoritative flow. Reject uses a single-use token valid for 30 minutes.
 
 **Audio, TTS and system DND awareness**
 
-- Eight built-in Windows sounds per event type plus silent (9 choices), previewed the moment you select them.
-- Custom local audio files per type: `.wav`, `.mp3`, `.m4a`, `.wma`, `.aac`, `.flac`.
-- Spoken TTS summaries with a voice picker. When voice and custom sounds are both on, only voice plays.
-- Optional: mute voice and custom sounds while Windows Focus Assist / Do Not Disturb is active (off by default; if the system state cannot be read, sounds play normally). Notifications themselves are unaffected; approval alerts are exempt from this audio mute and still play under DND, so a pending approval is not missed.
+- Eight built-in Windows sounds per event type plus silent (9 choices), previewed the moment you select them; on macOS and Linux choose from 8+ local audio formats.
+- Custom local audio files per type: `.wav`, `.mp3`, `.m4a`, `.wma`, `.aac`, `.flac` on Windows (6 formats), and 8+ formats on Linux and macOS (up to 25 MB each). Pick files with the native **`Browse…`** dialog on Windows, **`choose file`** (`osascript`) on macOS, or **`zenity` / `kdialog`** on Linux.
+- Spoken TTS summaries with a voice picker: Windows SAPI, macOS **`say`** (optional voice and rate) or Linux **`spd-say` / `espeak-ng` / `espeak`**. When voice and custom sounds are both on, only voice plays.
+- Optional: mute voice and custom sounds while system Do Not Disturb is active (off by default; fail-open when the system state cannot be read). Windows uses its Focus Assist / DND state, macOS probes Focus / DND (`~/Library/DoNotDisturb/DB/Assertions.json` with a `defaults` fallback), and Linux probes GNOME / dunst / KDE. Notifications themselves are unaffected; **approval notifications are exempt from this audio mute** and still play under DND, so a pending approval is not missed.
 
 **Per-session and workspace mute + local history**
 
@@ -64,22 +84,41 @@ Native Windows toasts for DSH Desktop that know when to stay quiet. Four event t
 
 **Zero-admin, zero-network privacy and diagnostics**
 
-- No administrator rights required. When a DSH notification identity already exists, it is reused; if the plugin has to self-register, it writes only to `HKCU` (plus a Start Menu shortcut and an install marker). Set `DSH_NOTIFICATION_NO_AUTOREG=1` to turn identity auto-registration off.
+- No administrator rights required, no external network calls, zero npm dependencies. When a DSH notification identity already exists, it is reused; if the plugin has to self-register, it writes only to `HKCU` (plus a Start Menu shortcut and an install marker). Set `DSH_NOTIFICATION_NO_AUTOREG=1` to turn identity auto-registration off.
 - If the Windows global notification switch is off, it is turned on automatically once, only on a first install that has never delivered successfully and has not auto-fixed before; after that the settings page only offers a button.
-- No external HTTP calls. The only `fetch` targets DSH's own local plugin routes (same origin).
-- Files are limited to `%LOCALAPPDATA%\dsh-notification` (settings, history, install marker) and `%TEMP%` delivery scripts and logs.
+- The only `fetch` targets DSH's own local plugin routes (same origin).
+- Local state lives in the platform state folder (`%LOCALAPPDATA%\dsh-notification` on Windows, `~/Library/Application Support/dsh-notification` on macOS, `${XDG_CONFIG_HOME:-~/.config}/dsh-notification` on Linux) for settings, history and the install marker; delivery scripts and logs stay under the temp directory. Windows registry writes are `HKCU` only; macOS and Linux use no registry.
 - One-click health check in settings, a scrubbed diagnostic export (no notification bodies, no session ids), and the bundled `diagnose.ps1` for manual evidence collection.
 
 **Two entry points, one configuration** — Settings → Notifications in the sidebar, and the form embedded in the plugin details page. Changes save automatically.
 
+**Workflow, audio and delivery upgrades**
+
+- **Quick presets and collapsible advanced settings:** one-click **Standard**, **Always notify**, and **Approvals only** presets apply a coherent set of switches; advanced sections collapse to keep the page tidy.
+- **Native audio picker and sound volume slider:** choose a custom audio file with the native `Browse…` picker on Windows, `choose file` (`osascript`) on macOS, or `zenity` / `kdialog` on Linux; set volume from **`0–100%`** with instant preview.
+- **Unfocused tab-title markers, App Badge, and delivery failure status chip:** when the DSH page is not focused the tab title shows `🔔` / `✅` markers and the App Badge tracks pending counts; a delivery failure status chip warns when notifications may be blocked.
+- **Richer completion notifications and coalescing:** completion notifications include turn duration and a top-3 tool digest; `tag` / `group` toast coalescing replaces stacked duplicates with updated toasts.
+- **History upgrades:** total count, inline 1-click **Copy**, and friendly-title session filter chips.
+- **Native macOS delivery:** `terminal-notifier` with `osascript` fallback, `afplay` audio with volume, `say` speech, `choose file` picker, fail-open Focus DND probing and automatic headless Web fallback.
+- **Linux TTS & native picker:** `spd-say` / `espeak-ng` / `espeak` speech and `zenity` / `kdialog` audio picker, alongside Freedesktop D-Bus delivery and fail-open DND.
+- **Explicit delivery channel:** set `DSH_NOTIFICATION_CHANNEL` to `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web` (see the environment variables reference below).
+
 ### Quick start (30 seconds)
 
-Requirements: **Windows 10 / 11** and **DSH Desktop 0.3.0-rc.1 or newer** (0.2.x is not supported). No admin rights needed.
+Requirements: **DSH Desktop 0.3 / 0.4** (`>=0.3.0-rc.1`; 0.2.x is not supported since 0.6.2). **Windows 10/11** gets native WinRT toasts; **macOS** uses native notifications via `osascript` / `terminal-notifier` (with `afplay`, `say`, `choose file` and Focus DND); **Linux** uses Freedesktop notifications (`gdbus` / `notify-send`) with PipeWire/PulseAudio, `spd-say` / `espeak-ng` and `zenity` / `kdialog`; **DSH Web**, headless and remote sessions fall back to the standard browser `Notification` API. No admin rights needed.
+
+**Quick CLI Install:**
+
+```powershell
+dsh.cmd plugin add dsh-notification-focus@0.7.0
+```
+
+**Or install from the DSH UI:**
 
 1. In DSH, open **Plugins → Add plugin** and enter:
 
 ```
-dsh-notification-focus@0.6.4
+dsh-notification-focus@0.7.0
 ```
 
 > Pin the version. DSH bundles pnpm with a 24-hour minimum release age, so a bare package name can resolve to an older release right after an update. Check the version on the plugin page after installing.
@@ -91,37 +130,66 @@ dsh-notification-focus@0.6.4
    - Amber or red states the reason directly and offers the matching buttons: **Auto-fix**, **Turn on system notifications**, **Re-check**; the banner can open the Windows notification settings.
    - If you want to know whether Windows really shows it, sending a test notification is the most direct answer.
 
-Settings and history live in `%LOCALAPPDATA%\dsh-notification\` and survive upgrades and reinstalls.
+Settings and history live in the platform state folder (`%LOCALAPPDATA%\dsh-notification` on Windows, `~/Library/Application Support/dsh-notification` on macOS, `${XDG_CONFIG_HOME:-~/.config}/dsh-notification` on Linux) and survive upgrades and reinstalls.
+
+### Honest comparison
+
+| Capability | `dsh-notification-focus` | Built-in DSH notifications | Web-only notification plugins |
+|---|---|---|---|
+| **Host-first delivery when the page is closed** | Yes on Windows (WinRT), macOS (`terminal-notifier` / `osascript`) and Linux (Freedesktop via Host); DSH Web and headless/remote sessions fall back to the browser Notification API and need an open DSH page | Yes — in-app cards are core to DSH | No — browser Notification API or a web page is usually required |
+| **Focus & system DND awareness** | Yes — suppresses toasts while you watch the active session; optionally mutes voice/custom sounds under Windows Focus Assist, macOS Focus and Linux DND (approvals exempt); all DND probes are fail-open | In-app presence only; no native toast/DND audio gating | Rarely; depends on browser permission and OS Do Not Disturb |
+| **Argument-bound approval actions** | Yes, opt-in — single-use 120-second token bound to the actual tool call and arguments; never calls `ctx.approval.decide/request` | In-app card is authoritative; no token replay surface in Windows notification records | No direct access to DSH's approval pipeline |
+| **TTS + custom sounds + 6 UI languages** | Yes — 8 built-in Windows sounds + silent, 6 local audio formats on Windows / 8+ on Linux & macOS (≤ 25 MB), TTS via Windows SAPI / macOS `say` / Linux `spd-say` or `espeak-ng`, six languages | No built-in TTS/custom-audio/language pack for toasts | Varies; usually browser audio only |
+| **Zero external network** | Yes — no outbound HTTP at all; `HKCU`-only writes, no admin required | Yes (local desktop) | Often needs a relay/push service for delivery |
+| **Honest trade-offs** | Windows 10/11 is the flagship WinRT implementation; macOS uses native `terminal-notifier` / `osascript` with `afplay` / `say`; Linux uses Freedesktop notifications; DSH Web and headless sessions fall back to the browser Notification API; DSH Desktop 0.3 / 0.4 (`>=0.3.0-rc.1`); **no remote phone push**; Wayland focus-stealing depends on compositor policy | No native Windows toast styling or audio controls | Cross-platform in a browser, but weaker OS integration and privacy boundaries |
+
+### DSH Desktop version compatibility
+
+| DSH Desktop version | Status | Notes |
+|---|---|---|
+| `0.3.0-rc.1` – `0.3.0-rc.5` | ✅ Verified | Supported baseline; matches `engines.dsh >=0.3.0-rc.1` in the published manifest |
+| `0.3.0` and `0.4.x` | ✅ Supported | **DSH Desktop 0.3 / 0.4** compatibility; compatible with the published `engines.dsh >=0.3.0-rc.1` range |
+| `0.2.x` (including `0.2.2-rc.5`) | ❌ Unsupported | Dropped since `0.6.2`; versions `0.6.x` target DSH 0.3+ only |
 
 ### Settings at a glance
 
 | Area | What you can change |
 |---|---|
+| Quick presets | Standard / Always notify / Approvals only; collapsible advanced sections |
 | Notification types | Master switch; separate toggles for task finished / approval needed / needs input / error; per-type sound (8 built-ins plus silent, 9 choices, or your own file) |
 | Focus & click | Always notify even when focused; click notification to return to DSH (on by default) |
 | Approval actions | Reject / Open in DSH buttons; Approve once (advanced, off by default); approval wait 0–60 seconds |
 | Idle reminder | On/off and wait time (1–86400 seconds) |
 | Timing | Quiet hours |
-| Voice & sounds | TTS on/off and voice selection; mute voice/custom sounds under system DND |
-| History | Record notifications on/off; filter by type, search, clear |
+| Voice & sounds | TTS on/off and voice selection (`speak.ps1` / `say` / `spd-say` / `espeak-ng`); custom audio picker (`Browse…` / `choose file` / `zenity` / `kdialog`); volume slider `0–100%` with instant preview; mute voice/custom sounds under system DND |
+| Delivery & feedback | Delivery channel (`DSH_NOTIFICATION_CHANNEL`, incl. `macos-native`); unfocused tab-title markers; App Badge; delivery failure status chip |
+| History | Record notifications on/off; total count; 1-click Copy; filter by type; session filter chips; search; clear |
 | Sessions | Mute list grouped by workspace, search, per-session/group mute, rename current session |
 | Language | Auto (follow DSH) or one of the six languages |
 
 ### Privacy and diagnostics
 
-- Toast text, session names and command previews go through the Windows notification center and are kept there for several days according to system settings. The plugin's own history stores summaries only (200 entries / 7 days) and can be cleared at any time.
+- Toast text, session names and command previews go through the OS notification center (Windows, macOS Notification Center or the Linux Freedesktop daemon) and are kept there according to system settings. The plugin's own history stores summaries only (200 entries / 7 days) and can be cleared at any time.
 - The Approve once token lives with the notification in Windows' notification records; a process with equal rights under the same account could read and replay it within 120 seconds. That is why it is off by default, and why important approvals are still best confirmed in the DSH card.
 - Reusing the DSH identity means notifications are sent as **DeepSeek Harness**, sharing its system limit and its "clear all" with DSH's own notifications. The plugin never borrows another app's identity.
 - Diagnostic export contains notification status, probe results and recent errors only — no notification bodies, no session ids, no network requests.
 
-### FAQ
+### Known platform limitations & FAQ
+
+- **Windows foreground lock.** Windows 10/11 sometimes refuses to let a background app take the foreground when DSH is covered by another window. Clicking a toast may only flash the taskbar icon; minimizing DSH first usually lets the click restore it.
+- **`DisabledForUser` identity inheritance.** `DisabledForUser` is Windows' global notification switch for your user account and is inherited by every notification identity. Registering a separate identity does not bypass it, and the plugin will not silently override your choice; use **Turn on system notifications** on the settings page if you want it enabled.
+- **Enterprise Windows Script Host (WSH) policy.** Toast button clicks normally run a hidden VBScript launcher via `wscript.exe` (no console flash). If group policy disables WSH, the install script falls back to a hidden `powershell.exe` call automatically (`-FallbackPowerShell` forces it). If enterprise policy blocks PowerShell too, toast buttons cannot work — contact your administrator.
+- **Linux / Wayland.** Native Freedesktop notifications require a notification daemon (GNOME, dunst, KDE, etc.); local audio uses `pw-play` / `paplay` / `ffplay` / `aplay` when available, TTS uses `spd-say` / `espeak-ng` / `espeak`, the audio picker uses `zenity` / `kdialog` (display required) and DND is probed fail-open across GNOME / dunst / KDE. **Wayland window focus-stealing depends on desktop compositor policies** — the plugin cannot override compositor focus rules. Headless or remote sessions automatically fall back to Web Browser notifications.
+- **macOS native delivery.** Uses system `terminal-notifier` when installed, otherwise `osascript`; `afplay` for local audio with volume, `say` for TTS, `osascript` (`choose file`) for the audio picker and a fail-open Focus DND probe (`~/Library/DoNotDisturb/DB/Assertions.json` with a `defaults` fallback). If no backend is available, in headless SSH sessions without a GUI, or when automation access is denied, delivery falls back automatically to Web notifications. No unsigned helper binaries are shipped.
+- **DSH Web / headless fallback.** Uses the standard browser `Notification` API plus Web Audio chime; no unsigned native helper binary is shipped or required. Browser notification permission must be granted; unfocused tab-title markers (`🔔` / `✅`) and the App Badge appear only while the DSH page is open.
+- **Compatibility.** DSH Desktop 0.3 / 0.4 (`>=0.3.0-rc.1`) compatible; `0.2.x` is unsupported since `0.6.2`. See the compatibility matrix above.
 
 **I installed it but no toast appears.**
-Open the notification center first (Win 11 `Win+N`, Win 10 `Win+A`) and look for the entry. Present but no banner = Windows suppressed banners; use **Auto-fix** next to the status. Not there at all = read the reason on the status line, make sure you fully restarted DSH, check whether you are actively viewing that session (focus suppression by default), and check that security software is not blocking `powershell.exe`.
+Open the notification center first (Win 11 `Win+N`, Win 10 `Win+A`) and look for the entry. Present but no banner = Windows suppressed banners; use **Auto-fix** next to the status. Not there at all = read the reason on the status line, make sure you fully restarted DSH, check whether you are actively viewing that session (focus suppression by default), and check whether security software is blocking `powershell.exe`.
 
 **Clicking the toast body or buttons does nothing.**
 Clicking depends on the `dshnotify://` protocol and the **Click notification to return to DSH** switch:
-1. Make sure that switch is on (you can turn it off at any time).
+1. Make sure that switch is on (it is on by default; you can turn it off at any time).
 2. **Windows foreground-window restriction:** when DSH is covered by another window, Windows 10/11 sometimes refuses to let a background app steal the foreground. The taskbar icon flashes but the window does not come forward; minimizing DSH first usually lets the click restore it.
 3. If you suspect the protocol is broken, use **Auto-fix** on the settings page, or export diagnostics to inspect the latest click state and VBScript status.
 
@@ -136,6 +204,44 @@ No admin rights. The scan DSH shows lists what the plugin can touch: files (only
 
 **How do I collect evidence for a bug report?**
 The settings page's **Export diagnostics** copies conclusions, probe results and the last delivery error to the clipboard. You can also run the bundled `diagnose.ps1` (add `-NoToast` to avoid sending a real notification). Run it with `powershell.exe` (5.1), not `pwsh`.
+
+### Environment variables reference
+
+All `DSH_NOTIFICATION_*` variables read by the plugin. User-facing variables are read as initial values at startup; most can also be changed in Settings and are then persisted to disk. Test/diagnostic and internal variables are not everyday settings.
+
+**User-facing configuration (16)**
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DSH_NOTIFICATION_ENABLED` | `1` (on) | Master switch; `0` disables notifications. |
+| `DSH_NOTIFICATION_CHANNEL` | `auto` | Delivery channel: `auto` (platform default), `winrt`, `linux-freedesktop`, `macos-native`, or `web`. |
+| `DSH_NOTIFICATION_TYPES` | empty (all four) | Comma-separated initial type allowlist (`success`, `approval`, `needs-input`, `error`). |
+| `DSH_NOTIFICATION_ALWAYS_NOTIFY` | `0` (off) | `1` notifies even while you are watching the active session. |
+| `DSH_NOTIFICATION_CLICK` | `1` (on) | Click the toast body to jump to DSH; `0` disables click-to-focus. |
+| `DSH_NOTIFICATION_APPROVAL_BUTTONS` | `0` (off) | `1` enables Reject / Open in DSH buttons on approval toasts. |
+| `DSH_NOTIFICATION_APPROVE` | `0` (off) | `1` enables the advanced Approve once button (single-use, ≤ 120 s, argument-bound; never calls `ctx.approval.decide/request`). |
+| `DSH_NOTIFICATION_APPROVAL_GRACE_MS` | `6000` | Extra on-screen time in ms (`0`–`60000`) for approval toasts; `0` turns it off (in-app card unaffected). |
+| `DSH_NOTIFICATION_IDLE` | `0` (off) | `1` enables the idle reminder. |
+| `DSH_NOTIFICATION_IDLE_MS` | `60000` | Idle threshold in ms (`1000`–`86400000`). |
+| `DSH_NOTIFICATION_QUIET` | empty (off) | Quiet hours as `HH:MM-HH:MM`, e.g. `22:00-07:00`. |
+| `DSH_NOTIFICATION_SOUNDS` | Windows defaults | Initial per-type sound map, e.g. `success=Notification.IM,error=None`. |
+| `DSH_NOTIFICATION_TTS` | `0` (off) | `1` enables spoken TTS summaries. |
+| `DSH_NOTIFICATION_TTS_VOICE` | empty (system voice) | Initial TTS voice name. |
+| `DSH_NOTIFICATION_MUTED` | empty | Comma-separated session IDs muted initially (up to 200). |
+| `DSH_NOTIFICATION_NO_AUTOREG` | `0` | `1` disables automatic notification identity self-registration. |
+
+**Test, diagnostic & internal variables (8 — not everyday settings)**
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DSH_NOTIFICATION_IDENTITY` | `auto` | Advanced identity override: `auto`, `own` or `host`, for identity-inheritance troubleshooting. |
+| `DSH_NOTIFICATION_NO_TOAST` | `0` | `1` suppresses toast delivery, identity writes and production logs (test/CI mode). |
+| `DSH_NOTIFICATION_DIAG` | `0` | `1` enables diagnostic logging. |
+| `DSH_NOTIFICATION_IDLE_DIAG` | `0` | `1` writes a separate idle-wiring diagnostic log. |
+| `DSH_NOTIFICATION_STATE_DIR` | Platform state folder | Overrides the settings/history/first-run directory (`%LOCALAPPDATA%\dsh-notification` on Windows, `~/Library/Application Support/dsh-notification` on macOS, `${XDG_CONFIG_HOME:-~/.config}/dsh-notification` on Linux). |
+| `DSH_NOTIFICATION_AUDIO_FILE` | unset | Internal: custom audio path passed to the bundled `play-file.ps1` child process. |
+| `DSH_NOTIFICATION_TTS_TEXT` | unset | Internal: escaped speech text passed to the bundled `speak.ps1` child process. |
+| `DSH_NOTIFICATION_PAUSE_BUTTONS` | `0` (off) | Internal/test gate for retired toast pause buttons; not enabled in normal use. |
 
 ### Uninstall
 
@@ -156,27 +262,45 @@ MIT (see the bundled `LICENSE`). Third-party licenses are in `THIRD_PARTY_NOTICE
 
 ## 简体中文
 
-面向 DSH Desktop 的 Windows 原生通知，而且知道什么时候不该打扰你。四类提醒加可选的空闲提醒，六语界面与通知文案；具备焦点感知、点击回跳、音效与语音播报、按会话/按工作区静音，以及一份从不离开本机的通知历史。
+面向 DSH Desktop 的专注感知通知，而且知道什么时候不该打扰你：Windows 上使用原生 WinRT toast，macOS 使用原生通知，Linux 上使用原生 Freedesktop D-Bus 通知，DSH Web / 无桌面 / 远程环境自动回退为标准浏览器通知。四类提醒加可选的空闲提醒，六语界面与通知文案；具备焦点感知、点击回跳、音效与语音播报、按会话/按工作区静音，以及一份从不离开本机的通知历史。
 
 ### 截图
 
-| 需要批准 | 任务完成 |
-|:---:|:---:|
-| ![审批通知，带“拒绝 / 去 DSH 确认 / 批准一次”按钮](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/screenshot-approval.png) | ![任务完成通知](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/screenshot-complete.png) |
+![DSH Notification Focus 总览：Windows、macOS、Linux 与 Web 原生通知](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/01-hero-overview.png)
 
-*上面两张是 Windows 11 上的真实通知截图，不是效果图。*
-
-| 全局设置 · English · 深色 | 全局设置 · English · 浅色 |
+| 六语切换 · 深色与浅色主题 | 快速预设与音频工作台 |
 |:---:|:---:|
-| ![英文全局设置，深色模式](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/screenshot-settings-en-dark.png) | ![英文全局设置，浅色模式](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/screenshot-settings-en-light.png) |
+| ![六语界面语言切换器，以及深色与浅色 DSH 设置视图](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/02-multilingual-themes.png) | ![快速预设、分类音效试听、音量滑块、自定义音频选择与语音播报](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/03-smart-presets-audio.png) |
+| **专注感知与智能静默** | **本地历史与跨平台引擎** |
+| ![专注抑制、免打扰与静音时段、工作区静音与可选通知内审批流程](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/04-approval-focus-dnd.png) | ![带筛选标签的本地通知历史与四平台投递矩阵](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/05-history-crossplatform.png) |
+
+*展示图卡片用于说明插件真实能力（并非系统原始截图）。*
+
+> **每个桌面平台都有原生投递，并保留通用回退：** Windows 10/11 使用原生 WinRT toast；macOS 使用 `terminal-notifier` / `osascript`（配合 `afplay`、`say`、`choose file` 与专注模式免打扰探测）；Linux 使用原生 Freedesktop D-Bus 通知（PipeWire/PulseAudio、`spd-say` / `espeak-ng`、`zenity` / `kdialog`、GNOME / dunst / KDE 免打扰）；DSH Web、无桌面或远程会话自动回退为标准浏览器 `Notification` API。兼容 **DSH Desktop 0.3 / 0.4**（`>=0.3.0-rc.1`）；无需管理员权限，也不含远端手机推送。
+
+### 平台支持矩阵
+
+| 平台 | 投递方式 | 主要能力 | 验证说明 |
+|---|---|---|---|
+| **Windows 10/11（DSH Desktop）** | 原生 **WinRT Toast** 通知（Host） | 四类提醒 + 空闲提醒；通知内 **拒绝 / 去 DSH 确认** 与可选、绑定参数的 **批准一次**；语音播报（`speak.ps1`）；本地音频（原生 `Browse…` 选择，6 种格式）与 0–100% 音量滑块；Windows 免打扰门控；AUMID 身份与点击回跳 | **旗舰平台 —— 已完成全量真机验证** |
+| **macOS（DSH Desktop）** | 通过 **`terminal-notifier`**（优先）或 **`osascript`** 回退发送原生通知（Host） | 四类提醒 + 空闲提醒；通过 `dsh://` / `dshnotify://` 点击回跳；**`afplay`** 本地音频与音量（8+ 格式）；**`say`** 语音播报；原生 **`choose file`** 音频选择器；专注/免打扰探测（`Assertions.json` + `defaults` 回退，fail-open）；无桌面或无可用后端时自动回退为 **Web 通知** | 由 macOS GitHub Actions CI 任务覆盖；实机冒烟测试在非 macOS 上自动跳过 |
+| **Linux（DSH Desktop / Server）** | 通过 `gdbus`（`org.freedesktop.Notifications`）或 `notify-send` 发送原生 **Freedesktop** 通知（Host） | 四类提醒 + 空闲提醒；紧急程度分级、`replaces_id` 合并；PipeWire / PulseAudio 本地音频（`pw-play` / `paplay` / `ffplay` / `aplay`）；**`spd-say` / `espeak-ng` / `espeak`** 语音播报；原生 **`zenity` / `kdialog`** 音频选择器（8+ 格式）；fail-open 免打扰探测（GNOME / dunst / KDE）；无桌面/远程环境自动回退为 Web 通知 | 由跨平台 CI（`ubuntu-latest`，安装 `dbus` / `libnotify-bin` / `libglib2.0-bin`）与真实 Ubuntu VPS E2E 覆盖。**Wayland 下的窗口焦点抢占取决于桌面合成器策略** |
+| **DSH Web / 任意系统回退** | 标准浏览器 **`Notification` API** + Web Audio 提示音 | 无可用原生后端（无桌面、远程、不支持的系统）时自动回退；失焦标签页标题标记（`🔔` / `✅`）、App Badge、Web Audio 提示音；无需任何未签名的原生辅助程序 | 由三平台 GitHub Actions CI（`windows-latest`、`macos-latest`、`ubuntu-latest`）守护 |
 
 ### 功能
 
-**焦点感知的 Windows 原生通知**
+**焦点感知的原生通知**
 
 - 四类提醒：**任务完成**、**需要批准**、**等你回答**、**执行出错**；另有可选的**空闲提醒**（一轮结束后你迟迟没回来时提醒一次）。
 - 你正看着相关会话时不打扰；切走窗口或无法判断焦点时照常提醒。设置里可开“在场也提醒”。
-- 三行结构化文案：标题、副标题、简短正文。不会把模型原文或你的原文直接塞进通知。
+- 三行结构化文案：状态标题、会话名，以及任务完成时**一小段经过清洗的回复摘要**（最多 140 个 Unicode 码点，剔除表情符号、Markdown 强调符与非法 XML 字符）。它既不是完整原始对话，也不承诺在这段短摘要之外做敏感信息脱敏；请不要把凭据写进可能被摘要的文本里。
+
+**跨平台原生投递，同一套配置**
+
+- **Windows：** 原生 WinRT toast，带 AUMID 身份、通知内按钮与点击回跳。
+- **macOS：** 通过 `terminal-notifier` 或 `osascript` 回退原生投递，配合 `afplay` 音频、`say` 语音、`osascript` `choose file` 音频选择器与 fail-open 专注模式免打扰探测。
+- **Linux：** 通过 `gdbus` / `notify-send` 发送原生 Freedesktop D-Bus 通知，配合 PipeWire / PulseAudio 播放、`spd-say` / `espeak-ng` / `espeak` 语音、`zenity` / `kdialog` 音频选择器与 fail-open GNOME / dunst / KDE 免打扰探测。
+- **任意系统 / DSH Web 回退：** 浏览器 `Notification` API + Web Audio 提示音、失焦标签页标题标记（`🔔` / `✅`）与 App Badge；无桌面或无可用原生后端时自动启用。可用 `DSH_NOTIFICATION_CHANNEL`（`auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`）手动指定。
 
 **内置六语界面与通知语言**
 
@@ -185,16 +309,16 @@ MIT (see the bundled `LICENSE`). Third-party licenses are in `THIRD_PARTY_NOTICE
 
 **点击回跳与可选的通知内审批操作**
 
-- 点通知正文回到 DSH 的具体会话。**默认开启**，随时可关。
-- 审批通知可显示 **拒绝 / 去 DSH 确认** 按钮（需手动开启）。
-- **批准一次**是高级选项，**默认关闭**。只在确实能看到命令预览时出现，令牌 120 秒、只能用一次，并绑定真实的工具调用及其参数。拒绝按钮的令牌同样一次性，有效期 30 分钟。
+- 点通知正文回到 DSH 的具体会话（Windows WinRT 与 macOS 原生通知）。**`clickEnabled` 默认开启**，随时可关。
+- 审批通知可显示 **拒绝 / 去 DSH 确认** 按钮（`approvalButtons` 默认关闭，需手动开启）。
+- **批准一次**是高级选项，**`approveEnabled` 默认关闭**。只在确实能看到命令预览时出现，令牌最多 120 秒、只能用一次，并绑定真实的工具调用及其参数；**绝不调用 `ctx.approval.decide` 或 `ctx.approval.request`**，DSH 应用内审批卡片仍是权威流程。拒绝按钮的令牌同样一次性，有效期 30 分钟。
 
 **音效、语音播报与系统免打扰联动**
 
-- 每个提醒类型可选 8 种 Windows 内置提示音加静音（共 9 项），选中即试听。
-- 每种类型都可以指定本地音频文件：`.wav`、`.mp3`、`.m4a`、`.wma`、`.aac`、`.flac`。
-- 语音播报摘要，可选朗读语音。语音与自定义音效同时开启时只播语音。
-- 可选：Windows 专注助手/免打扰开启时静音语音和自定义音效（默认关闭；读取系统状态失败时照常播放）。通知本身不受影响；审批通知不受该静音限制，免打扰下仍会正常播音，避免错过待批事项。
+- 每个提醒类型可选 8 种 Windows 内置提示音加静音（共 9 项），选中即试听；macOS 与 Linux 支持 8+ 种本地音频格式。
+- 每种类型都可以指定本地音频文件：Windows 支持 `.wav`、`.mp3`、`.m4a`、`.wma`、`.aac`、`.flac`（6 种格式），Linux 与 macOS 支持 8+ 种格式（单个不超过 25 MB）。Windows 用原生 **`Browse…`** 选择，macOS 用 **`choose file`**（`osascript`），Linux 用 **`zenity` / `kdialog`**。
+- 语音播报摘要，可选朗读语音：Windows SAPI、macOS **`say`**（可选语音与语速）或 Linux **`spd-say` / `espeak-ng` / `espeak`**。语音与自定义音效同时开启时只播语音。
+- 可选：系统免打扰开启时静音语音和自定义音效（默认关闭；读取系统状态失败时 fail-open 照常播放）。Windows 读取专注助手/免打扰状态，macOS 探测 Focus / DND（`~/Library/DoNotDisturb/DB/Assertions.json`，以 `defaults` 回退），Linux 探测 GNOME / dunst / KDE。通知本身不受影响；**审批通知不受该静音限制**，免打扰下仍会正常播音，避免错过待批事项。
 
 **按会话/工作区静音 + 本地历史**
 
@@ -205,22 +329,41 @@ MIT (see the bundled `LICENSE`). Third-party licenses are in `THIRD_PARTY_NOTICE
 
 **无需管理员、零外部联网的隐私与诊断**
 
-- 不需要管理员权限。机器上已有 DSH 通知身份时直接复用；需要本插件自行注册时只写 `HKCU`（外加开始菜单快捷方式与安装标记）。可用环境变量 `DSH_NOTIFICATION_NO_AUTOREG=1` 关闭身份自动注册。
+- 不需要管理员权限，零外部联网，零 npm 运行时依赖。机器上已有 DSH 通知身份时直接复用；需要本插件自行注册时只写 `HKCU`（外加开始菜单快捷方式与安装标记）。可用环境变量 `DSH_NOTIFICATION_NO_AUTOREG=1` 关闭身份自动注册。
 - 若 Windows 全局通知总开关是关的，只会在“从未成功投递过、且本次安装尚未自动开过”的首次安装时自动打开一次；之后设置页只提供按钮。
-- 没有外部 HTTP 请求；唯一的 `fetch` 指向 DSH 自己的本地插件路由（同源）。
-- 文件只落在 `%LOCALAPPDATA%\dsh-notification`（设置、历史、安装标记）与 `%TEMP%` 的投递脚本和日志。
+- 唯一的 `fetch` 指向 DSH 自己的本地插件路由（同源）。
+- 本地状态存放在平台状态目录（Windows `%LOCALAPPDATA%\dsh-notification`、macOS `~/Library/Application Support/dsh-notification`、Linux `${XDG_CONFIG_HOME:-~/.config}/dsh-notification`），保存设置、历史与安装标记；投递脚本与日志只落在临时目录。Windows 注册表只写 `HKCU`；macOS 与 Linux 不写注册表。
 - 设置页一键健康检查；导出的诊断已脱敏（不含通知正文、不含会话 id）；随包附带 `diagnose.ps1` 可手动取证。
 
 **两处入口，同一套配置** —— 侧栏 设置 →「通知提醒」，以及插件详情页内嵌的表单。改完自动保存。
 
+**工作流、音频与投递升级**
+
+- **快速预设与可折叠高级设置：** 一键应用 **标准**、**始终通知**、**仅审批** 预设，成套切换相关开关；高级设置分区可折叠，页面更清爽。
+- **原生音频选择器与音量滑块：** Windows 用原生 `Browse…`，macOS 用 `choose file`（`osascript`），Linux 用 `zenity` / `kdialog` 挑选自定义音频文件；音量 **`0–100%`** 滑块配合即时试听。
+- **失焦标签页标题标记、App Badge 与投递失败状态条：** DSH 页面失焦时标签页标题显示 `🔔` / `✅` 标记，App Badge 跟踪待处理数量；当通知可能被拦截时显示投递失败状态条。
+- **更丰富的完成通知与合并：** 完成通知附带本轮耗时与 Top-3 工具摘要；通过 `tag` / `group` 合并同类 toast，避免重复堆叠。
+- **历史记录升级：** 显示总数、行内一键 **复制**、按友好会话标题筛选的会话筛选标签。
+- **macOS 原生投递：** `terminal-notifier` 优先、`osascript` 回退，`afplay` 音频与音量、`say` 语音、`choose file` 选择器、fail-open 专注模式免打扰探测，无桌面时自动回退为 Web 通知。
+- **Linux 语音与原生选择器：** `spd-say` / `espeak-ng` / `espeak` 语音播报与 `zenity` / `kdialog` 音频选择器，配合 Freedesktop D-Bus 通知与 fail-open 免打扰探测。
+- **显式投递通道：** 可通过 `DSH_NOTIFICATION_CHANNEL` 指定 `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`（见下方环境变量参考）。
+
 ### 快速开始（30 秒）
 
-前置条件：**Windows 10 / 11** + **DSH Desktop 0.3.0-rc.1 及以上**（不支持 0.2.x）。不需要管理员权限。
+前置条件：**DSH Desktop 0.3 / 0.4**（`>=0.3.0-rc.1`；自 `0.6.2` 起不支持 0.2.x）。**Windows 10/11** 使用原生 WinRT toast；**macOS** 通过 `osascript` / `terminal-notifier` 投递原生通知（配合 `afplay`、`say`、`choose file` 与专注模式免打扰）；**Linux** 使用 Freedesktop 通知（`gdbus` / `notify-send`），配合 PipeWire/PulseAudio、`spd-say` / `espeak-ng` 与 `zenity` / `kdialog`；**DSH Web**、无桌面与远程会话自动回退为标准浏览器 Notification API。不需要管理员权限。
+
+**命令行快速安装：**
+
+```powershell
+dsh.cmd plugin add dsh-notification-focus@0.7.0
+```
+
+**或在 DSH 界面安装：**
 
 1. 在 DSH 打开 **插件 → 添加插件**，输入：
 
 ```
-dsh-notification-focus@0.6.4
+dsh-notification-focus@0.7.0
 ```
 
 > 请带上版本号。DSH 内置的 pnpm 有 24 小时最短发布年龄限制，刚发版后只写包名可能解析到旧版本。装完在插件页确认版本号。
@@ -232,37 +375,66 @@ dsh-notification-focus@0.6.4
    - 黄色/红色会直接写明原因，并给出对应按钮：**自动修复**、**开启系统通知**、**重新检查**；横幅还可以打开 Windows 通知设置。
    - 想知道 Windows 到底显不显示，点一次测试通知最直接。
 
-设置和历史保存在 `%LOCALAPPDATA%\dsh-notification\`，升级或重装不会丢。
+设置和历史保存在平台状态目录（Windows `%LOCALAPPDATA%\dsh-notification`、macOS `~/Library/Application Support/dsh-notification`、Linux `${XDG_CONFIG_HOME:-~/.config}/dsh-notification`），升级或重装不会丢。
+
+### 诚实对比
+
+| 能力 | `dsh-notification-focus` | DSH 内置通知 | 仅网页的通知插件 |
+|---|---|---|---|
+| **页面关闭后仍由 Host 投递** | Windows（WinRT）、macOS（`terminal-notifier` / `osascript`）与 Linux（Freedesktop，经 Host）为是；DSH Web 与无桌面/远程会话回退为浏览器 Notification API，需保持 DSH 页面打开 | 是 —— 应用内卡片是 DSH 核心能力 | 否 —— 通常需要浏览器 Notification API 或网页在前台 |
+| **焦点感知与系统免打扰** | 是 —— 正看着当前会话时抑制；可选在 Windows 专注助手、macOS 专注模式与 Linux 免打扰下静音语音与自定义音（审批豁免）；所有免打扰探测均为 fail-open | 仅应用内存在感知，不做原生 toast/DND 声音门控 | 少见；取决于浏览器权限与系统勿扰设置 |
+| **参数绑定的审批操作** | 是（可选开启）—— 最多 120 秒一次性令牌，绑定真实工具调用及参数；不调用 `ctx.approval.decide/request` | 应用内卡片为权威流程，不向 Windows 通知记录暴露令牌 | 无法直接接入 DSH 审批流水线 |
+| **语音 + 自定义音效 + 六语界面** | 是 —— 8 种 Windows 内置提示音加静音、Windows 6 种 / Linux 与 macOS 8+ 种本地音频格式（≤ 25 MB）、可选朗读语音（Windows SAPI / macOS `say` / Linux `spd-say` 或 `espeak-ng`）、六语 | 通知不含内置 TTS/自定义音效/多语言包 | 各异；一般只有浏览器音频 |
+| **零外部联网** | 是 —— 无任何对外 HTTP 请求；仅写 `HKCU`，无需管理员 | 是（纯本地桌面） | 常需中继/推送服务才能送达 |
+| **诚实的取舍** | Windows 10/11 为旗舰 WinRT 实现；macOS 使用原生 `terminal-notifier` / `osascript` 配合 `afplay` / `say`；Linux 使用 Freedesktop 通知；DSH Web 与无桌面会话回退为浏览器 Notification API；需 DSH Desktop 0.3 / 0.4（`>=0.3.0-rc.1`）；**无远程手机推送**；Wayland 焦点抢占取决于合成器策略 | 无原生 Windows toast 样式或音频控制 | 浏览器内跨平台，但系统集成与隐私边界较弱 |
+
+### DSH Desktop 版本兼容表
+
+| DSH Desktop 版本 | 状态 | 说明 |
+|---|---|---|
+| `0.3.0-rc.1` – `0.3.0-rc.5` | ✅ 已验证 | 支持基线，与发布清单 `engines.dsh >=0.3.0-rc.1` 一致 |
+| `0.3.0` 与 `0.4.x` | ✅ 支持 | **DSH Desktop 0.3 / 0.4** 兼容，与发布清单 `engines.dsh >=0.3.0-rc.1` 范围一致 |
+| `0.2.x`（含 `0.2.2-rc.5`） | ❌ 不支持 | 自 `0.6.2` 起停止支持；`0.6.x` 仅面向 DSH 0.3+ |
 
 ### 设置一览
 
 | 区域 | 可以改什么 |
 |---|---|
+| 快速预设 | 标准 / 始终通知 / 仅审批；高级设置可折叠 |
 | 通知类型 | 总开关；任务完成 / 需要批准 / 等你回答 / 出错 各自开关；每类音效（8 种内置提示音加静音，共 9 项，或自己的文件） |
 | 焦点与点击 | 在场也提醒；点通知回到 DSH（默认开启） |
 | 审批操作 | 拒绝 / 去 DSH 确认按钮；批准一次（高级，默认关闭）；审批等待 0–60 秒 |
 | 空闲提醒 | 开关与等待时间（1–86400 秒） |
 | 时间 | 静音时段 |
-| 语音与音效 | 语音播报开关与朗读语音；系统免打扰时静音语音/自定义音效 |
-| 历史 | 记录通知开关；按类型筛选、搜索、清空 |
+| 语音与音效 | 语音播报开关与朗读语音（`speak.ps1` / `say` / `spd-say` / `espeak-ng`）；自定义音频选择（`Browse…` / `choose file` / `zenity` / `kdialog`）；音量滑块 `0–100%` 与即时试听；系统免打扰时静音语音/自定义音效 |
+| 投递与反馈 | 投递通道（`DSH_NOTIFICATION_CHANNEL`，含 `macos-native`）；失焦标签页标题标记；App Badge；投递失败状态条 |
+| 历史 | 记录通知开关；总数显示；一键复制；按类型筛选；会话筛选标签；搜索；清空 |
 | 会话 | 静音列表按工作区分组、搜索、单会话/整组静音、重命名当前会话 |
 | 语言 | 自动（跟随 DSH）或六语之一 |
 
 ### 隐私与诊断
 
-- 通知正文、会话名和命令预览会进入 Windows 通知中心，并按系统设置保留数天。本插件自己的历史只存摘要（200 条 / 7 天），可随时清空。
+- 通知正文、会话名和命令预览会进入系统通知中心（Windows 通知中心、macOS 通知中心或 Linux Freedesktop 通知守护进程），并按系统设置保留。本插件自己的历史只存摘要（200 条 / 7 天），可随时清空。
 - 「批准一次」令牌随通知保存在 Windows 通知记录里；同账号下同等权限的进程在 120 秒内可能读取并重放。所以它默认关闭，重要操作仍建议回 DSH 卡片确认。
 - 复用 DSH 身份意味着通知以 **DeepSeek Harness** 名义发出，与 DSH 自己的通知共用系统条数上限和“清除全部”。插件不会借用其它应用的身份。
 - 导出的诊断只含通知状态、探针结果和最近报错，不含通知正文、不含会话 id，也不发网络请求。
 
-### 常见问题
+### 平台已知限制与常见问题
+
+- **Windows 前台窗口保护：** DSH 被其它窗口遮挡时，Windows 10/11 有时不允许后台程序抢占前台；点击通知可能只让任务栏图标闪烁。先把 DSH 最小化再点通常就能恢复。
+- **`DisabledForUser` 身份继承：** 这是 Windows 针对当前账号的全局通知总开关，所有通知身份都会继承它。换一个自注册身份绕不过去，插件也不会静默替你覆盖这个选择；如需开启请用设置页的 **开启系统通知** 按钮。
+- **企业 Windows Script Host（WSH）组策略：** 按钮默认由 `wscript.exe` 执行隐藏的 VBScript 启动器（零闪黑窗）；组策略禁用 WSH 时安装脚本会自动回退到隐藏的 `powershell.exe`（`-FallbackPowerShell` 可强制）。若企业策略连 PowerShell 也禁用，按钮将无法工作，请联系管理员。
+- **Linux / Wayland：** 原生 Freedesktop 通知需要通知守护进程（GNOME、dunst、KDE 等）；本地音频在可用时依次使用 `pw-play` / `paplay` / `ffplay` / `aplay`，语音播报使用 `spd-say` / `espeak-ng` / `espeak`，音频选择器使用 `zenity` / `kdialog`（需要图形显示），免打扰以 fail-open 方式探测 GNOME / dunst / KDE。**Wayland 下窗口焦点抢占取决于桌面合成器策略**，插件无法绕过合成器的焦点规则。无桌面或远程会话会自动回退为 Web 浏览器通知。
+- **macOS 原生投递：** 系统装有 `terminal-notifier` 时优先使用，否则使用 `osascript`；`afplay` 负责本地音频与音量，`say` 负责语音播报，`osascript`（`choose file`）负责音频选择，专注模式免打扰通过 `~/Library/DoNotDisturb/DB/Assertions.json`（以 `defaults` 回退）fail-open 探测。若无可用后端、处于无 GUI 的 SSH 会话或自动化权限被拒，会自动回退为 Web 通知。不附带任何未签名的辅助程序。
+- **DSH Web / 无桌面回退：** 使用标准浏览器 `Notification` API 加 Web Audio 提示音，不附带也不需要任何未签名的原生辅助程序。需要授予浏览器通知权限；失焦标签页标题标记（`🔔` / `✅`）与 App Badge 仅在 DSH 页面打开时显示。
+- **兼容性：** 兼容 DSH Desktop 0.3 / 0.4（`>=0.3.0-rc.1`）；`0.2.x` 自 `0.6.2` 起不支持，详见上方兼容表。
 
 **装了但一条通知都没弹。**
 先打开通知中心（Win 11 `Win+N`，Win 10 `Win+A`）看有没有条目。有但没横幅 = 系统压掉了横幅，点状态旁的 **自动修复**。完全没有 = 看状态行的原因、确认已完全重启 DSH、检查是不是正看着该会话（默认不打扰）、检查安全软件是否拦了 `powershell.exe`。
 
 **点通知正文或按钮没反应。**
 点击依赖 `dshnotify://` 协议和「点通知回到 DSH」开关：
-1. 确认该开关已开启（随时可以关掉）。
+1. 确认该开关已开启（默认开启，随时可以关掉）。
 2. **Windows 前台窗口限制：** DSH 被其它窗口遮挡时，Windows 10/11 有时不允许后台程序抢占前台。表现是任务栏图标闪烁但窗口不顶上来；先把 DSH 最小化再点，通常就能恢复。
 3. 怀疑协议异常时，点设置页的 **自动修复**，或导出诊断查看最近点击状态与 VBScript 状态。
 
@@ -277,6 +449,44 @@ dsh-notification-focus@0.6.4
 
 **想收集证据反馈问题怎么办？**
 设置页的 **导出诊断** 会把结论、探针结果和最近一次投递报错复制到剪贴板。也可以运行随包的 `diagnose.ps1`（加 `-NoToast` 就不真发通知）。请用 `powershell.exe`（5.1）运行，不要用 `pwsh`。
+
+### 环境变量参考
+
+插件读取的全部 `DSH_NOTIFICATION_*` 变量。面向用户的变量在启动时作为初始值读取，多数也能在设置页修改并落盘；测试/诊断与内部变量不是日常配置项。
+
+**面向用户的配置（16 项）**
+
+| 变量 | 默认值 | 用途 |
+|---|---|---|
+| `DSH_NOTIFICATION_ENABLED` | `1`（开） | 总开关；`0` 关闭全部通知。 |
+| `DSH_NOTIFICATION_CHANNEL` | `auto` | 投递通道：`auto`（平台默认）、`winrt`、`linux-freedesktop`、`macos-native` 或 `web`。 |
+| `DSH_NOTIFICATION_TYPES` | 空（四类全开） | 初始类型白名单，逗号分隔（`success`、`approval`、`needs-input`、`error`）。 |
+| `DSH_NOTIFICATION_ALWAYS_NOTIFY` | `0`（关） | `1` 表示正看着当前会话也照常提醒。 |
+| `DSH_NOTIFICATION_CLICK` | `1`（开） | 点通知正文回跳 DSH；`0` 关闭点击回跳。 |
+| `DSH_NOTIFICATION_APPROVAL_BUTTONS` | `0`（关） | `1` 开启审批通知的「拒绝 / 去 DSH 确认」按钮。 |
+| `DSH_NOTIFICATION_APPROVE` | `0`（关） | `1` 开启高级「批准一次」按钮（一次性、≤ 120 秒、绑定参数；不调用 `ctx.approval.decide/request`）。 |
+| `DSH_NOTIFICATION_APPROVAL_GRACE_MS` | `6000` | 审批通知额外驻留毫秒数（`0`–`60000`）；`0` 关闭（不影响应用内卡片）。 |
+| `DSH_NOTIFICATION_IDLE` | `0`（关） | `1` 开启空闲提醒。 |
+| `DSH_NOTIFICATION_IDLE_MS` | `60000` | 空闲判定阈值，单位毫秒（`1000`–`86400000`）。 |
+| `DSH_NOTIFICATION_QUIET` | 空（关） | 静音时段 `HH:MM-HH:MM`，如 `22:00-07:00`。 |
+| `DSH_NOTIFICATION_SOUNDS` | Windows 默认 | 初始分类音效映射，如 `success=Notification.IM,error=None`。 |
+| `DSH_NOTIFICATION_TTS` | `0`（关） | `1` 开启语音播报摘要。 |
+| `DSH_NOTIFICATION_TTS_VOICE` | 空（系统语音） | 初始朗读语音名称。 |
+| `DSH_NOTIFICATION_MUTED` | 空 | 初始静音的会话 id，逗号分隔（最多 200 个）。 |
+| `DSH_NOTIFICATION_NO_AUTOREG` | `0` | `1` 关闭通知身份自动注册。 |
+
+**测试、诊断与内部变量（8 项 —— 非日常配置）**
+
+| 变量 | 默认值 | 用途 |
+|---|---|---|
+| `DSH_NOTIFICATION_IDENTITY` | `auto` | 高级身份覆盖：`auto`、`own` 或 `host`，用于排查身份继承问题。 |
+| `DSH_NOTIFICATION_NO_TOAST` | `0` | `1` 抑制通知投递、身份写入与生产日志（测试/CI 模式）。 |
+| `DSH_NOTIFICATION_DIAG` | `0` | `1` 开启诊断日志。 |
+| `DSH_NOTIFICATION_IDLE_DIAG` | `0` | `1` 写一份独立的空闲接线诊断日志。 |
+| `DSH_NOTIFICATION_STATE_DIR` | 平台状态目录 | 覆盖设置/历史/首次运行标记所在目录（Windows `%LOCALAPPDATA%\dsh-notification`、macOS `~/Library/Application Support/dsh-notification`、Linux `${XDG_CONFIG_HOME:-~/.config}/dsh-notification`）。 |
+| `DSH_NOTIFICATION_AUDIO_FILE` | 未设置 | 内部：传给随包 `play-file.ps1` 子进程的自定义音频路径。 |
+| `DSH_NOTIFICATION_TTS_TEXT` | 未设置 | 内部：传给随包 `speak.ps1` 子进程的转义朗读文本。 |
+| `DSH_NOTIFICATION_PAUSE_BUTTONS` | `0`（关） | 内部/测试门控，用于已撤下的通知暂停按钮；常规使用不开启。 |
 
 ### 卸载
 

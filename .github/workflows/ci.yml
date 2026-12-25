@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            node: '20'
+          - os: windows-latest
+            node: '22'
+          - os: windows-latest
+            node: '24'
+          - os: ubuntu-latest
+            node: '22'
+          - os: ubuntu-latest
+            node: '24'
+          - os: macos-latest
+            node: '22'
+          - os: macos-latest
+            node: '24'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install Linux native notification tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y dbus libnotify-bin libglib2.0-bin
+
+      - name: Run full test suite (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          DSH_NOTIFICATION_NO_TOAST: '1'
+        run: node --test "tests/*.test.mjs"
+
+      - name: Run cross-platform test suite (Linux and macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          DSH_NOTIFICATION_NO_TOAST: '1'
+        run: |
+          node <<'NODE'
+          'use strict'
+          // Mirrors the classification in tools/test.mjs: on non-Windows, skip
+          // only files that genuinely require Windows or PowerShell. Everything
+          // else (client, i18n, state-store, health, channel and Linux tests) runs.
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const { spawnSync } = require('node:child_process')
+
+          const testsDir = path.resolve('tests')
+          const PS_HOST_RE = /powershell|pwsh|wscript/i
+          const SPAWN_CALL_RE = /\b(?:spawnSync|spawn|execFileSync|execFile)\s*\(/g
+          // Files that apply() the whole Host (may spawn PowerShell probes).
+          const HOST_APPLY_RE = /\.apply\s*\(|\bapply\s*\(\s*(?:ctx|context)\b/
+          // Host tests opt into cross-platform execution via these markers.
+          const CROSS_PLATFORM_RE = /DSH_NOTIFICATION_CHANNEL|channel\s*:|linux-notify/
+
+          function spawnsPowerShell(text) {
+            SPAWN_CALL_RE.lastIndex = 0
+            let m
+            while ((m = SPAWN_CALL_RE.exec(text))) {
+              const window = text.slice(m.index, m.index + 400)
+              if (PS_HOST_RE.test(window)) return true
+              const after = text.slice(m.index + m[0].length)
+              const firstArg = /^\s*([A-Za-z_$][\w$]*)\s*[,)]/.exec(after)
+              if (firstArg) {
+                const name = firstArg[1].replace(/\$/g, '\\$')
+                const assign = new RegExp('(?:const|let|var)\\s+' + name + '\\s*=\\s*[^\\n;]*', 'i').exec(text)
+                if (assign && PS_HOST_RE.test(assign[0])) return true
+              }
+            }
+            return false
+          }
+
+          function requiresWindows(text) {
+            if (spawnsPowerShell(text)) return true
+            return HOST_APPLY_RE.test(text) && !CROSS_PLATFORM_RE.test(text)
+          }
+
+          const files = fs.readdirSync(testsDir).filter((name) => name.endsWith('.test.mjs')).sort()
+          const selected = []
+          const skipped = []
+          for (const name of files) {
+            const text = fs.readFileSync(path.join(testsDir, name), 'utf8')
+            if (requiresWindows(text)) skipped.push(name)
+            else selected.push(name)
+          }
+
+          console.log(`[ci] platform=${process.platform} skipping ${skipped.length} win32-only PowerShell test files`)
+          for (const name of skipped) console.log(`  skip ${name}`)
+          if (selected.length === 0) {
+            console.error('[ci] no cross-platform test files selected')
+            process.exit(1)
+          }
+
+          const res = spawnSync(process.execPath, ['--test', ...selected.map((name) => path.join(testsDir, name))], {
+            stdio: 'inherit',
+            env: { ...process.env, DSH_NOTIFICATION_NO_TOAST: '1' },
+          })
+          process.exit(res.status === null ? 1 : res.status)
+          NODE
+
+      - name: Run macOS native module tests (incl. live macOS smoke test)
+        if: runner.os == 'macOS'
+        env:
+          DSH_NOTIFICATION_NO_TOAST: '1'
+        run: node --test tests/macos-notify.test.mjs
+
+      - name: Verify package.json and required files
+        run: |
+          node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));for(const f of ['package.json','index.js','client.js','channel.js','linux-notify.js','macos-notify.js','cordis.patch.yml','README.md','LICENSE','THIRD_PARTY_NOTICES.md','assets','tests']){if(!fs.existsSync(f))throw new Error('missing required file: '+f)}if(pkg.name!=='dsh-notification-focus')throw new Error('unexpected package name: '+pkg.name);if(!pkg.version)throw new Error('missing version');if(pkg.os)throw new Error('unexpected os restriction: '+JSON.stringify(pkg.os));console.log('package.json ok:',pkg.name+'@'+pkg.version)"

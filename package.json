@@ -1,6 +1,6 @@
 {
   "name": "dsh-notification-focus",
-  "version": "0.6.4",
+  "version": "0.7.0",
   "type": "module",
   "description": "Focus-aware native Windows toast notifications for DSH with six UI languages (Simplified Chinese, English, Japanese, Korean, Russian, Traditional Chinese): alerts for completed tasks, approvals, needs-input and errors, optional idle reminders, sound preview, TTS, local notification history and opt-in in-toast actions (reject / approve-once bound to the actual tool call).",
   "license": "MIT",
@@ -20,9 +20,6 @@
     "node": ">=20",
     "dsh": ">=0.3.0-rc.1"
   },
-  "os": [
-    "win32"
-  ],
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -51,6 +48,9 @@
     "selfcheck.js",
     "bytes-decode.js",
     "state-store.js",
+    "channel.js",
+    "linux-notify.js",
+    "macos-notify.js",
     "i18n.js",
     "i18n-packs.js",
     "history-store.js",
@@ -71,6 +71,7 @@
     "preview-sound.ps1",
     "speak.ps1",
     "play-file.ps1",
+    "pick-audio.ps1",
     "dnd-state.ps1",
     "send-toast.ps1",
     "assets/**",

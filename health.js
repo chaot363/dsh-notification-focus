@@ -159,7 +159,7 @@ export const ACTIONS = {
  * @param {boolean} input.enabled      插件总开关
  * @returns {{level:'ok'|'warn'|'error', code:string, title:string, hint:string, actions:string[]}}
  */
-export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enabled = true, install = null, dndUnknown = false }, locale = 'zh') {
+export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enabled = true, install = null, dndUnknown = false, channel = 'winrt', platform = 'win32', linuxEnv = null, macosEnv = null }, locale = 'zh') {
   const p = probe || {}
   const setting = String(p.setting || 'Unknown')
   // 投递被拒时 stderr 里的 Setting 是投递那一刻的真值（issue #3）：探针
@@ -189,6 +189,32 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
       hint: th(locale, 'host.health.disabled.hint'), actions: [],
     }
   }
+  // 跨平台通道（WS-2）：web / linux-freedesktop 有独立就绪语义，绝不报 PowerShell 被拦/缺 Windows 身份。
+  if (channel === 'web') {
+    return {
+      level: 'ok', code: 'web_fallback',
+      title: th(locale, 'host.health.webFallback.title'),
+      hint: th(locale, 'host.health.webFallback.hint'),
+      actions: [ACTIONS.TEST, ACTIONS.EXPORT],
+    }
+  }
+  if (channel === 'linux-freedesktop') {
+    return {
+      level: 'ok', code: 'linux_ready',
+      title: th(locale, 'host.health.linuxReady.title'),
+      hint: th(locale, 'host.health.linuxReady.hint', { backend: (linuxEnv && linuxEnv.backend) || 'freedesktop' }) + (dndUnknownHint ? clauseSeparator(locale) + dndUnknownHint : ''),
+      actions: [ACTIONS.TEST, ACTIONS.EXPORT],
+    }
+  }
+  if (channel === 'macos-native') {
+    return {
+      level: 'ok', code: 'macos_ready',
+      title: th(locale, 'host.health.macosReady.title'),
+      hint: th(locale, 'host.health.macosReady.hint', { backend: (macosEnv && macosEnv.backend) || 'osascript' }) + (dndUnknownHint ? clauseSeparator(locale) + dndUnknownHint : ''),
+      actions: [ACTIONS.TEST, ACTIONS.EXPORT],
+    }
+  }
+  // channel === 'winrt'（缺省）：以下保持原有 Windows 逻辑逐字节不变。
   // —— 配置面：这些不修就永远发不出去 ——
   if (psOk === false) {
     return {
@@ -491,7 +517,7 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
 }
 
 /** 给「导出诊断」用的纯文本报告：不含通知正文、不含凭据、不含会话 id */
-export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, pluginVersion, failStreak, platform, nodeVersion, checkedAt, osBuild, settingsSummary, lastClickAction, identity }, locale = 'zh') {
+export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, pluginVersion, failStreak, platform, nodeVersion, checkedAt, osBuild, settingsSummary, lastClickAction, identity, dnd }, locale = 'zh') {
   const lines = []
   // 中文是双宽字符，padEnd 按字符数会在终端里歪掉；直接 key: value 最稳
   const put = (k, v) => lines.push(String(k) + ': ' + String(v))
@@ -598,6 +624,14 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
   const qunsNum = qunsText === 'not-set' ? null : Number(probe.quns)
   if (qunsNum === 2 || qunsNum === 3 || qunsNum === 4) {
     lines.push('quns note: ' + qunsNum + ' (' + describeQuns(qunsNum) + ') is informational only; it does not block notifications')
+  }
+  if (dnd && typeof dnd === 'object') {
+    const dndActive = dnd.ok === true ? String(Boolean(dnd.active)) : 'unknown'
+    const dndParts = ['active=' + dndActive, 'source=' + String(dnd.source || 'none')]
+    if (typeof dnd.crossCheck === 'string' && dnd.crossCheck.trim()) {
+      dndParts.push('crossCheck=' + dnd.crossCheck.replace(/[\r\n]+/g, ' ').trim().slice(0, 64))
+    }
+    put('system DND probe', dndParts.join(' '))
   }
   lines.push('')
   lines.push(th(locale, 'host.health.report.lastDelivery'))

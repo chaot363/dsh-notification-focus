@@ -1,0 +1,259 @@
+# dsh-notification-focus
+
+[![npm version](https://img.shields.io/npm/v/dsh-notification-focus)](https://www.npmjs.com/package/dsh-notification-focus)
+[![npm monthly downloads](https://img.shields.io/npm/dm/dsh-notification-focus)](https://www.npmjs.com/package/dsh-notification-focus)
+[![DSH Desktop](https://img.shields.io/badge/DSH%20Desktop-%3E%3D0.3.0--rc.1-5B21B6)](https://github.com/chaot363/dsh-notification-focus)
+![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Web-4B5563)
+![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
+[![MIT License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
+[![tests](https://github.com/chaot363/dsh-notification-focus/actions/workflows/ci.yml/badge.svg)](https://github.com/chaot363/dsh-notification-focus/actions/workflows/ci.yml)
+![6 Languages](https://img.shields.io/badge/6%20Languages-EN%20%7C%20%E7%AE%80%E4%B8%AD%20%7C%20%E7%B9%81%E4%B8%AD%20%7C%20%E6%97%A5%E6%9C%AC%E8%AA%9E%20%7C%20%E9%9F%A9%EA%B5%AD%EC%96%B4%20%7C%20%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-4B5563)
+
+**DeepSeek Harness를 위한 집중 인식 알림 — 화면을 보고 있을 때는 조용히, 자리를 떠나면 바로 알려줍니다: Windows는 네이티브 WinRT toast, macOS와 Linux는 네이티브 알림, DSH Web / 헤드리스 / 원격 세션은 표준 브라우저 알림으로 폴백합니다.**
+
+> **모든 데스크톱에서 네이티브로 전달하며 범용 폴백을 함께 제공합니다:** Windows 10/11은 네이티브 WinRT toast, macOS는 `terminal-notifier` / `osascript`(`afplay`, `say`, `choose file`, 집중 모드 DND), Linux는 네이티브 Freedesktop D-Bus 알림(PipeWire/PulseAudio, `spd-say` / `espeak-ng`, `zenity` / `kdialog`, GNOME / dunst / KDE DND), DSH Web·헤드리스·원격 세션은 표준 브라우저 `Notification` API로 폴백합니다. **DSH Desktop 0.3 / 0.4** (`>=0.3.0-rc.1`)와 호환되며 관리자 권한이 필요 없고 원격 휴대폰 푸시는 지원하지 않습니다.
+
+[English](./README.md#english) | [简体中文](./README.md#简体中文) | [繁體中文](./README.zh-TW.md) | [日本語](./README.ja.md) | [한국어](#한국어) | [Русский](./README.ru.md)
+
+---
+
+## 한국어
+
+DSH Desktop을 위해 만들어진, 언제 조용해야 할지 아는 Windows 네이티브 알림입니다. 네 가지 이벤트와 선택 가능한 유휴 알림, 6개 언어, 집중 인식, 클릭으로 해당 세션 이동, 소리 및 음성 읽기, 세션별·작업 공간별 음소거, 그리고 기기를 떠나지 않는 로컬 기록을 제공합니다.
+
+### 스크린샷
+
+![DSH Notification Focus 개요: Windows, macOS, Linux, Web 네이티브 알림](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/01-hero-overview.png)
+
+| 6개 언어 전환 · 다크/라이트 테마 | 빠른 프리셋과 오디오 스튜디오 |
+|:---:|:---:|
+| ![6개 언어 표시 언어 전환기와 다크·라이트 DSH 설정 화면](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/02-multilingual-themes.png) | ![빠른 프리셋, 유형별 소리 미리듣기, 볼륨 슬라이더, 사용자 지정 오디오 선택, TTS](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/03-smart-presets-audio.png) |
+| **집중 인식과 스마트 음소거** | **로컬 기록과 크로스 플랫폼 엔진** |
+| ![집중 중 억제, DND·음소거 시간대, 작업 공간 음소거, 선택형 알림 내 승인 흐름](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/04-approval-focus-dnd.png) | ![필터 칩이 있는 로컬 알림 기록과 4개 플랫폼 전달 매트릭스](https://raw.githubusercontent.com/chaot363/dsh-notification-focus/main/assets/screenshots/05-history-crossplatform.png) |
+
+*실제 플러그인 기능을 설명하는 쇼케이스 카드입니다(OS 원본 스크린샷이 아닙니다).*
+
+### 플랫폼 지원 매트릭스
+
+| 플랫폼 | 전달 방식 | 주요 기능 | 검증 참고 |
+|---|---|---|---|
+| **Windows 10/11 (DSH Desktop)** | 네이티브 **WinRT Toast** 알림(Host) | 4가지 알림 유형 + 유휴 알림; 알림 내 **거절 / DSH에서 확인**, 선택형·인자 바인딩 **한 번만 승인**; TTS(`speak.ps1`); `Browse…`로 선택하는 사용자 지정 오디오(6개 형식); 0–100% 볼륨 슬라이더; Windows DND 게이트; AUMID 및 클릭 이동 | **플래그십 — 실기기 전 항목 검증 완료** |
+| **macOS (DSH Desktop)** | **`terminal-notifier`**(우선) 또는 **`osascript`** 폴백을 통한 네이티브 알림(Host) | 4가지 알림 유형 + 유휴 알림; `dsh://` / `dshnotify://` 클릭 이동; **`afplay`** 로컬 오디오와 볼륨(8+개 형식); **`say`** TTS; 네이티브 **`choose file`** 선택기; Focus / DND 프로빙(`Assertions.json` + `defaults` 폴백, fail-open); 헤드리스이거나 백엔드가 없을 때 **Web 알림**으로 자동 폴백 | macOS GitHub Actions CI 작업으로 검증; 실기기 스모크 테스트는 비 macOS에서 자동 건너뜀 |
+| **Linux (DSH Desktop / Server)** | `gdbus`(`org.freedesktop.Notifications`) 또는 `notify-send`를 통한 네이티브 **Freedesktop** 알림(Host) | 4가지 알림 유형 + 유휴 알림; 긴급도 수준, `replaces_id` 병합; PipeWire / PulseAudio 로컬 오디오(`pw-play` / `paplay` / `ffplay` / `aplay`); **`spd-say` / `espeak-ng` / `espeak`** TTS; 네이티브 **`zenity` / `kdialog`** 선택기(8+개 형식); fail-open DND 프로빙(GNOME / dunst / KDE); 헤드리스/원격 환경에서는 Web 알림으로 자동 폴백 | 크로스 플랫폼 CI(`ubuntu-latest`, `dbus` / `libnotify-bin` / `libglib2.0-bin` 설치)와 실제 Ubuntu VPS E2E로 검증. **Wayland의 창 포커스 가져오기는 데스크톱 컴포지터 정책에 따라 달라집니다** |
+| **DSH Web / 모든 OS 폴백** | 표준 브라우저 **`Notification` API** + Web Audio 차임 | 네이티브 백엔드를 쓸 수 없을 때(헤드리스, 원격, 미지원 OS) 자동 폴백; 비활성 탭 제목 마커(`🔔` / `✅`), App Badge, Web Audio 차임; 서명되지 않은 네이티브 헬퍼 바이너리 불필요 | 3개 플랫폼 GitHub Actions CI(`windows-latest`, `macos-latest`, `ubuntu-latest`)로 보호 |
+
+### 기능
+
+**집중 인식 네이티브 알림**
+
+- 네 가지 이벤트: **작업 완료**, **승인 필요**, **입력 대기**, **오류** — 그리고 한 턴이 끝났는데 돌아오지 않을 때 한 번 알리는 선택형 **유휴 알림**.
+- 활성 세션을 이미 보고 있을 때는 알림을 억제하고, 다른 창으로 이동했거나 집중 상태를 알 수 없을 때는 평소처럼 알립니다. 「집중 중에도 항상 알림」 스위치도 있습니다.
+- 세 줄로 정리된 문구: 상태 제목, 세션 이름, 그리고 완료 시 **짧고 정제된 응답 발췌문만** 표시합니다(최대 140개 유니코드 코드포인트. 이모지, Markdown 강조 기호, 잘못된 XML 문자를 제거). 전체 원문 대화가 아니며, 이 짧은 발췌문 밖의 민감 정보 탈취 방지를 보장하지도 않습니다. 자격 증명을 요약 대상 텍스트에 적지 마세요.
+
+**하나의 설정으로 크로스 플랫폼 네이티브 전달**
+
+- **Windows:** AUMID, 알림 내 버튼, 클릭 이동을 갖춘 네이티브 WinRT toast.
+- **macOS:** `terminal-notifier` 또는 `osascript` 폴백 네이티브 전달. `afplay` 오디오, `say` 음성, `osascript` `choose file` 선택기, fail-open Focus DND 프로빙 지원.
+- **Linux:** `gdbus` / `notify-send` 기반 네이티브 Freedesktop D-Bus 알림. PipeWire / PulseAudio 재생, `spd-say` / `espeak-ng` / `espeak` TTS, `zenity` / `kdialog` 선택기, fail-open GNOME / dunst / KDE DND 프로빙 지원.
+- **모든 OS / DSH Web 폴백:** 브라우저 `Notification` API + Web Audio 차임, 비활성 탭 제목 마커(`🔔` / `✅`), App Badge. 헤드리스이거나 네이티브 백엔드가 없을 때 자동으로 사용됩니다. `DSH_NOTIFICATION_CHANNEL`(`auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`)로 지정할 수 있습니다.
+
+**6개 언어의 UI 및 알림**
+
+- English, 简体中文, 繁體中文, 日本語, 한국어, Русский.
+- DSH 언어를 자동으로 따르거나 설정에서 직접 선택할 수 있습니다. 설정 화면과 알림 문구에 같은 언어가 적용됩니다.
+
+**클릭으로 이동 & 선택형 알림 내 승인 동작**
+
+- 알림 본문을 클릭하면 정확한 DSH 세션으로 돌아갑니다(Windows WinRT 및 macOS 네이티브 알림). **`clickEnabled` 기본값은 `true`**이며 언제든 끌 수 있습니다.
+- 승인 알림에 **거절 / DSH에서 확인** 버튼을 표시할 수 있습니다(`approvalButtons` 기본값은 `false`, 선택적 활성화).
+- **한 번만 승인**은 고급 선택 기능이며 **`approveEnabled` 기본값은 `false`**입니다. 실제 명령 미리보기가 있을 때만 나타나며, 실제 도구 호출과 그 인자에 묶인 1회용·최대 120초 토큰을 사용합니다. **`ctx.approval.decide` 또는 `ctx.approval.request`는 호출하지 않습니다.** DSH 앱 내 승인 카드가 여전히 공식 승인 경로입니다. 거절 토큰 역시 1회용이며 유효기간은 30분입니다.
+
+**소리, TTS, 시스템 방해 금지 연동**
+
+- 이벤트별로 Windows 기본 소리 8종 + 무음(총 9개 선택지)을 제공하며 선택 즉시 미리 들어볼 수 있습니다. macOS와 Linux는 8+개 로컬 오디오 형식을 지원합니다.
+- 이벤트별로 로컬 오디오 파일 지정 가능: Windows는 `.wav`, `.mp3`, `.m4a`, `.wma`, `.aac`, `.flac`(6개 형식), Linux와 macOS는 8+개 형식(파일당 25 MB 이하). Windows는 네이티브 **`Browse…`**, macOS는 **`choose file`**(`osascript`), Linux는 **`zenity` / `kdialog`**로 선택합니다.
+- 요약을 읽어주는 TTS와 음성 선택 기능: Windows SAPI, macOS **`say`**(음성·속도 선택), Linux **`spd-say` / `espeak-ng` / `espeak`**. 음성과 사용자 지정 소리를 함께 켜면 음성만 재생됩니다.
+- 선택 사항: 시스템 방해 금지가 켜져 있을 때 음성과 사용자 지정 소리를 음소거(기본 OFF. 시스템 상태를 읽을 수 없으면 fail-open으로 정상 재생). Windows는 집중 지원/DND 상태, macOS는 Focus/DND(`~/Library/DoNotDisturb/DB/Assertions.json`, `defaults` 폴백), Linux는 GNOME / dunst / KDE를 프로빙합니다. 알림 자체는 영향을 받지 않으며, **승인 알림은 이 오디오 음소거에서 제외**되어 방해 금지 중에도 소리가 나므로 대기 중인 승인을 놓치지 않습니다.
+
+**세션·작업 공간별 음소거 + 로컬 기록**
+
+- 세션은 작업 공간별로 묶이며 작업 공간 이름이나 세션 이름으로 검색할 수 있습니다. 개별 세션 🔕 또는 그룹 전체를 음소거하고 같은 방법으로 복원할 수 있습니다(최대 200개 세션).
+- 현재 세션 이름을 변경해 DSH에 다시 쓸 수 있습니다(80바이트 제한).
+- 음소거 시간대는 `HH:mm` 형식이며 자정을 넘는 범위(예: `22:00–07:00`)도 지원합니다.
+- 로컬 기록에는 알림 요약만 저장됩니다: 최대 200건 / 7일 보관, 목록에는 최근 20건 표시, 유형별 필터·검색·전체 삭제 가능.
+
+**관리자 권한 불필요·외부 네트워크 없는 개인정보 및 진단**
+
+- 관리자 권한이 필요 없고, 외부 네트워크 호출이 전혀 없으며, npm 런타임 의존성도 0개입니다. DSH 알림 ID가 이미 있으면 재사용하고, 플러그인이 직접 등록해야 할 때는 `HKCU`에만 씁니다(시작 메뉴 바로가기 및 설치 표식 포함). `DSH_NOTIFICATION_NO_AUTOREG=1`로 자동 등록을 끌 수 있습니다.
+- Windows 전역 알림 스위치가 꺼져 있으면, 한 번도 성공적으로 전달된 적이 없고 자동 수리도 하지 않은 첫 설치 때만 한 번 켭니다. 이후에는 설정 화면의 버튼으로만 가능합니다.
+- 유일한 `fetch` 대상은 DSH 자체 로컬 플러그인 라우트(동일 출처)입니다.
+- 로컬 상태는 플랫폼 상태 폴더(Windows `%LOCALAPPDATA%\dsh-notification`, macOS `~/Library/Application Support/dsh-notification`, Linux `${XDG_CONFIG_HOME:-~/.config}/dsh-notification`)에 설정·기록·설치 표식을 저장하며, 전달 스크립트와 로그는 임시 폴더로 제한됩니다. Windows 레지스트리 쓰기는 `HKCU`만이며 macOS와 Linux는 레지스트리를 쓰지 않습니다.
+- 설정 화면의 원클릭 상태 확인, 개인정보를 제거한 진단 내보내기(알림 본문·세션 id 없음), 수동 수집용 `diagnose.ps1` 동봉.
+
+**두 개의 진입점, 하나의 설정** — 사이드바의 설정 → 알림, 그리고 플러그인 상세 페이지에 포함된 양식. 변경 사항은 자동 저장됩니다.
+
+**워크플로, 오디오 및 전달 개선**
+
+- **빠른 프리셋과 접을 수 있는 고급 설정:** **표준**, **항상 알림**, **승인만** 프리셋을 한 번에 적용해 관련 스위치를 일관되게 설정합니다. 고급 설정 섹션은 접을 수 있어 화면이 깔끔합니다.
+- **네이티브 오디오 선택기 및 볼륨 슬라이더:** Windows는 `Browse…`, macOS는 `choose file`(`osascript`), Linux는 `zenity` / `kdialog`로 사용자 지정 오디오 파일을 고를 수 있고, 볼륨은 **`0–100%`** 슬라이더와 즉시 미리듣기를 지원합니다.
+- **비활성 탭 제목 마커, App Badge, 전달 실패 상태 칩:** DSH 페이지가 비활성 상태일 때 탭 제목에 `🔔` / `✅` 마커를 표시하고 App Badge가 대기 중인 개수를 추적합니다. 알림이 차단될 수 있으면 전달 실패 상태 칩으로 경고합니다.
+- **풍부한 완료 알림 및 병합:** 완료 알림에 턴 소요 시간과 Top-3 도구 요약을 포함하며, `tag` / `group` toast 병합으로 중복 스택을 갱신된 알림으로 대체합니다.
+- **기록 개선:** 전체 개수 표시, 행 내 원클릭 **복사**, 읽기 쉬운 세션 제목 기반 세션 필터 칩.
+- **macOS 네이티브 전달:** `terminal-notifier` 우선·`osascript` 폴백, `afplay` 오디오와 볼륨, `say` 음성, `choose file` 선택기, fail-open Focus DND 프로빙, 헤드리스 시 자동 Web 폴백.
+- **Linux TTS 및 네이티브 선택기:** `spd-say` / `espeak-ng` / `espeak` 음성과 `zenity` / `kdialog` 오디오 선택기를 Freedesktop D-Bus 전달, fail-open DND와 함께 제공합니다.
+- **명시적 전달 채널:** `DSH_NOTIFICATION_CHANNEL`을 `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`으로 지정할 수 있습니다(아래 환경 변수 레퍼런스 참조).
+
+### 빠른 시작 (30초)
+
+요구 사항: **DSH Desktop 0.3 / 0.4**(`>=0.3.0-rc.1`, `0.6.2`부터 0.2.x 미지원). **Windows 10/11**은 네이티브 WinRT toast, **macOS**는 `osascript` / `terminal-notifier` 기반 네이티브 알림(`afplay`, `say`, `choose file`, Focus DND), **Linux**는 Freedesktop 알림(`gdbus` / `notify-send`)에 PipeWire/PulseAudio, `spd-say` / `espeak-ng`, `zenity` / `kdialog`를 조합, **DSH Web**·헤드리스·원격 세션은 표준 브라우저 Notification API로 자동 폴백합니다. 관리자 권한이 필요 없습니다.
+
+**CLI 빠른 설치:**
+
+```powershell
+dsh.cmd plugin add dsh-notification-focus@0.7.0
+```
+
+**또는 DSH UI에서 설치:**
+
+1. DSH에서 **플러그인 → 플러그인 추가**를 열고 다음을 입력합니다:
+
+```
+dsh-notification-focus@0.7.0
+```
+
+> 버전을 반드시 고정하세요. DSH에 포함된 pnpm은 출시 후 최소 24시간의 유예 기간을 두므로, 방금 업데이트한 뒤 패키지 이름만 적으면 이전 버전이 설치될 수 있습니다. 설치 후 플러그인 페이지에서 버전을 확인하세요.
+
+2. **DSH를 완전히 종료한 뒤 다시 시작합니다.**
+
+3. **설정 → 「알림」**을 열고 상태 줄을 확인한 뒤 **테스트 알림 보내기**를 누릅니다:
+   - 초록색은 ID가 등록되었고 마지막 전달 스크립트에 오류가 없었음을 뜻합니다(Windows가 실제로 표시했는지는 확인할 수 없습니다).
+   - 노란색/빨간색은 원인을 바로 보여주고 **자동 수리**, **시스템 알림 켜기**, **다시 확인** 버튼을 제공합니다. 배너에서 Windows 알림 설정도 열 수 있습니다.
+   - Windows에 실제로 표시되는지 알고 싶다면 테스트 알림을 보내는 것이 가장 직접적입니다.
+
+설정과 기록은 플랫폼 상태 폴더(Windows `%LOCALAPPDATA%\dsh-notification`, macOS `~/Library/Application Support/dsh-notification`, Linux `${XDG_CONFIG_HOME:-~/.config}/dsh-notification`)에 저장되며 업그레이드나 재설정 후에도 유지됩니다.
+
+### 정직한 비교
+
+| 항목 | `dsh-notification-focus` | DSH 기본 알림 | 웹 전용 알림 플러그인 |
+|---|---|---|---|
+| **페이지를 닫아도 Host가 전달** | Windows(WinRT), macOS(`terminal-notifier` / `osascript`), Linux(Freedesktop, Host 경유)는 예; DSH Web과 헤드리스/원격 세션은 브라우저 Notification API로 폴백하며 DSH 페이지가 열려 있어야 함 | 예 — 앱 내 카드가 DSH의 핵심 기능 | 아니오 — 브라우저 Notification API 또는 열린 웹 페이지가 필요한 경우가 많음 |
+| **집중 인식 및 시스템 방해 금지** | 예 — 활성 세션을 보고 있으면 억제. Windows 집중 지원, macOS Focus, Linux DND 시 음성·사용자 지정 소리 음소거 가능(승인 제외). 모든 DND 프로브는 fail-open | 앱 내 존재 인식만. 네이티브 toast/DND 오디오 제어 없음 | 드묾. 브라우저 권한과 OS 설정에 의존 |
+| **인자에 묶인 승인 동작** | 예(선택) — 실제 도구 호출 및 인자에 묶인 120초 이하 1회용 토큰. `ctx.approval.decide/request` 미호출 | 앱 내 카드가 공식 경로. Windows 알림 기록에 토큰을 노출하지 않음 | DSH 승인 파이프라인에 직접 연결 불가 |
+| **TTS + 사용자 지정 소리 + 6개 UI 언어** | 예 — Windows 기본 8음 + 무음, Windows 6가지 / Linux·macOS 8+가지 로컬 오디오 형식(≤ 25 MB), 음성 선택(Windows SAPI / macOS `say` / Linux `spd-say` 또는 `espeak-ng`), 6개 언어 | toast용 TTS/사용자 지정 소리/다국어 팩 없음 | 플러그인마다 다름. 대개 브라우저 오디오만 |
+| **외부 네트워크 없음** | 예 — 외부 HTTP 요청 전혀 없음. `HKCU`에만 기록, 관리자 권한 불필요 | 예(로컬 데스크톱) | 전달에 중계/푸시 서비스가 필요한 경우가 많음 |
+| **정직한 트레이드오프** | Windows 10/11은 WinRT 구현 플래그십. macOS는 `terminal-notifier` / `osascript`와 `afplay` / `say` 기반 네이티브 구현, Linux는 Freedesktop 알림. DSH Web과 헤드리스 환경은 브라우저 Notification API로 폴백. DSH Desktop 0.3 / 0.4(`>=0.3.0-rc.1`) 지원; **원격 휴대폰 푸시 없음**; Wayland 포커스 가져오기는 컴포지터 정책에 의존 | 네이티브 Windows toast 스타일이나 오디오 제어 없음 | 브라우저에서 크로스 플랫폼이지만 OS 연동 및 개인정보 경계가 약함 |
+
+### DSH Desktop 버전 호환성
+
+| DSH Desktop 버전 | 상태 | 비고 |
+|---|---|---|
+| `0.3.0-rc.1` – `0.3.0-rc.5` | ✅ 검증됨 | 지원 기준. 배포 매니페스트의 `engines.dsh >=0.3.0-rc.1`과 일치 |
+| `0.3.0` 및 `0.4.x` | ✅ 지원 | **DSH Desktop 0.3 / 0.4** 호환. 배포 매니페스트의 `engines.dsh >=0.3.0-rc.1` 범위와 일치 |
+| `0.2.x` (`0.2.2-rc.5` 포함) | ❌ 미지원 | `0.6.2`부터 중단. `0.6.x`는 DSH 0.3+ 전용 |
+
+### 설정 한눈에 보기
+
+| 영역 | 변경 가능 항목 |
+|---|---|
+| 빠른 프리셋 | 표준 / 항상 알림 / 승인만; 고급 설정 접기/펼치기 |
+| 알림 유형 | 마스터 스위치, 작업 완료 / 승인 필요 / 입력 대기 / 오류 개별 스위치, 유형별 소리(기본 8음 + 무음 = 9개 또는 직접 지정 파일) |
+| 집중 및 클릭 | 집중 중에도 알림, 알림 클릭 시 DSH로 이동(기본 ON) |
+| 승인 동작 | 거절 / DSH에서 확인 버튼, 한 번만 승인(고급, 기본 OFF), 승인 대기 0–60초 |
+| 유휴 알림 | ON/OFF 및 대기 시간(1–86400초) |
+| 시간 | 음소거 시간대 |
+| 음성 및 소리 | TTS ON/OFF 및 음성 선택(`speak.ps1` / `say` / `spd-say` / `espeak-ng`), 사용자 지정 오디오 선택(`Browse…` / `choose file` / `zenity` / `kdialog`), 볼륨 슬라이더 `0–100%` + 즉시 미리듣기, 시스템 DND 시 음성/사용자 지정 소리 음소거 |
+| 전달 및 피드백 | 전달 채널(`DSH_NOTIFICATION_CHANNEL`, `macos-native` 포함), 비활성 탭 제목 마커, App Badge, 전달 실패 상태 칩 |
+| 기록 | 알림 기록 ON/OFF, 전체 개수, 원클릭 복사, 유형별 필터, 세션 필터 칩, 검색, 삭제 |
+| 세션 | 작업 공간별 음소거 목록, 검색, 개별/그룹 음소거, 현재 세션 이름 변경 |
+| 언어 | 자동(DSH 따름) 또는 6개 언어 중 선택 |
+
+### 개인정보 및 진단
+
+- 알림 문구, 세션 이름, 명령 미리보기는 OS 알림 센터(Windows 알림 센터, macOS 알림 센터 또는 Linux Freedesktop 데몬)를 거쳐 시스템 설정에 따라 보관됩니다. 플러그인 자체 기록에는 요약만 저장되며(200건 / 7일) 언제든 지울 수 있습니다.
+- 「한 번만 승인」 토큰은 Windows 알림 기록에 함께 보관되므로, 같은 계정의 동일 권한 프로세스가 120초 안에 읽어 재사용할 수 있습니다. 그래서 기본적으로 꺼져 있으며, 중요한 승인은 DSH 카드에서 확인하는 것이 좋습니다.
+- DSH ID를 재사용하므로 알림은 **DeepSeek Harness** 이름으로 전송되며, DSH 자체 알림과 시스템 한도 및 「모두 지우기」를 공유합니다. 다른 앱의 ID를 빌리지 않습니다.
+- 진단 내보내기에는 알림 상태, 프로브 결과, 최근 오류만 포함되며 알림 본문, 세션 id, 네트워크 요청은 포함되지 않습니다.
+
+### 플랫폼별 알려진 제한 및 FAQ
+
+- **Windows 포그라운드 잠금:** DSH가 다른 창에 가려져 있으면 Windows 10/11이 백그라운드 앱의 포그라운드 전환을 거부할 수 있습니다. 알림을 클릭해도 작업 표시줄 아이콘만 깜빡일 수 있으며, DSH를 먼저 최소화한 뒤 클릭하면 복원이 잘 됩니다.
+- **`DisabledForUser` ID 상속:** 이는 Windows의 사용자 계정 전역 알림 스위치로 모든 알림 ID에 상속됩니다. 별도 ID를 등록해도 우회할 수 없고, 플러그인이 사용자의 선택을 몰래 덮어쓰지도 않습니다. 켜려면 설정 화면의 **시스템 알림 켜기** 버튼을 사용하세요.
+- **엔터프라이즈 WSH(Windows Script Host) 정책:** 버튼은 기본적으로 `wscript.exe`를 통한 숨겨진 VBScript 실행기로 동작합니다(검은 콘솔 깜빡임 없음). 그룹 정책이 WSH를 비활성화하면 설치 스크립트가 자동으로 숨겨진 `powershell.exe` 호출로 대체됩니다(`-FallbackPowerShell`로 강제 가능). 기업 정책이 PowerShell까지 막았다면 버튼이 동작하지 않으니 관리자에게 문의하세요.
+- **Linux / Wayland:** 네이티브 Freedesktop 알림에는 알림 데몬(GNOME, dunst, KDE 등)이 필요합니다. 로컬 오디오는 사용 가능한 경우 `pw-play` / `paplay` / `ffplay` / `aplay`를 사용하고, TTS는 `spd-say` / `espeak-ng` / `espeak`, 오디오 선택기는 `zenity` / `kdialog`(디스플레이 필요)를 사용하며, DND는 GNOME / dunst / KDE를 fail-open으로 프로빙합니다. **Wayland의 창 포커스 가져오기는 데스크톱 컴포지터 정책에 따라 달라집니다** — 플러그인이 컴포지터의 포커스 규칙을 덮어쓸 수 없습니다. 헤드리스 또는 원격 세션은 자동으로 Web 브라우저 알림으로 폴백합니다.
+- **macOS 네이티브 전달:** `terminal-notifier`가 있으면 우선 사용하고 없으면 `osascript`를 사용합니다. `afplay`가 로컬 오디오와 볼륨, `say`가 TTS, `osascript`(`choose file`)가 오디오 선택기를 담당하며, Focus DND는 `~/Library/DoNotDisturb/DB/Assertions.json`(`defaults` 폴백)을 fail-open으로 프로빙합니다. 백엔드가 없거나 GUI 없는 SSH 세션, 자동화 권한이 거부된 경우 Web 알림으로 자동 폴백합니다. 서명되지 않은 헬퍼 바이너리는 포함하지 않습니다.
+- **DSH Web / 헤드리스 폴백:** 표준 브라우저 `Notification` API와 Web Audio 차임을 사용하며, 서명되지 않은 네이티브 헬퍼 바이너리는 포함하거나 요구하지 않습니다. 브라우저 알림 권한이 필요하며, 비활성 탭 제목 마커(`🔔` / `✅`)와 App Badge는 DSH 페이지가 열려 있는 동안에만 표시됩니다.
+- **호환성:** DSH Desktop 0.3 / 0.4(`>=0.3.0-rc.1`) 호환, `0.2.x`는 `0.6.2`부터 미지원입니다(위 호환성 표 참조).
+
+**설치했는데 알림이 하나도 뜨지 않아요.**
+먼저 알림 센터(Win 11 `Win+N`, Win 10 `Win+A`)를 열어 항목이 있는지 확인하세요. 항목은 있는데 배너가 안 뜨면 = Windows가 배너를 억제한 것이므로 상태 옆의 **자동 수리**를 누르세요. 항목 자체가 없으면 = 상태 줄의 원인을 읽고, DSH를 완전히 재시작했는지, 현재 해당 세션을 보고 있는지(기본적으로 집중 중 억제), 보안 프로그램이 `powershell.exe`를 차단하지 않는지 확인하세요.
+
+**알림 본문이나 버튼을 눌러도 아무 일도 일어나지 않아요.**
+클릭은 `dshnotify://` 프로토콜과 「알림 클릭 시 DSH로 이동」 스위치에 의존합니다:
+1. 해당 스위치가 켜져 있는지 확인하세요(기본 ON, 언제든 OFF 가능).
+2. **Windows 포그라운드 창 제한:** DSH가 다른 창에 가려져 있으면 Windows 10/11이 백그라운드 앱의 포그라운드 전환을 허용하지 않을 수 있습니다. 작업 표시줄 아이콘만 깜빡이고 창이 올라오지 않는다면, DSH를 먼저 최소화한 뒤 클릭하면 복원됩니다.
+3. 프로토콜 문제가 의심되면 설정 화면의 **자동 수리**를 쓰거나 진단을 내보내 최근 클릭 상태와 VBScript 상태를 확인하세요.
+
+**「한 번만 승인」을 눌렀는데 승인되지 않았어요.**
+토큰은 120초 동안만 유효하며 한 번만 사용할 수 있습니다. 만료 후 버튼은 DSH를 앞으로 가져오기만 합니다. 설계상 의도된 동작입니다.
+
+**버튼이 안 되거나 VBScript / Windows Script Host가 비활성화돼 있어요.**
+버튼은 보통 `wscript.exe`로 숨겨진 VBScript 실행기를 실행합니다(콘솔 깜빡임 없음). 그룹 정책이 WSH를 끄면 설치 스크립트가 자동으로 숨겨진 `powershell.exe` 직접 호출로 전환됩니다(`-FallbackPowerShell`로 강제 가능). 동작은 동일합니다. 기업 정책이 PowerShell까지 차단하면 버튼을 사용할 수 없으니 관리자에게 문의하세요.
+
+**관리자 권한이 필요한가요? 권한 검사는 무엇을 뜻하나요?**
+관리자 권한은 필요 없습니다. DSH가 보여주는 검사는 플러그인이 건드릴 수 있는 범위입니다: 파일(`%LOCALAPPDATA%\dsh-notification` 및 `%TEMP%`의 스크립트/로그만), 환경 변수(`LOCALAPPDATA`/`TEMP`/`PATH` 등 경로 참조만. 수집·업로드 없음), 네트워크(외부 요청 없음. `fetch`는 DSH 자체 로컬 라우트만), 명령 실행(toast/음성/DND 프로브/ID 등록용으로 동봉된 고정 PowerShell 스크립트만. 임의 셸 입력 없음. 레지스트리 쓰기는 `HKCU`만).
+
+**버그 보고용 증거는 어떻게 모으나요?**
+설정 화면의 **진단 내보내기**가 판정 결과, 프로브 결과, 최근 전달 오류를 클립보드에 복사합니다. 동봉된 `diagnose.ps1`도 실행할 수 있습니다(`-NoToast`를 붙이면 실제 알림을 보내지 않습니다). `pwsh`가 아닌 `powershell.exe`(5.1)로 실행하세요.
+
+### 환경 변수 레퍼런스
+
+플러그인이 읽는 모든 `DSH_NOTIFICATION_*` 변수입니다. 사용자용 변수는 시작 시 초기값으로 읽히며 대부분 설정 화면에서도 변경 후 디스크에 저장됩니다. 테스트/진단 및 내부 변수는 일상 설정 항목이 아닙니다.
+
+**사용자용 설정 (16개)**
+
+| 변수 | 기본값 | 용도 |
+|---|---|---|
+| `DSH_NOTIFICATION_ENABLED` | `1`(켜짐) | 마스터 스위치. `0`이면 모든 알림 비활성화. |
+| `DSH_NOTIFICATION_CHANNEL` | `auto` | 전달 채널: `auto`(플랫폼 기본값), `winrt`, `linux-freedesktop`, `macos-native`, `web`. |
+| `DSH_NOTIFICATION_TYPES` | 비어 있음(4유형 전체) | 초기 유형 허용 목록, 쉼표 구분(`success`, `approval`, `needs-input`, `error`). |
+| `DSH_NOTIFICATION_ALWAYS_NOTIFY` | `0`(꺼짐) | `1`이면 활성 세션을 보고 있어도 알림. |
+| `DSH_NOTIFICATION_CLICK` | `1`(켜짐) | 알림 본문 클릭으로 DSH 이동. `0`이면 비활성화. |
+| `DSH_NOTIFICATION_APPROVAL_BUTTONS` | `0`(꺼짐) | `1`이면 승인 알림에 「거절 / DSH에서 확인」 버튼 표시. |
+| `DSH_NOTIFICATION_APPROVE` | `0`(꺼짐) | `1`이면 고급 「한 번만 승인」 활성화(1회용, ≤ 120초, 인자 바인딩. `ctx.approval.decide/request` 미호출). |
+| `DSH_NOTIFICATION_APPROVAL_GRACE_MS` | `6000` | 승인 알림 추가 표시 시간(ms, `0`–`60000`). `0`이면 끔(앱 내 카드에는 영향 없음). |
+| `DSH_NOTIFICATION_IDLE` | `0`(꺼짐) | `1`이면 유휴 알림 활성화. |
+| `DSH_NOTIFICATION_IDLE_MS` | `60000` | 유휴 판정 기준(ms, `1000`–`86400000`). |
+| `DSH_NOTIFICATION_QUIET` | 비어 있음(끔) | 음소거 시간대 `HH:MM-HH:MM` (예: `22:00-07:00`). |
+| `DSH_NOTIFICATION_SOUNDS` | Windows 기본 | 초기 유형별 소리 매핑(예: `success=Notification.IM,error=None`). |
+| `DSH_NOTIFICATION_TTS` | `0`(꺼짐) | `1`이면 음성 요약 읽기 활성화. |
+| `DSH_NOTIFICATION_TTS_VOICE` | 비어 있음(시스템 음성) | 초기 TTS 음성 이름. |
+| `DSH_NOTIFICATION_MUTED` | 비어 있음 | 초기 음소거 세션 id, 쉼표 구분(최대 200개). |
+| `DSH_NOTIFICATION_NO_AUTOREG` | `0` | `1`이면 알림 ID 자동 등록 비활성화. |
+
+**테스트·진단·내부 변수 (8개 — 일상 설정 아님)**
+
+| 변수 | 기본값 | 용도 |
+|---|---|---|
+| `DSH_NOTIFICATION_IDENTITY` | `auto` | 고급 ID 덮어쓰기: `auto`, `own`, `host`. ID 상속 문제 해결용. |
+| `DSH_NOTIFICATION_NO_TOAST` | `0` | `1`이면 알림 전달, ID 쓰기, 운영 로그 억제(테스트/CI 모드). |
+| `DSH_NOTIFICATION_DIAG` | `0` | `1`이면 진단 로그 활성화. |
+| `DSH_NOTIFICATION_IDLE_DIAG` | `0` | `1`이면 유휴 배선 전용 진단 로그 별도 기록. |
+| `DSH_NOTIFICATION_STATE_DIR` | 플랫폼 상태 폴더 | 설정/기록/최초 실행 표식 폴더 덮어쓰기(Windows `%LOCALAPPDATA%\dsh-notification`, macOS `~/Library/Application Support/dsh-notification`, Linux `${XDG_CONFIG_HOME:-~/.config}/dsh-notification`). |
+| `DSH_NOTIFICATION_AUDIO_FILE` | 미설정 | 내부: 동봉 `play-file.ps1` 자식 프로세스에 전달할 사용자 지정 오디오 경로. |
+| `DSH_NOTIFICATION_TTS_TEXT` | 미설정 | 내부: 동봉 `speak.ps1` 자식 프로세스에 전달할 이스케이프된 읽기 문자열. |
+| `DSH_NOTIFICATION_PAUSE_BUTTONS` | `0`(꺼짐) | 내부/테스트 게이트. 폐기된 알림 일시 정지 버튼용이며 일반 사용 시 켜지 않음. |
+
+### 제거
+
+**먼저 스크립트를 실행한 뒤 DSH에서 플러그인을 제거하세요**(제거하면 디렉터리가 사라집니다):
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<설치 폴더>\uninstall-aumid.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<설치 폴더>\uninstall-notify-protocol.ps1"
+```
+
+그다음 플러그인 관리 페이지에서 **비활성화 및 제거**를 선택하고 DSH를 완전히 재시작하세요. 설정과 기록은 `%LOCALAPPDATA%\dsh-notification\`에 남습니다. 완전히 지우려면 해당 폴더를 직접 삭제하세요. 이미 제거되어 폴더가 없다면 Release에서 `dsh-notification-focus.tgz`를 내려받아 안의 스크립트를 사용하세요.
+
+### 라이선스 및 제3자 고지
+
+MIT 라이선스(동봉된 `LICENSE` 참조). 제3자 구성 요소 라이선스는 `THIRD_PARTY_NOTICES.md`에 있습니다. 아이콘은 DSH의 고래 아이콘을 잘라 수정한 것입니다. 상위 MIT 라이선스는 코드 저작권만 다루며 상표·브랜드 권리는 부여하지 않습니다. 재배포나 상업적 이용 시 직접 검토하고 `assets/` 아이콘을 교체하세요.

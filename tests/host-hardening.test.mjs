@@ -18,6 +18,10 @@ test('psEnv: 最小白名单，不透传宿主凭据（API Key/Token）', () => 
   set('MY_RANDOM_VAR', 'x')
   set('LIB', 'E:\\VC98\\lib')
   set('include', 'E:\\VC98\\include') // 大小写混合的编译器变量也要剥
+  // Linux/macOS 环境默认没有 SystemRoot，补一个大小写混合的键同时验证跨平台与大小写无关白名单复制
+  if (!Object.keys(process.env).some((k) => k.toUpperCase() === 'SYSTEMROOT')) {
+    set('systemroot', 'C:\\Windows')
+  }
   try {
     const env = psEnv({ DSH_TOAST_TITLE: 'x', PATH: 'C:\\custom' })
     for (const k of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GITHUB_TOKEN', 'MY_RANDOM_VAR']) {

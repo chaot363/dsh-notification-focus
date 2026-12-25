@@ -20,8 +20,35 @@ const STARTUP_GRACE_MS = 30000
 const MAX_LINE_CHARS = 4096
 const MAX_PROFILE_CHARS = 128
 const MAX_ERROR_CHARS = 160
+const MAX_CROSS_CHECK_CHARS = 64
 const MAX_STDOUT_BUFFER = 65536
 const MAX_STDERR_TAIL = 2048
+// .NET DateTime ticks offset from Unix epoch (1970-01-01T00:00:00Z).
+const DOTNET_EPOCH_TICKS = 621355968000000000n
+
+/**
+ * Compute parent process start time as .NET UTC ticks string (for dnd-state.ps1 -ParentStartTimeUtc).
+ * Uses BigInt to avoid IEEE-754 precision loss (~6.39e17 ticks exceeds Number.MAX_SAFE_INTEGER).
+ */
+export function getParentStartTimeUtcTicks(nowMs = Date.now(), uptimeSec = (typeof process.uptime === 'function' ? process.uptime() : -1)) {
+  if (!Number.isFinite(nowMs) || !Number.isFinite(uptimeSec) || uptimeSec < 0) return ''
+  const startMs = Math.floor(nowMs - uptimeSec * 1000)
+  if (!Number.isFinite(startMs) || startMs <= 0) return ''
+  return (DOTNET_EPOCH_TICKS + BigInt(startMs) * 10000n).toString()
+}
+
+function normalizeStartTimeTicks(value) {
+  if (typeof value === 'bigint') return value > 0n ? value.toString() : ''
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value <= 0) return ''
+    return String(value)
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return /^[1-9]\d{0,19}$/.test(trimmed) ? trimmed : ''
+  }
+  return ''
+}
 
 /** 未知状态（Host 应把它当作 active=null：不静音）。 */
 export const DND_UNKNOWN_STATE = Object.freeze({
@@ -86,6 +113,7 @@ export function parseDndLine(line) {
     if (typeof raw.profile !== 'string' || raw.profile.length > MAX_PROFILE_CHARS) return null
     profile = raw.profile.trim() || null
   }
+  const crossCheck = shortText(raw.crossCheck, MAX_CROSS_CHECK_CHARS)
   return {
     ok: true,
     active: raw.active,
@@ -94,6 +122,7 @@ export function parseDndLine(line) {
     source: raw.source,
     at,
     error: raw.error === null || raw.error === undefined ? null : shortText(raw.error, MAX_ERROR_CHARS),
+    ...(crossCheck ? { crossCheck } : {}),
   }
 }
 
@@ -159,6 +188,7 @@ export function createDndWatcher(options = {}) {
   const parentPid = Number.isInteger(opts.parentPid) && opts.parentPid > 0
     ? opts.parentPid
     : (Number.isInteger(process.pid) && process.pid > 0 ? process.pid : 0)
+  const parentStartTimeUtc = normalizeStartTimeTicks(opts.parentStartTimeUtc)
   const setTimeoutFn = typeof opts.setTimeoutFn === 'function' ? opts.setTimeoutFn : setTimeout
   const clearTimeoutFn = typeof opts.clearTimeoutFn === 'function' ? opts.clearTimeoutFn : clearTimeout
   const onState = typeof opts.onState === 'function' ? opts.onState : () => {}
@@ -307,10 +337,12 @@ export function createDndWatcher(options = {}) {
     try {
       const spawnOptions = { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
       if (spawnEnv) spawnOptions.env = spawnEnv
-      proc = spawnFn(powershellExe, [
+      const args = [
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath,
         '-Watch', '-IntervalMs', String(intervalMs), '-ParentPid', String(parentPid),
-      ], spawnOptions)
+      ]
+      if (parentStartTimeUtc) args.push('-ParentStartTimeUtc', parentStartTimeUtc)
+      proc = spawnFn(powershellExe, args, spawnOptions)
     } catch (err) {
       proc = null
       handleFailure('spawn threw: ' + (err && err.message ? err.message : String(err)))

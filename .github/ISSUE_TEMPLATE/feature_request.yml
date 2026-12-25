@@ -1,0 +1,59 @@
+name: Feature request / 功能建议
+description: Suggest an improvement for dsh-notification-focus / 提出功能改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please describe the problem you want solved, not only a proposed solution. Keep privacy and security in mind: this plugin is intentionally Windows-only, HKCU-only and makes zero external network calls.
+        请尽量说明想解决的实际问题，而不只是期望的实现方式。本插件有意保持仅 Windows、仅写 `HKCU`、零外部联网的边界。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case / 遇到的问题或使用场景
+      description: What is missing today, and when does it matter?
+      placeholder: "When I step away from my desk, ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution / 建议方案
+      description: Describe the desired behaviour and any settings involved.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area / 涉及范围
+      options:
+        - Notification content or types / 通知内容或类型
+        - Focus, DND or quiet hours / 焦点、免打扰或静音时段
+        - Approval actions / 审批操作
+        - Audio, TTS or languages / 音效、语音或语言
+        - Settings UI or accessibility / 设置界面或无障碍
+        - Diagnostics or documentation / 诊断或文档
+        - Other / 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered / 考虑过的替代方案
+      description: Any workaround or other approach you evaluated.
+    validations:
+      required: false
+
+  - type: input
+    id: versions
+    attributes:
+      label: Plugin & DSH versions / 插件与 DSH 版本
+      description: Optional, helps gauge compatibility.
+      placeholder: "dsh-notification-focus@0.6.4 / DSH 0.3.0-rc.4 / Windows 11"
+    validations:
+      required: false

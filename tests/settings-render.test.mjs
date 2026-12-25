@@ -21,6 +21,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 Object.defineProperty(globalThis, 'navigator', { value: { languages: ['zh-CN'] }, configurable: true })
 
 const here = dirname(fileURLToPath(import.meta.url))
+const PACKAGE_JSON = JSON.parse(readFileSync(resolve(here, '..', 'package.json'), 'utf8'))
+const PACKAGE_NAME = PACKAGE_JSON.name // '@local/dsh-notification' (私有) 或 'dsh-notification-focus' (公开镜像)
 const CLIENT_PATH = resolve(here, '..', 'client.js')
 
 // ── 最小浏览器桩（client.js 顶层只用 window.__ModuleLoader__；apply/render 期间用下列 API）──
@@ -143,7 +145,7 @@ after(() => {
   for (const dispose of effectDisposers) { try { dispose() } catch { /* ignore */ } }
 })
 const panel = registered.get('settings.section:dsh-notification')
-const bundle = registered.get('plugins.bundle.config:dsh-notification-focus')
+const bundle = registered.get('plugins.bundle.config:' + PACKAGE_NAME)
 assert.ok(panel, 'settings.section 必须注册设置页组件')
 assert.ok(bundle, 'plugins.bundle.config 必须注册插件详情组件')
 

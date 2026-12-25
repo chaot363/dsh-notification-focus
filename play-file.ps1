@@ -12,7 +12,9 @@
 # would corrupt the lines after it. Keeping this file plain ASCII removes the BOM requirement.
 #
 # Exit codes: 0 = played, 2 = invalid path, 3 = playback failed.
-param()
+param(
+  [double]$Volume = 1.0
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -43,6 +45,11 @@ try {
   [void][Windows.Media.Playback.MediaPlayer, Windows.Media.Playback, ContentType = WindowsRuntime]
   [void][Windows.Media.Core.MediaSource, Windows.Media.Core, ContentType = WindowsRuntime]
   $player = New-Object Windows.Media.Playback.MediaPlayer
+  # Clamp volume to [0.0, 1.0] and ignore NaN/Infinity.
+  $vol = $Volume
+  if ([double]::IsNaN($vol) -or [double]::IsInfinity($vol)) { $vol = 1.0 }
+  $vol = [Math]::Max(0.0, [Math]::Min(1.0, $vol))
+  try { $player.Volume = $vol } catch { }
   # Uri parsing would treat # as fragment and %xx as escapes; escape both first.
   $escaped = $path.Replace('%', '%25').Replace('#', '%23')
   $player.Source = [Windows.Media.Core.MediaSource]::CreateFromUri((New-Object System.Uri($escaped)))

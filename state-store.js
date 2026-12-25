@@ -11,6 +11,7 @@ import * as nodeFs from 'node:fs'
 import * as nodePath from 'node:path'
 import { homedir } from 'node:os'
 import { SETTING_VALUES } from './i18n.js'
+import { resolveStateDir } from './channel.js'
 
 export const SCHEMA_VERSION = 1
 
@@ -52,6 +53,7 @@ export const DEFAULT_STATE = Object.freeze({
   ttsEnabled: false,
   ttsVoice: '',
   customSounds: Object.freeze({}),
+  soundVolume: 100,
   historyEnabled: true,
   // 按会话免打扰（🔔）：sessionId 字符串数组，命中者不弹 toast/不写历史/不播音效。
   mutedSessions: [],
@@ -65,18 +67,24 @@ export const DEFAULT_STATE = Object.freeze({
 const VOICE_RE = /^[A-Za-z0-9 .()\-]{0,100}$/
 // 允许中文路径；只挡控制字符/URL/通配符/UNC/引号，要求 Windows 绝对路径
 const LOCAL_PATH_RE = /^[A-Za-z]:[\\\/][^\u0000-\u001f\u007f*?"<>|]+$/
+// non-win32（Linux/macOS）安全 POSIX 绝对路径：拒绝控制字符/通配符/引号/URL 形状
+const POSIX_PATH_RE = /^\/[^\u0000-\u001f\u007f*?"<>|]+$/
 // 会话 ID 形状与 index.js 的导航/审批键一致；按会话免打扰用它逐元素过滤。
 const SESSION_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/
 const MAX_MUTED_SESSIONS = 200
 
 // 自定义音只接受本地路径的白名单字符；不允许 URL、通配符或引号。
-function validAudioPath(value) {
-  return typeof value === 'string'
-    && value.length <= 4096
-    && LOCAL_PATH_RE.test(value)
-    && !value.includes('://')
-    && !value.startsWith('\\\\')
-    && !/[\u0000-\u001f\u007f*?"<>|]/.test(value)
+// Windows 保持原严格规则；non-win32 接受安全 POSIX 绝对路径（无 .. 段）。
+export function validAudioPath(value, platform = process.platform) {
+  if (typeof value !== 'string' || value.length > 4096) return false
+  if (value.includes('://')) return false
+  if (/[\u0000-\u001f\u007f*?"<>|]/.test(value)) return false
+  if (platform === 'win32') {
+    return LOCAL_PATH_RE.test(value) && !value.startsWith('\\\\')
+  }
+  if (!POSIX_PATH_RE.test(value)) return false
+  if (value.split('/').includes('..')) return false
+  return true
 }
 
 const HHMM_RE = /^([01]?\d|2[0-3]):([0-5]\d)$/
@@ -104,7 +112,7 @@ function normalizeQuiet(value) {
 }
 
 // 只保留白名单字段；每个字段独立判断，非法字段丢弃、其余照常保留。
-export function validateState(state, now = Date.now()) {
+export function validateState(state, now = Date.now(), platform = process.platform) {
   const out = {}
   if (!isPlainObject(state)) return out
 
@@ -187,9 +195,12 @@ export function validateState(state, now = Date.now()) {
     const sounds = {}
     for (const k of VALID_TYPES) {
       if (!Object.prototype.hasOwnProperty.call(state.customSounds, k)) continue
-      if (validAudioPath(state.customSounds[k])) sounds[k] = state.customSounds[k]
+      if (validAudioPath(state.customSounds[k], platform)) sounds[k] = state.customSounds[k]
     }
     out.customSounds = sounds
+  }
+  if (typeof state.soundVolume === 'number' && Number.isFinite(state.soundVolume)) {
+    out.soundVolume = Math.max(0, Math.min(100, Math.round(state.soundVolume)))
   }
 
   return out
@@ -217,6 +228,7 @@ export function mergeDefaults(partial) {
     ttsEnabled: clean.ttsEnabled !== undefined ? clean.ttsEnabled : DEFAULT_STATE.ttsEnabled,
     ttsVoice: clean.ttsVoice !== undefined ? clean.ttsVoice : DEFAULT_STATE.ttsVoice,
     customSounds: clean.customSounds !== undefined ? { ...clean.customSounds } : { ...DEFAULT_STATE.customSounds },
+    soundVolume: clean.soundVolume !== undefined ? clean.soundVolume : DEFAULT_STATE.soundVolume,
     historyEnabled: clean.historyEnabled !== undefined ? clean.historyEnabled : DEFAULT_STATE.historyEnabled,
     mutedSessions: clean.mutedSessions !== undefined ? clean.mutedSessions.slice() : DEFAULT_STATE.mutedSessions.slice(),
     respectSystemDnd: clean.respectSystemDnd !== undefined ? clean.respectSystemDnd : DEFAULT_STATE.respectSystemDnd,
@@ -224,21 +236,12 @@ export function mergeDefaults(partial) {
   }
 }
 
-// 默认路径在仓库外：Windows 用 %LOCALAPPDATA%\dsh-notification\settings.json。
+// 默认路径在仓库外：与 channel.js 的 resolveStateDir 对齐（Windows / macOS / Linux）。
 export function resolveDefaultPath(pathImpl, env, platform) {
   const P = pathImpl || nodePath
   const E = env || process.env
   const plat = platform || process.platform
-  // 显式覆盖：测试/排障把状态放别处（不要用重定向 LOCALAPPDATA 的办法，那会影响 Get-StartApps）
-  if (E.DSH_NOTIFICATION_STATE_DIR) return P.join(E.DSH_NOTIFICATION_STATE_DIR, 'settings.json')
-  let base
-  if (plat === 'win32') {
-    base = E.LOCALAPPDATA
-      || (E.USERPROFILE ? P.join(E.USERPROFILE, 'AppData', 'Local') : P.join(homedir(), 'AppData', 'Local'))
-  } else {
-    base = E.XDG_DATA_HOME || P.join(E.HOME || homedir(), '.local', 'share')
-  }
-  return P.join(base, 'dsh-notification', 'settings.json')
+  return P.join(resolveStateDir(E, plat, P, homedir), 'settings.json')
 }
 
 // 同时兼容 promise 风格（fs.promises）和同步替身（内存 fs）。

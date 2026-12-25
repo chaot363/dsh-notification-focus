@@ -19,11 +19,13 @@ const OPEN_SETTINGS_ROUTE = '/api/dsh-notify/open-settings'
 const EXPORT_ROUTE = '/api/dsh-notify/export'
 const REPORT_PATH = '/api/dsh-notify/report'
 const PREVIEW_ROUTE = '/api/dsh-notify/preview'
+const PICK_AUDIO_ROUTE = '/api/dsh-notify/pick-audio'
 const IDLE_ROUTE = '/api/dsh-notify/idle'
 const HISTORY_ROUTE = '/api/dsh-notify/history'
 const NAVIGATE_ROUTE = '/api/dsh-notify/navigate'
 const VOICES_ROUTE = '/api/dsh-notify/voices'
 const RENDER_ERROR_ROUTE = '/api/dsh-notify/render-error'
+const WEB_EVENTS_ROUTE = '/api/dsh-notify/web-events'
 const CLIENT_DIAG = false // 诊断默认关；排障时改 true 并重启 DSH
 function cdiag(msg) {
   if (!CLIENT_DIAG) return
@@ -59,6 +61,10 @@ const STRINGS_UI = {
     'ui.ctrl.send': '发送', 'ui.ctrl.export': '导出诊断', 'ui.ctrl.exportBusy': '导出中…', 'ui.ctrl.report': '报告问题', 'ui.ctrl.reportBusy': '准备中…',
     'ui.grace.empty': '未填写数字，已按 0 秒保存（0 表示立即弹通知）', 'ui.grace.over': '0 表示关闭；最多 {max} 秒，已按 {max} 秒保存', 'ui.grace.negative': '不能为负数，已按 0 秒保存',
     'ui.banner.title': '通知提醒', 'ui.banner.closeTitle': '关闭（同类问题不再打扰）', 'ui.banner.openSettings': '打开 Windows 通知设置',
+    'ui.channel.title': '投递通道', 'ui.channel.web': '浏览器通知（Web 回退）', 'ui.channel.linux': 'Linux 原生通知（Freedesktop）', 'ui.channel.macos': 'macOS 原生通知',
+    'ui.channel.permission': '浏览器通知权限：{state}', 'ui.channel.perm.granted': '已允许', 'ui.channel.perm.default': '尚未授权',
+    'ui.channel.perm.denied': '已拒绝', 'ui.channel.perm.unsupported': '不支持', 'ui.channel.enable': '启用浏览器通知',
+    'ui.channel.deniedHint': '浏览器已拒绝本页通知。请在浏览器的站点设置中允许通知，然后刷新页面。',
     'ui.banner.openedSettings': '已打开系统通知设置页', 'ui.banner.openFailed': '没能自动打开，请手动打开：设置 → 系统 → 通知',
     'ui.diag.copied': '诊断已复制到剪贴板，直接粘给作者即可', 'ui.diag.reportOpened': '已打开 GitHub 新建 issue（内容已预填，确认后提交即可）',
     'ui.diag.generated': '诊断已生成（复制失败，请到 %TEMP% 找 dsh-notification-delivery.log）',
@@ -123,6 +129,14 @@ const STRINGS_UI = {
     'ui.render.failed': '设置页渲染失败：{msg}', 'ui.slot.label': '通知提醒',
     'ui.lang.title': '界面语言', 'ui.lang.auto': '跟随 DSH 全局', 'ui.lang.descAuto': '跟随 DSH 全局语言，当前生效：{name}', 'ui.lang.descManual': '当前生效：{name}',
     'ui.lang.name.zh': '简体中文', 'ui.lang.name.en': 'English', 'ui.lang.name.zhHant': '繁體中文', 'ui.lang.name.ja': '日本語', 'ui.lang.name.ru': 'Русский', 'ui.lang.name.ko': '한국어',
+    'ui.field.soundVolume': '音量',
+    'ui.volume.title': '音量', 'ui.volume.desc': '调整提示音音量（0–100%）；试听会按这个音量播放', 'ui.volume.aria': '提示音音量（0–100%）', 'ui.volume.preview': '试听',
+    'ui.preset.title': '快速预设', 'ui.preset.standard': '标准', 'ui.preset.always': '始终通知', 'ui.preset.approvalsOnly': '仅审批', 'ui.preset.applied': '已应用预设：{name}',
+    'ui.deliveryChip.title': '通知投递可能被拦截', 'ui.deliveryChip.view': '查看状态', 'ui.deliveryChip.generic': '通知可能无法显示，请查看下方状态',
+    'ui.section.active': '已启用',
+    'ui.sec.customAudio': '自定义本地音频', 'ui.sec.systemDnd': '系统免打扰',
+    'ui.custom.browse': '浏览…', 'ui.custom.browsing': '选择中…', 'ui.custom.pickFailed': '打开文件选择失败，请重试或手动填写路径', 'ui.custom.picked': '已选择：{path}',
+    'ui.history.copy': '复制', 'ui.history.copied': '已复制', 'ui.history.copyFailed': '复制失败', 'ui.history.sessionFilter': '按会话筛选', 'ui.history.allSessions': '全部会话',
   },
   en: {
     'ui.loading': 'Loading…',
@@ -150,6 +164,10 @@ const STRINGS_UI = {
     'ui.ctrl.send': 'Send', 'ui.ctrl.export': 'Export diagnostics', 'ui.ctrl.exportBusy': 'Exporting…', 'ui.ctrl.report': 'Report an issue', 'ui.ctrl.reportBusy': 'Preparing…',
     'ui.grace.empty': 'No number entered; saved as 0 seconds (0 means notify immediately)', 'ui.grace.over': '0 disables the wait; maximum {max} seconds, saved as {max} seconds', 'ui.grace.negative': 'Negative values are not allowed; saved as 0 seconds',
     'ui.banner.title': 'Notifications', 'ui.banner.closeTitle': 'Close (do not show this problem again)', 'ui.banner.openSettings': 'Open Windows notification settings',
+    'ui.channel.title': 'Delivery channel', 'ui.channel.web': 'Browser notifications (Web fallback)', 'ui.channel.linux': 'Linux native notifications (Freedesktop)', 'ui.channel.macos': 'macOS native notifications',
+    'ui.channel.permission': 'Browser notification permission: {state}', 'ui.channel.perm.granted': 'allowed', 'ui.channel.perm.default': 'not granted yet',
+    'ui.channel.perm.denied': 'denied', 'ui.channel.perm.unsupported': 'unsupported', 'ui.channel.enable': 'Enable Browser Notifications',
+    'ui.channel.deniedHint': 'Notifications are blocked for this site. Allow notifications in your browser site settings, then reload the page.',
     'ui.banner.openedSettings': 'System notification settings opened', 'ui.banner.openFailed': 'Could not open them automatically; open Settings → System → Notifications manually',
     'ui.diag.copied': 'Diagnostics copied to the clipboard; paste them to the author directly', 'ui.diag.reportOpened': 'GitHub new-issue page opened (body pre-filled; submit to confirm)',
     'ui.diag.generated': 'Diagnostics generated (copy failed; look for dsh-notification-delivery.log in %TEMP%)',
@@ -214,6 +232,14 @@ const STRINGS_UI = {
     'ui.render.failed': 'Settings page failed to render: {msg}', 'ui.slot.label': 'Notifications',
     'ui.lang.title': 'Display language', 'ui.lang.auto': 'Follow DSH language', 'ui.lang.descAuto': 'Follows the global language setting in DSH. Currently in effect: {name}', 'ui.lang.descManual': 'Currently in effect: {name}',
     'ui.lang.name.zh': 'Simplified Chinese', 'ui.lang.name.en': 'English', 'ui.lang.name.zhHant': 'Traditional Chinese', 'ui.lang.name.ja': '日本語', 'ui.lang.name.ru': 'Русский', 'ui.lang.name.ko': '한국어',
+    'ui.field.soundVolume': 'Volume',
+    'ui.volume.title': 'Volume', 'ui.volume.desc': 'Adjust the alert sound volume (0–100%); previews play at this volume', 'ui.volume.aria': 'Alert sound volume (0–100%)', 'ui.volume.preview': 'Preview',
+    'ui.preset.title': 'Quick presets', 'ui.preset.standard': 'Standard', 'ui.preset.always': 'Always notify', 'ui.preset.approvalsOnly': 'Approvals only', 'ui.preset.applied': 'Preset applied: {name}',
+    'ui.deliveryChip.title': 'Notification delivery may be blocked', 'ui.deliveryChip.view': 'View status', 'ui.deliveryChip.generic': 'Notifications may not be displayed; see the status below',
+    'ui.section.active': 'Active',
+    'ui.sec.customAudio': 'Custom local audio', 'ui.sec.systemDnd': 'System Do Not Disturb',
+    'ui.custom.browse': 'Browse…', 'ui.custom.browsing': 'Choosing…', 'ui.custom.pickFailed': 'Could not open the file picker; retry or type the path manually', 'ui.custom.picked': 'Selected: {path}',
+    'ui.history.copy': 'Copy', 'ui.history.copied': 'Copied', 'ui.history.copyFailed': 'Copy failed', 'ui.history.sessionFilter': 'Filter by session', 'ui.history.allSessions': 'All sessions',
   },
 }
 // P2 四语语言包（client 键）：键集与 zh/en 全等，th/tUi 链自然命中，先于下方解析代码生效。
@@ -303,6 +329,17 @@ Object.assign(STRINGS_UI, {
     "ui.banner.title": "通知提醒",
     "ui.banner.closeTitle": "關閉（同類問題不再打擾）",
     "ui.banner.openSettings": "開啟 Windows 通知設定",
+    "ui.channel.title": "投遞通道",
+    "ui.channel.web": "瀏覽器通知（Web 回退）",
+    "ui.channel.linux": "Linux 原生通知（Freedesktop）",
+    "ui.channel.macos": "macOS 原生通知",
+    "ui.channel.permission": "瀏覽器通知權限：{state}",
+    "ui.channel.perm.granted": "已允許",
+    "ui.channel.perm.default": "尚未授權",
+    "ui.channel.perm.denied": "已拒絕",
+    "ui.channel.perm.unsupported": "不支援",
+    "ui.channel.enable": "啟用瀏覽器通知",
+    "ui.channel.deniedHint": "瀏覽器已拒絕本頁通知。請在瀏覽器的網站設定中允許通知，然後重新整理頁面。",
     "ui.banner.openedSettings": "已開啟系統通知設定頁",
     "ui.banner.openFailed": "無法自動開啟，請手動開啟：設定 → 系統 → 通知",
     "ui.diag.copied": "診斷已複製到剪貼簿，直接貼給作者即可",
@@ -456,6 +493,31 @@ Object.assign(STRINGS_UI, {
     "ui.lang.name.ja": "日本語",
     "ui.lang.name.ru": "Русский",
     "ui.lang.name.ko": "한국어",
+    "ui.field.soundVolume": "音量",
+    "ui.volume.title": "音量",
+    "ui.volume.desc": "調整提示音音量（0–100%）；試聽會依這個音量播放",
+    "ui.volume.aria": "提示音音量（0–100%）",
+    "ui.volume.preview": "試聽",
+    "ui.preset.title": "快速預設",
+    "ui.preset.standard": "標準",
+    "ui.preset.always": "始終通知",
+    "ui.preset.approvalsOnly": "僅核准",
+    "ui.preset.applied": "已套用預設：{name}",
+    "ui.deliveryChip.title": "通知投遞可能被攔截",
+    "ui.deliveryChip.view": "查看狀態",
+    "ui.deliveryChip.generic": "通知可能無法顯示，請查看下方狀態",
+    "ui.section.active": "已啟用",
+    "ui.sec.customAudio": "自訂本機音訊",
+    "ui.sec.systemDnd": "系統請勿打擾模式",
+    "ui.custom.browse": "瀏覽…",
+    "ui.custom.browsing": "選擇中…",
+    "ui.custom.pickFailed": "無法開啟檔案選擇器，請重試或手動輸入路徑",
+    "ui.custom.picked": "已選擇：{path}",
+    "ui.history.copy": "複製",
+    "ui.history.copied": "已複製",
+    "ui.history.copyFailed": "複製失敗",
+    "ui.history.sessionFilter": "依會話篩選",
+    "ui.history.allSessions": "全部會話",
   },
   "ja": {
     "ui.loading": "読み込み中…",
@@ -542,6 +604,17 @@ Object.assign(STRINGS_UI, {
     "ui.banner.title": "通知リマインダー",
     "ui.banner.closeTitle": "閉じる（同類の問題を再び表示しません）",
     "ui.banner.openSettings": "Windows 通知設定を開く",
+    "ui.channel.title": "配信チャネル",
+    "ui.channel.web": "ブラウザ通知（Web フォールバック）",
+    "ui.channel.linux": "Linux ネイティブ通知（Freedesktop）",
+    "ui.channel.macos": "macOS ネイティブ通知",
+    "ui.channel.permission": "ブラウザ通知の許可状態：{state}",
+    "ui.channel.perm.granted": "許可済み",
+    "ui.channel.perm.default": "未許可",
+    "ui.channel.perm.denied": "拒否済み",
+    "ui.channel.perm.unsupported": "未対応",
+    "ui.channel.enable": "ブラウザ通知を有効にする",
+    "ui.channel.deniedHint": "このサイトの通知がブロックされています。ブラウザのサイト設定で通知を許可し、ページを再読み込みしてください。",
     "ui.banner.openedSettings": "システム通知設定を開きました",
     "ui.banner.openFailed": "自動で開けませんでした。手動で開いてください：設定 → システム → 通知",
     "ui.diag.copied": "診断情報をクリップボードにコピーしました。作者にそのまま貼り付けてください",
@@ -695,6 +768,31 @@ Object.assign(STRINGS_UI, {
     "ui.lang.name.ja": "日本語",
     "ui.lang.name.ru": "Русский",
     "ui.lang.name.ko": "한국어",
+    "ui.field.soundVolume": "音量",
+    "ui.volume.title": "音量",
+    "ui.volume.desc": "通知音の音量を調整します（0–100%）。試聴もこの音量で再生されます",
+    "ui.volume.aria": "通知音の音量（0–100%）",
+    "ui.volume.preview": "試聴",
+    "ui.preset.title": "クイックプリセット",
+    "ui.preset.standard": "標準",
+    "ui.preset.always": "常に通知",
+    "ui.preset.approvalsOnly": "承認のみ",
+    "ui.preset.applied": "プリセットを適用しました：{name}",
+    "ui.deliveryChip.title": "通知の配信がブロックされている可能性があります",
+    "ui.deliveryChip.view": "状態を表示",
+    "ui.deliveryChip.generic": "通知が表示されない可能性があります。下の状態を確認してください",
+    "ui.section.active": "有効",
+    "ui.sec.customAudio": "カスタムローカルオーディオ",
+    "ui.sec.systemDnd": "システムのおやすみモード",
+    "ui.custom.browse": "参照…",
+    "ui.custom.browsing": "選択中…",
+    "ui.custom.pickFailed": "ファイル選択を開けませんでした。再試行するかパスを直接入力してください",
+    "ui.custom.picked": "選択しました：{path}",
+    "ui.history.copy": "コピー",
+    "ui.history.copied": "コピーしました",
+    "ui.history.copyFailed": "コピーに失敗しました",
+    "ui.history.sessionFilter": "セッションで絞り込み",
+    "ui.history.allSessions": "すべてのセッション",
   },
   "ru": {
     "ui.loading": "Загрузка…",
@@ -781,6 +879,17 @@ Object.assign(STRINGS_UI, {
     "ui.banner.title": "Уведомления",
     "ui.banner.closeTitle": "Закрыть (не показывать эту проблему снова)",
     "ui.banner.openSettings": "Открыть параметры уведомлений Windows",
+    "ui.channel.title": "Канал доставки",
+    "ui.channel.web": "Уведомления браузера (веб-резерв)",
+    "ui.channel.linux": "Системные уведомления Linux (Freedesktop)",
+    "ui.channel.macos": "Системные уведомления macOS",
+    "ui.channel.permission": "Разрешение на уведомления браузера: {state}",
+    "ui.channel.perm.granted": "разрешено",
+    "ui.channel.perm.default": "ещё не запрошено",
+    "ui.channel.perm.denied": "запрещено",
+    "ui.channel.perm.unsupported": "не поддерживается",
+    "ui.channel.enable": "Включить уведомления браузера",
+    "ui.channel.deniedHint": "Уведомления для этого сайта заблокированы. Разрешите уведомления в настройках сайта в браузере и перезагрузите страницу.",
     "ui.banner.openedSettings": "Страница параметров системных уведомлений открыта",
     "ui.banner.openFailed": "Не удалось открыть автоматически; открыть вручную: Параметры → Система → Уведомления",
     "ui.diag.copied": "Диагностика скопирована в буфер обмена: можно сразу вставить и отправить автору",
@@ -934,6 +1043,31 @@ Object.assign(STRINGS_UI, {
     "ui.lang.name.ja": "日本語",
     "ui.lang.name.ru": "Русский",
     "ui.lang.name.ko": "한국어",
+    "ui.field.soundVolume": "Громкость",
+    "ui.volume.title": "Громкость",
+    "ui.volume.desc": "Настройка громкости сигналов уведомлений (0–100%); предпрослушивание играет с этой громкостью",
+    "ui.volume.aria": "Громкость сигналов уведомлений (0–100%)",
+    "ui.volume.preview": "Прослушать",
+    "ui.preset.title": "Быстрые пресеты",
+    "ui.preset.standard": "Стандартный",
+    "ui.preset.always": "Уведомлять всегда",
+    "ui.preset.approvalsOnly": "Только одобрения",
+    "ui.preset.applied": "Пресет применён: {name}",
+    "ui.deliveryChip.title": "Доставка уведомлений может быть заблокирована",
+    "ui.deliveryChip.view": "Показать состояние",
+    "ui.deliveryChip.generic": "Уведомления могут не отображаться; см. состояние ниже",
+    "ui.section.active": "Активно",
+    "ui.sec.customAudio": "Пользовательский локальный звук",
+    "ui.sec.systemDnd": "Системный режим «Не беспокоить»",
+    "ui.custom.browse": "Обзор…",
+    "ui.custom.browsing": "Выбор…",
+    "ui.custom.pickFailed": "Не удалось открыть выбор файла; повторите или введите путь вручную",
+    "ui.custom.picked": "Выбрано: {path}",
+    "ui.history.copy": "Копировать",
+    "ui.history.copied": "Скопировано",
+    "ui.history.copyFailed": "Не удалось скопировать",
+    "ui.history.sessionFilter": "Фильтр по сеансу",
+    "ui.history.allSessions": "Все сеансы",
   },
   "ko": {
     "ui.loading": "로딩 중…",
@@ -1020,6 +1154,17 @@ Object.assign(STRINGS_UI, {
     "ui.banner.title": "알림",
     "ui.banner.closeTitle": "닫기 (같은 문제는 다시 방해하지 않아요)",
     "ui.banner.openSettings": "Windows 알림 설정 열기",
+    "ui.channel.title": "전달 채널",
+    "ui.channel.web": "브라우저 알림 (웹 대체)",
+    "ui.channel.linux": "Linux 네이티브 알림 (Freedesktop)",
+    "ui.channel.macos": "macOS 네이티브 알림",
+    "ui.channel.permission": "브라우저 알림 권한: {state}",
+    "ui.channel.perm.granted": "허용됨",
+    "ui.channel.perm.default": "아직 허용 안 됨",
+    "ui.channel.perm.denied": "거부됨",
+    "ui.channel.perm.unsupported": "지원 안 됨",
+    "ui.channel.enable": "브라우저 알림 켜기",
+    "ui.channel.deniedHint": "이 사이트의 알림이 차단되어 있어요. 브라우저 사이트 설정에서 알림을 허용한 뒤 페이지를 새로고침해 주세요.",
     "ui.banner.openedSettings": "시스템 알림 설정 페이지를 열었어요",
     "ui.banner.openFailed": "자동으로 열지 못했어요. 설정 → 시스템 → 알림을 직접 열어 주세요",
     "ui.diag.copied": "진단을 클립보드에 복사했어요. 작성자에게 바로 붙여넣어 주세요",
@@ -1173,6 +1318,31 @@ Object.assign(STRINGS_UI, {
     "ui.lang.name.ja": "日本語",
     "ui.lang.name.ru": "Русский",
     "ui.lang.name.ko": "한국어",
+    "ui.field.soundVolume": "볼륨",
+    "ui.volume.title": "볼륨",
+    "ui.volume.desc": "알림 소리 볼륨을 조정해요 (0–100%). 미리 듣기도 이 볼륨으로 재생돼요",
+    "ui.volume.aria": "알림 소리 볼륨 (0–100%)",
+    "ui.volume.preview": "미리 듣기",
+    "ui.preset.title": "빠른 프리셋",
+    "ui.preset.standard": "표준",
+    "ui.preset.always": "항상 알림",
+    "ui.preset.approvalsOnly": "승인만",
+    "ui.preset.applied": "프리셋을 적용했어요: {name}",
+    "ui.deliveryChip.title": "알림 전달이 차단되었을 수 있어요",
+    "ui.deliveryChip.view": "상태 보기",
+    "ui.deliveryChip.generic": "알림이 표시되지 않을 수 있어요. 아래 상태를 확인해 주세요",
+    "ui.section.active": "활성",
+    "ui.sec.customAudio": "사용자 지정 로컬 오디오",
+    "ui.sec.systemDnd": "시스템 방해 금지 모드",
+    "ui.custom.browse": "찾아보기…",
+    "ui.custom.browsing": "선택 중…",
+    "ui.custom.pickFailed": "파일 선택을 열 수 없었어요. 다시 시도하거나 경로를 직접 입력해 주세요",
+    "ui.custom.picked": "선택했어요: {path}",
+    "ui.history.copy": "복사",
+    "ui.history.copied": "복사했어요",
+    "ui.history.copyFailed": "복사에 실패했어요",
+    "ui.history.sessionFilter": "세션별로 필터",
+    "ui.history.allSessions": "모든 세션",
   },
 })
 const I18N_PACK_LANGS = [
@@ -1369,6 +1539,7 @@ const FIELD_LABELS = {
   get snoozeUntil() { return tUi('ui.field.snoozeUntil') },
   get respectSystemDnd() { return tUi('ui.field.respectSystemDnd') },
   get language() { return tUi('ui.field.language') },
+  get soundVolume() { return tUi('ui.field.soundVolume') },
 }
 // 保存条「重试」按钮覆盖的错误码：只有这些可重发的保存错误才给出口（结构化 key，跟随语言切换）。
 const RETRYABLE_SAVE_ERRORS = ['ui.err.save', 'ui.err.savePersist', 'ui.err.custom', 'ui.err.customPersist', 'ui.err.muted', 'ui.err.mutedPersist']
@@ -1459,18 +1630,263 @@ function deliveryStateLine(sc, tFn) {
 }
 
 // Tier-1 历史筛选（纯函数）：类型 chips + 标题/副标题/会话名关键词，大小写不敏感。
-function filterHistoryItems(items, kindFilter, query) {
+// P0/P1：可选第四参按 sessionId 精确筛选（旧三参调用保持兼容）。
+function filterHistoryItems(items, kindFilter, query, sessionFilter) {
   const list = Array.isArray(items) ? items : []
   const q = String(query || '').trim().toLowerCase()
+  const sid = typeof sessionFilter === 'string' && sessionFilter && sessionFilter !== 'all' ? sessionFilter : ''
   return list.filter((it) => {
     if (!it) return false
     if (kindFilter && kindFilter !== 'all' && it.kind !== kindFilter) return false
+    if (sid && it.sessionId !== sid) return false
     if (q) {
       const hay = (String(it.title || '') + ' ' + String(it.subtitle || '') + ' ' + String(it.sessionId || '')).toLowerCase()
       if (!hay.includes(q)) return false
     }
     return true
   })
+}
+// 历史里出现过的 sessionId（首次出现顺序，跳过空值）：会话筛选 chips 的数据源。
+function historySessionIds(items) {
+  const list = Array.isArray(items) ? items : []
+  const seen = new Set()
+  const out = []
+  for (const it of list) {
+    const sid = it && typeof it.sessionId === 'string' ? it.sessionId : ''
+    if (!sid || seen.has(sid)) continue
+    seen.add(sid)
+    out.push(sid)
+  }
+  return out
+}
+// 音量（soundVolume）：0..100 整数，缺失/非数字按 100（后端契约默认值）。
+function normalizeSoundVolume(v) {
+  if (v === undefined || v === null || (typeof v === 'string' && v.trim() === '')) return 100
+  const n = Number(v)
+  if (!Number.isFinite(n)) return 100
+  return Math.max(0, Math.min(100, Math.round(n)))
+}
+// 内置提示音的 Web Audio 试听音高（每个音效一条短琶音，互不相同）；未知音效回空数组。
+function chimeNotesFor(sound) {
+  const table = {
+    'Notification.Default': [{ freq: 660, at: 0, dur: 0.22 }],
+    'Notification.IM': [{ freq: 880, at: 0, dur: 0.16 }, { freq: 1175, at: 0.14, dur: 0.22 }],
+    'Notification.Mail': [{ freq: 587, at: 0, dur: 0.18 }, { freq: 880, at: 0.15, dur: 0.26 }],
+    'Notification.Reminder': [{ freq: 784, at: 0, dur: 0.3 }],
+    'Notification.LoopingCall': [{ freq: 523, at: 0, dur: 0.16 }, { freq: 523, at: 0.22, dur: 0.16 }, { freq: 523, at: 0.44, dur: 0.16 }],
+    'Notification.LoopingCall2': [{ freq: 659, at: 0, dur: 0.16 }, { freq: 659, at: 0.22, dur: 0.16 }, { freq: 659, at: 0.44, dur: 0.16 }],
+    'Notification.LoopingAlarm': [{ freq: 1047, at: 0, dur: 0.14 }, { freq: 784, at: 0.18, dur: 0.14 }, { freq: 1047, at: 0.36, dur: 0.14 }, { freq: 784, at: 0.54, dur: 0.14 }],
+    'Notification.LoopingAlarm2': [{ freq: 1175, at: 0, dur: 0.14 }, { freq: 880, at: 0.18, dur: 0.14 }, { freq: 1175, at: 0.36, dur: 0.14 }, { freq: 880, at: 0.54, dur: 0.14 }],
+  }
+  return table[sound] || []
+}
+function closeSharedAudioContext() {
+  const actx = playWebAudioChime._ctx
+  playWebAudioChime._ctx = null
+  if (actx && typeof actx.close === 'function') {
+    try { void Promise.resolve(actx.close()).catch(() => {}) } catch { /* ignore */ }
+  }
+}
+// 用 Web Audio 合成试听（零 PowerShell）；不可用/未知音效回 false，调用方回退宿主 /preview。
+function playWebAudioChime(sound, volume, Ctor) {
+  try {
+    if (!sound || sound === 'None') return false
+    const vol = normalizeSoundVolume(volume === undefined ? 100 : volume) / 100
+    if (vol <= 0) return true // 静音是合法试听结果，不必回退再响一声
+    const AC = Ctor || (typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : undefined) || (typeof AudioContext !== 'undefined' ? AudioContext : undefined)
+    if (typeof AC !== 'function') return false
+    const notes = chimeNotesFor(sound)
+    if (!notes.length) return false
+    let actx
+    if (Ctor) {
+      actx = new AC()
+    } else {
+      actx = playWebAudioChime._ctx
+      if (!actx || actx.state === 'closed') {
+        actx = new AC()
+        playWebAudioChime._ctx = actx
+      }
+    }
+    try {
+      if ((!actx.state || actx.state === 'suspended') && typeof actx.resume === 'function') {
+        void Promise.resolve(actx.resume()).catch(() => {})
+      }
+    } catch { /* ignore */ }
+    const now = typeof actx.currentTime === 'number' ? actx.currentTime : 0
+    const master = actx.createGain()
+    master.gain.value = vol * 0.18
+    master.connect(actx.destination)
+    for (const n of notes) {
+      const osc = actx.createOscillator()
+      const g = actx.createGain()
+      osc.type = 'sine'
+      osc.frequency.value = n.freq
+      const t = now + (n.at || 0)
+      const dur = n.dur || 0.18
+      g.gain.setValueAtTime(0.0001, t)
+      g.gain.exponentialRampToValueAtTime(1, t + 0.02)
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur)
+      osc.connect(g)
+      g.connect(master)
+      osc.start(t)
+      osc.stop(t + dur + 0.05)
+    }
+    return true
+  } catch { return false }
+}
+// ── WS-2 浏览器通知权限（跨平台设置页/测试共用纯函数）──────────────────────────
+function readNotificationPermission() {
+  try {
+    if (typeof Notification !== 'function') return 'unsupported'
+    const p = Notification.permission
+    return p === 'granted' || p === 'default' || p === 'denied' ? p : 'default'
+  } catch { return 'unsupported' }
+}
+// 快速预设（纯函数）：只产出要叠加到草稿的字段，绝不碰 approvalButtons/approveEnabled。
+function presetPatch(name) {
+  if (name === 'always') return { enabled: true, alwaysNotify: true, typesMode: 'all', types: [] }
+  if (name === 'approvalsOnly') return { enabled: true, typesMode: 'custom', types: ['approval', 'needs-input'] }
+  if (name === 'standard') return { enabled: true, alwaysNotify: false, clickEnabled: true, typesMode: 'all', types: [] }
+  return {}
+}
+// 投递失败常驻 chip 的判定（纯函数）：error 级别、或 warn 且为投递抑制/失败类、或最近一条投递失败。
+function deliveryFailureInfo(sc, tFn) {
+  const _zh = {
+    'ui.deliveryChip.title': '通知投递可能被拦截',
+    'ui.deliveryChip.view': '查看状态',
+    'ui.deliveryChip.generic': '通知可能无法显示，请查看下方状态',
+  }
+  const _tr = (key, params) => {
+    if (typeof tFn === 'function') return tFn(key, params)
+    if (typeof tUi === 'function') return tUi(key, params)
+    let s = _zh[key] || key
+    if (params) { for (const pk of Object.keys(params)) { const pv = params[pk]; if (pv !== undefined && pv !== null) s = s.split('{' + pk + '}').join(String(pv)) } }
+    return s
+  }
+  if (!sc || typeof sc !== 'object') return null
+  const h = sc.health && typeof sc.health === 'object' ? sc.health : null
+  const ld = sc.lastDelivery || (sc.evidence && sc.evidence.lastDelivery) || null
+  const warnCodes = ['delivery_failed', 'suppressed_dnd', 'suppressed_locked', 'selfcheck_timeout', 'ps_constrained']
+  let show = false
+  if (h && h.level === 'error') show = true
+  else if (h && h.level === 'warn' && warnCodes.indexOf(String(h.code || '')) >= 0) show = true
+  else if (ld && ld.ok === false && (ld.suppressed || ld.timeout || ld.error)) show = true
+  if (!show) return null
+  const reason = (h && typeof h.title === 'string' && h.title.trim()) ? h.title : _tr('ui.deliveryChip.generic')
+  return { level: h ? (h.level || 'warn') : 'warn', code: h ? String(h.code || '') : '', title: _tr('ui.deliveryChip.title'), reason, viewLabel: _tr('ui.deliveryChip.view') }
+}
+// ── 标签页标题标记 + 应用角标（纯逻辑 + 可注入宿主对象，便于单测）──────────────
+function stripPresenceTitlePrefix(title) {
+  let s = String(title || '')
+  for (;;) {
+    if (s.startsWith('🔔 ')) { s = s.slice(3); continue }
+    if (s.startsWith('✅ ')) { s = s.slice(2); continue }
+    return s
+  }
+}
+function presenceMarkerFor(urgent, unread) {
+  if (urgent) return '🔔'
+  if (unread) return '✅'
+  return ''
+}
+function titleWithPresenceMarker(title, urgent, unread) {
+  const base = stripPresenceTitlePrefix(title)
+  const marker = presenceMarkerFor(urgent, unread)
+  if (!marker || !base) return base
+  return marker + ' ' + base
+}
+// 从会话摘要里数「待处理」：急件 = 待批准/待输入， 未读完成 = 后台跑完但没看。
+// 字段面放宽兼容不同内核摘要形状；认不出的会话一律不计数（fail-open，不误报）。
+function countPresenceSessions(sessions) {
+  const list = Array.isArray(sessions) ? sessions : (sessions && typeof sessions === 'object' ? Object.values(sessions) : [])
+  let urgent = 0
+  let unread = 0
+  const statusOf = (s) => [s.status, s.state, s.phase, s.attention, s.turnState, s.kind]
+    .filter((v) => typeof v === 'string').join(' ').toLowerCase()
+  for (const s of list) {
+    if (!s || typeof s !== 'object') continue
+    const st = statusOf(s)
+    const pendingCount = Number(s.pendingApprovals || s.pendingPermissions || 0)
+    const isUrgent = s.pendingApproval === true || s.needsInput === true || s.awaitingApproval === true
+      || s.awaitingInput === true || s.approvalPending === true || s.needsApproval === true
+      || s.hasPendingApproval === true || pendingCount > 0
+      || st.includes('approval') || st.includes('permission') || st.includes('needs-input')
+      || st.includes('needs_input') || st.includes('awaiting') || st.includes('input-needed')
+      || st.includes('waiting-for-input')
+    if (isUrgent) { urgent++; continue }
+    const viewing = (() => { try { return !!(s.retainedBy && Number(s.retainedBy.mainView) > 0) } catch { return false } })()
+    if (viewing) continue // 正在看的会话不算「未读完成」
+    const unreadCount = Number(s.unreadCount || s.unreadMessages || 0)
+    const isUnread = s.unread === true || s.hasUnread === true || unreadCount > 0
+      || st.includes('unread-completion') || st.includes('completed-unread') || st.includes('finished-unread')
+      || ((st.includes('complete') || st.includes('finished')) && st.includes('unread'))
+    if (isUnread) unread++
+  }
+  return { urgent, unread, total: urgent + unread }
+}
+// 单例控制器：sync(counts) 统一驱动标题前缀与 navigator 角标；dispose 必还原标题并清角标。
+function createPresenceIndicator(opts) {
+  const o = opts && typeof opts === 'object' ? opts : {}
+  const doc = o.document || (typeof document !== 'undefined' ? document : null)
+  const win = o.window || (typeof window !== 'undefined' ? window : null)
+  const nav = o.navigator || (typeof navigator !== 'undefined' ? navigator : null)
+  let disposed = false
+  let lastCounts = { urgent: 0, unread: 0, total: 0 }
+  // WS-2：L1 Web 通知消费端附加的未读/急件计数（与会话摘要计数合并驱动标题/角标）
+  let extraCounts = { urgent: 0, unread: 0 }
+  const isUnfocused = () => {
+    try {
+      if (!doc) return false
+      if (doc.hidden || doc.visibilityState === 'hidden') return true
+      if (typeof doc.hasFocus === 'function') return doc.hasFocus() === false
+      return false
+    } catch { return false }
+  }
+  const clearBadge = () => {
+    try { if (nav && typeof nav.clearAppBadge === 'function') void Promise.resolve(nav.clearAppBadge()).catch(() => {}) } catch { /* ignore */ }
+  }
+  const restore = () => {
+    try { if (doc) doc.title = stripPresenceTitlePrefix(String(doc.title || '')) } catch { /* ignore */ }
+    clearBadge()
+  }
+  const apply = () => {
+    if (disposed) return
+    const urgent = lastCounts.urgent + extraCounts.urgent
+    const unread = lastCounts.unread + extraCounts.unread
+    const total = lastCounts.total + extraCounts.urgent + extraCounts.unread
+    try {
+      if (nav && typeof nav.setAppBadge === 'function' && total > 0) void Promise.resolve(nav.setAppBadge(total)).catch(() => {})
+      else if (total <= 0) clearBadge()
+    } catch { /* ignore */ }
+    try {
+      if (!doc) return
+      const base = stripPresenceTitlePrefix(String(doc.title || ''))
+      if (isUnfocused() && total > 0) doc.title = titleWithPresenceMarker(base, urgent > 0, unread > 0)
+      else if (base !== String(doc.title || '')) doc.title = base
+    } catch { /* ignore */ }
+  }
+  const sync = (counts) => {
+    if (disposed) return
+    const c = counts && typeof counts === 'object' ? counts : {}
+    lastCounts = { urgent: Number(c.urgent) || 0, unread: Number(c.unread) || 0, total: Number(c.total) || ((Number(c.urgent) || 0) + (Number(c.unread) || 0)) }
+    apply()
+  }
+  const setExtraCounts = (urgent = 0, unread = 0) => {
+    if (disposed) return
+    extraCounts = { urgent: Math.max(0, Number(urgent) || 0), unread: Math.max(0, Number(unread) || 0) }
+    apply()
+  }
+  const onFocusActivity = () => { if (!disposed) apply() }
+  try { if (win && typeof win.addEventListener === 'function') { win.addEventListener('focus', onFocusActivity); win.addEventListener('blur', onFocusActivity) } } catch { /* ignore */ }
+  try { if (doc && typeof doc.addEventListener === 'function') doc.addEventListener('visibilitychange', onFocusActivity) } catch { /* ignore */ }
+  const dispose = () => {
+    if (disposed) return
+    disposed = true
+    try { if (win && typeof win.removeEventListener === 'function') { win.removeEventListener('focus', onFocusActivity); win.removeEventListener('blur', onFocusActivity) } } catch { /* ignore */ }
+    try { if (doc && typeof doc.removeEventListener === 'function') doc.removeEventListener('visibilitychange', onFocusActivity) } catch { /* ignore */ }
+    restore()
+  }
+  return { sync, update: sync, setExtraCounts, restore, dispose, isUnfocused }
 }
 
 // 主按钮跟随 health 的**第一个动作**（2026-11-30 用户截图发现：绿色"安装时已验证通过"状态下
@@ -2023,8 +2439,15 @@ const SOUND_LABELS = {
 }
 
 // 试听：在下拉里选中某个音效时让它立刻响一次，用户不用等真的通知才知道是什么声音。
-// 只发请求不等待；失败静默（试听失败绝不能影响保存设置）。
+// 内置音效优先走 Web Audio 合成（零 PowerShell、按 soundVolume 缩放）；
+// AudioContext 不可用/未知音效才回退宿主 /preview。失败静默，绝不影响保存设置。
+// 签名保持 previewSound(sound)：既有调用方只传一个参数，音量走 arguments[1] 可选参。
+let uiPreviewVolume = 100 // 设置页音量滑杆的镜像：下拉试听保持 previewSound(sound) 单参签名
 function previewSound(sound) {
+  const volume = arguments[1] !== undefined ? arguments[1] : uiPreviewVolume
+  try {
+    if (sound && sound !== 'None' && playWebAudioChime(sound, volume)) return
+  } catch { /* ignore */ }
   try {
     void fetch(PREVIEW_ROUTE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sound: String(sound) }) }).catch(() => {})
   } catch { /* ignore */ }
@@ -2096,9 +2519,9 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 .dshnotify-row+.dshnotify-row{margin-top:-12px}
 .dshnotify-row:has(+.dshnotify-sec){border-bottom:none}
 .dshnotify-row>div:first-child{min-width:0;overflow-wrap:anywhere}
-/* 安装结果摘要横幅自带底色/圆角：不参与普通行 +12/-12 的贴边节奏，上下留正常间距。 */
-.dshnotify-row.dshnotify-install-banner{margin:12px 0;border-bottom:none}
-.dshnotify-install-banner+.dshnotify-row{margin-top:12px}
+/* 安装结果摘要横幅：间距只由 wrap 的 flex gap:12px 负责，不再叠加 margin（旧 12px margin + gap 会叠成 24/36px）。 */
+.dshnotify-row.dshnotify-install-banner{margin:0;border-bottom:none}
+.dshnotify-install-banner+.dshnotify-row{margin-top:0}
 /* task-32：真机全局设置（内容区约 548–566px）非中文状态行被右侧动作按钮组挤到 ~79px 且 ru 按钮越界。
    仅状态行允许整体换行：左列可收缩/长文可断行；按钮组可落到下一行并右对齐，超宽时在组内换行。
    zh/zh-Hant 三按钮总宽约 300px：首列 flex-basis 220 + 列距 24 + 300 = 544px，仍可同一行保持旧观感。 */
@@ -2108,6 +2531,7 @@ body[data-ds-dark-theme] .dshnotify-wrap{color-scheme:dark}
 .dshnotify-rowdesc{margin-top:4px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}
 /* 状态行次要信息（身份说明、去向行）再降一级：11px 三级文字色 + 等宽数字 */
 .dshnotify-status-meta{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#81858c);font-variant-numeric:tabular-nums}
+.dshnotify-channelbox{margin-top:6px;padding:8px 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-3,#fff);display:flex;flex-direction:column;gap:6px;align-items:flex-start;max-width:100%;box-sizing:border-box}
 .dshnotify-select{display:inline-flex;align-items:center;justify-content:space-between;gap:12px;min-width:130px;height:34px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-3,#fff);font:inherit;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary,#0f1115);cursor:pointer}
 /* 伪装成下拉的文本输入（静音时段/自定义音路径）：光标必须是文本光标而不是 pointer */
 input.dshnotify-select{cursor:text}
@@ -2198,6 +2622,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
 .dshnotify-name-editor{display:flex;align-items:center;gap:8px;flex:1;min-width:0;flex-wrap:wrap;row-gap:6px}
 .dshnotify-name-editor input{flex:1 1 140px;min-width:120px;height:28px;padding:0 10px;font:inherit;font-size:14px;line-height:22px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115)}
 .dshnotify-mini{flex:none;min-width:0;height:28px;padding:0 10px;font:inherit;font-size:12px;line-height:20px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);cursor:pointer;transition:background .15s ease,border-color .15s ease,color .15s ease}
+.dshnotify-session-chip{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* 历史筛选 chips 激活态：反色实心，明确区分「已选中」 */
 .dshnotify-mini[aria-pressed="true"]{background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-base,#fff);border-color:transparent}
 .dshnotify-mini-save{border:none;background:var(--dsw-alias-state-business-primary,#4176e6);color:var(--dsw-alias-label-primary-foreground,#fff)}
@@ -2209,6 +2634,20 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
 .dshnotify-custom-row{flex-wrap:wrap;row-gap:8px}
 /* 分区标题后的说明升级为左竖线轻提示条（比纯灰字更有层次） */
 .dshnotify-sec+.dshnotify-note{padding:6px 10px;border-left:3px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:0 6px 6px 0;background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08))}
+/* P0/P1：快速预设条、投递失败 chip、可折叠分区、音量滑杆、浏览按钮（颜色全走 --dsw-* 白名单） */
+.dshnotify-presets{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.dshnotify-presets-title{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}
+.dshnotify-delivery-chip{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px;border:.5px solid var(--dsw-alias-state-warn-primary,#b26a00);border-left:3px solid var(--dsw-alias-state-warn-primary,#b26a00);border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 8%,transparent);font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary,#0f1115)}
+.dshnotify-delivery-chip-text{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+.dshnotify-collapsible-head{display:flex;align-items:center;gap:8px;width:100%;text-align:left;background:none;border:none;border-bottom:.5px solid var(--dsw-alias-border-l3,rgba(0,0,0,.08));margin-top:20px;padding:0 0 6px;font-size:12px;line-height:18px;font-weight:400;letter-spacing:.04em;color:var(--dsw-alias-label-secondary,#61666b);cursor:pointer}
+.dshnotify-collapsible-badge{flex:none;padding:0 6px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,#61666b);background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08))}
+.dshnotify-volume{display:flex;align-items:center;gap:10px;flex:none;max-width:100%}
+.dshnotify-volume input[type="range"]{accent-color:var(--dsw-alias-state-business-primary,#4176e6);width:140px;max-width:38vw}
+.dshnotify-volume-value{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#61666b);min-width:38px;text-align:right}
+.dshnotify-browse-row{display:flex;align-items:center;gap:8px;flex:1 1 100%;min-width:0;max-width:100%;box-sizing:border-box}
+.dshnotify-browse-row input{flex:1 1 auto;min-width:0;width:auto}
+.dshnotify-browse-row button{flex:none}
+.dshnotify-hactions{display:flex;align-items:center;gap:4px;flex:none}
 `
       if (!style.isConnected) document.head.appendChild(style)
     }
@@ -2387,7 +2826,21 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
     // （深色 = --dsw-alias-bg-base #151517）上。保存条跟随入口表面，避免深色下出现偏亮横带。
     function SettingsView(props = {}) {
       const surface = props && props.surface === 'base' ? 'base' : 'panel'
-    const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: true, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], voicesLoadFailed: false, customSounds: {}, historyEnabled: true, historyItems: [], historyReadFailed: false, settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', saveErrorKey: '', configLoadFailed: false, clearPending: false, autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null })
+    const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, soundVolume: 100, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: true, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], voicesLoadFailed: false, customSounds: {}, historyEnabled: true, historyItems: [], historyReadFailed: false, settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', saveErrorKey: '', configLoadFailed: false, clearPending: false, autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', historySessionFilter: 'all', copiedHistoryKey: '', copiedHistoryFailed: false, pickingAudio: '', sectionOpen: {}, muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null, webPermission: null })
+      // WS-2：从 status 读取 channel/platform（缺省按 Windows 原生渲染，保证既有 Windows 初始渲染零变化）。
+      const statusSnap = state && state.selfCheck && typeof state.selfCheck === 'object' ? state.selfCheck : null
+      const uiPlatform = statusSnap && typeof statusSnap.platform === 'string' && statusSnap.platform ? statusSnap.platform : 'win32'
+      const uiChannel = statusSnap && typeof statusSnap.channel === 'string' && statusSnap.channel ? statusSnap.channel : 'winrt'
+      const crossPlatformUi = uiPlatform !== 'win32' || uiChannel === 'web'
+      const winNative = uiPlatform === 'win32' && uiChannel === 'winrt'
+      // Native picker: Windows uses the WinForms dialog; macOS has osascript built in;
+      // Linux/native channels expose picker support through /status (pickerAvailable).
+      const nativePickerAvailable = Boolean(
+        winNative
+        || (statusSnap && statusSnap.pickerAvailable === true)
+        || (uiPlatform === 'darwin' && (!statusSnap || statusSnap.pickerAvailable !== false))
+      )
+      const webPermission = (state && state.webPermission) || readNotificationPermission()
       // D2（2026-11-30 发版前复核）：请求生命周期按动作管理，不再共用一个 busy 槽位。
       // inflightRef 是同步镜像（setState 异步：同一 tick 连点也要被挡）；watchdogRef 每个 kind 一个，
       // 只清自己的计时器；完成/超时都走 finishInflight(kind) → withoutInflight(只删自己)。
@@ -2442,6 +2895,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       const timeNoticeTimer = React.useRef(null) // 静音时段非法输入提示 4s 自动隐
       const snoozeTimer = React.useRef(null) // 临时静音到期自动刷新（到期后 +1s 重渲染，卸载必清）
       const clearPendingTimer = React.useRef(null) // 「清空历史」二次确认 4s 自动复位（卸载必清）
+      const copiedTimer = React.useRef(null) // 历史「复制」逐条反馈 1.5s 自动复位（卸载必清）
       const showTimeNotice = (raw) => {
         if (timeNoticeTimer.current) clearTimeout(timeNoticeTimer.current)
         setState(s => ({ ...s, timeNotice: tUi('ui.time.invalid', { raw }) }))
@@ -2472,6 +2926,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         // 自动保存防抖与「清空历史」二次确认定时器：卸载后不得再 setState
         if (autoSaveRef.current && autoSaveRef.current.timer) { clearTimeout(autoSaveRef.current.timer); autoSaveRef.current.timer = null }
         if (clearPendingTimer.current) { clearTimeout(clearPendingTimer.current); clearPendingTimer.current = null }
+        if (copiedTimer.current) { clearTimeout(copiedTimer.current); copiedTimer.current = null }
         for (const t of Object.values(watchdogRef.current)) { try { clearTimeout(t) } catch { /* ignore */ } }
         watchdogRef.current = {}
       }, [])
@@ -2522,7 +2977,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
           .then(r => r.ok ? r.json() : null)
           .then(d => {
-            if (alive && d) setState(s => ({ ...s, selfCheck: d }))
+            if (alive && d) setState(s => ({ ...s, selfCheck: d, webPermission: readNotificationPermission() }))
             // F14：门控已开但 watcher 还没首采样（dnd.at===0）→ 等首探针结果到达后再刷新一次。
             if (alive && d && d.dnd && typeof d.dnd.at === 'number' && d.dnd.at === 0) pollStatusForDndSample(0)
           })
@@ -2552,7 +3007,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             ...s,
             configLoadFailed: false,
             ...(s.saveErrorKey === 'ui.err.configUnavailable' ? { saveError: '', saveErrorKey: '' } : {}),
-            enabled: d.enabled !== false, types: d.types || [], typesMode: d.typesMode === 'custom' ? 'custom' : 'all', sounds: d.sounds || {}, choices: d.choices || [],
+            enabled: d.enabled !== false, types: d.types || [], typesMode: d.typesMode === 'custom' ? 'custom' : 'all', sounds: d.sounds || {}, soundVolume: normalizeSoundVolume(d.soundVolume), choices: d.choices || [],
             idleEnabled: d.idleEnabled === true, idleSeconds: Math.max(1, Math.min(86400, Math.round(Number(d.idleMs) / 1000) || 60)),
             quietStart: d.quietStart || '', quietEnd: d.quietEnd || '',
             graceSeconds: Math.max(0, Math.min(60, Math.round(Number(d.approvalGraceMs) / 1000) || 0)),
@@ -2649,9 +3104,12 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             }
             // 自动保存基线：正常路径沿用「以合并结果为基线」；409 重载以宿主真值为基线。
             // 若保留了 409 后的新编辑：autoSave.last 停在宿主真值签名（≠ 当前 state）→ 下一拍自动按新 rev 保存新编辑。
-            baselineRef.current = conflictMode ? configFields(host) : configFields(merged)
+            const baselineSource = conflictMode ? host : merged
+            baselineRef.current = configFields(baselineSource)
             if (conflictMode) autoSaveRef.current.fields = null // 409 重载后字段指纹作废，按新宿主真值重新取
-            autoSaveRef.current.last = conflictMode && keptPostConflictEdits ? configSignature(configFields(host)) : configSignature(merged)
+            // last 跟随基线源签名：冲突重载时停在宿主真值签名，保留下来的新编辑下一拍自动按新 rev 补发；
+            // 无保留编辑时 merged 与 host 配置等价，同样不触发多余保存。
+            autoSaveRef.current.last = configSignature(baselineSource)
             autoSaveRef.current.ready = true
             return merged
             })
@@ -2710,7 +3168,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       // 自动保存：只提交"相对磁盘基线真正变化"的字段。两个设置入口同时开着时，
       // 未改过的那个实例不会用旧值覆盖另一个实例刚保存的新值（这是之前不生效的主因）。
       const configFields = (s) => ({
-        enabled: s.enabled, types: s.types, typesMode: s.typesMode, sounds: s.sounds,
+        enabled: s.enabled, types: s.types, typesMode: s.typesMode, sounds: s.sounds, soundVolume: normalizeSoundVolume(s.soundVolume),
         idleEnabled: s.idleEnabled, idleMs: Math.max(1000, Math.min(86400000, Math.round(s.idleSeconds) * 1000)),
         quietStart: s.quietStart, quietEnd: s.quietEnd,
         approvalGraceMs: Math.max(0, Math.min(60000, Math.round(s.graceSeconds) * 1000)),
@@ -2934,7 +3392,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       // 自动保存：只在 state 变化后跑，并先用字段指纹短路（搜索打字/下拉高亮等只改 UI 字段的 setState
       // 不再每次都做全量序列化）。last === '' 是 409 收敛的强制重排信号，必须绕过指纹短路。
       const autoSaveFields = (s) => [
-        s.enabled, s.types, s.typesMode, s.sounds, s.idleEnabled, s.idleSeconds, s.quietStart, s.quietEnd,
+        s.enabled, s.types, s.typesMode, s.sounds, s.soundVolume, s.idleEnabled, s.idleSeconds, s.quietStart, s.quietEnd,
         s.graceSeconds, s.alwaysNotify, s.clickEnabled, s.approvalButtons, s.approveEnabled, s.ttsEnabled,
         s.ttsVoice, s.customSounds, s.historyEnabled, s.mutedSessions, s.respectSystemDnd, s.language,
       ]
@@ -2962,8 +3420,11 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       }
       // 自定义音效路径：本地绝对路径 + 合法扩展名；无效时立刻给可见反馈，不静默丢弃
       const validAudioPath = (v) => typeof v === 'string' && v.length > 0 && v.length <= 4096
-        && /^[A-Za-z]:[\\\/]/.test(v) && !v.includes('://') && !v.startsWith('\\\\')
+        && !v.includes('://')
         && !/[\u0000-\u001f\u007f*?"<>|]/.test(v)
+        && (uiPlatform === 'win32'
+          ? (/^[A-Za-z]:[\\\/]/.test(v) && !v.startsWith('\\\\'))
+          : (/^\//.test(v) && !v.split('/').includes('..')))
         && /\.(wav|mp3|m4a|wma|aac|flac)$/i.test(v)
       const saveCustomSounds = (next) => {
         dirtyRef.current = true
@@ -3147,6 +3608,73 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
           }
         }
       }
+      // ── P0/P1 设置页辅助：预设、折叠分区、音频文件选择、投递失败 chip 跳转 ──
+      // 折叠分区默认展开（sectionOpen 里没有的键视为打开），保证 13 个开关默认全部可见可达。
+      const sectionIsOpen = (key) => !(state.sectionOpen && state.sectionOpen[key] === false)
+      const toggleSection = (key) => setState(s => ({
+        ...s,
+        sectionOpen: { ...(s.sectionOpen || {}), [key]: !(s.sectionOpen && s.sectionOpen[key] !== false) },
+      }))
+      const collapsibleHeader = (key, title, active) => h('button', {
+        type: 'button', className: 'dshnotify-sec dshnotify-collapsible-head',
+        'aria-expanded': sectionIsOpen(key) ? 'true' : 'false', 'data-section': key,
+        onClick: () => toggleSection(key),
+      },
+        h('span', { className: 'dshnotify-chevron', 'aria-hidden': 'true' }, sectionIsOpen(key) ? '▾' : '▸'),
+        h('span', null, title),
+        active ? h('span', { className: 'dshnotify-collapsible-badge' }, tUi('ui.section.active')) : null)
+      const applyPreset = (name) => {
+        const patch = presetPatch(name)
+        if (!Object.keys(patch).length) return
+        dirtyRef.current = true
+        const labelKey = name === 'always' ? 'ui.preset.always' : name === 'approvalsOnly' ? 'ui.preset.approvalsOnly' : 'ui.preset.standard'
+        setState(s => ({ ...s, ...patch, saved: false, autoStatus: tUi('ui.preset.applied', { name: tUi(labelKey) }) }))
+      }
+      const focusStatusSection = () => {
+        try {
+          const node = document.getElementById('dshnotify-status-section')
+          if (node) {
+            if (typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'start' })
+            if (typeof node.focus === 'function') node.focus()
+          }
+        } catch { /* ignore */ }
+      }
+      const pickAudioFor = (kind) => {
+        if (stateRef.current && stateRef.current.pickingAudio) return
+        setState(s => ({ ...s, pickingAudio: kind, customSoundError: null }))
+        void fetch(PICK_AUDIO_ROUTE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind }) })
+          .then(async (r) => {
+            if (!r) return null
+            const d = await r.json().catch(() => ({}))
+            if (!r.ok) {
+              return (d && typeof d.error === 'string' && d.error) ? { ok: false, error: d.error } : null
+            }
+            return d
+          })
+          .then(d => {
+            if (!aliveFlag.current) return
+            if (d && d.ok === true && typeof d.path === 'string' && d.path) {
+              const p = d.path
+              if (!validAudioPath(p)) {
+                setState(s => ({ ...s, pickingAudio: '', customSoundError: { kind, msg: tUi('ui.custom.invalid') } }))
+                return
+              }
+              const next = { ...((stateRef.current && stateRef.current.customSounds) || {}), [kind]: p }
+              setState(s => ({ ...s, pickingAudio: '', customSounds: { ...s.customSounds, [kind]: p }, customSoundError: null, previewNote: tUi('ui.custom.picked', { path: p }), saved: false }))
+              saveCustomSounds(next)
+              return
+            }
+            if (d && d.cancelled === true) {
+              setState(s => ({ ...s, pickingAudio: '' }))
+              return
+            }
+            const msg = (d && typeof d.error === 'string' && d.error) ? d.error : tUi('ui.custom.pickFailed')
+            setState(s => ({ ...s, pickingAudio: '', customSoundError: { kind, msg } }))
+          })
+          .catch(() => {
+            if (aliveFlag.current) setState(s => ({ ...s, pickingAudio: '', customSoundError: { kind, msg: tUi('ui.custom.pickFailed') } }))
+          })
+      }
       if (state.loading) return h('div', { className: 'dshnotify-note' }, tUi('ui.loading'))
       // ── 自绘下拉（issue #1 第 ② 点：深色下原生 select 弹层白底 + 近白字）──────────────
       // Chromium/Electron 的原生 select 弹层是操作系统原生菜单，只跟 nativeTheme 走，
@@ -3158,7 +3686,8 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         // 试听/静音选择给一行可见反馈（体验官 P3-3：以前选中后界面无任何变化）
         const note = sound === 'None' ? tUi('ui.preview.muted') : tUi('ui.preview.listened', { label: SOUND_LABELS[sound] || sound })
         setState(s => ({ ...s, sounds: { ...s.sounds, [kind]: sound }, openSelect: null, saved: false, previewNote: note }))
-        previewSound(sound) // 选中即试听，和原生下拉时的行为一致
+        uiPreviewVolume = normalizeSoundVolume(state.soundVolume)
+        previewSound(sound) // 选中即试听（Web Audio 优先，按音量缩放），和原生下拉时的行为一致
       }
       const chooseVoice = (voice) => setState(s => ({ ...s, ttsVoice: voice, openSelect: null, saved: false, previewNote: tUi('ui.voice.saved', { voice: voice || tUi('ui.voice.systemDefault') }) }))
       const chooseLanguage = (lang) => {
@@ -3350,10 +3879,39 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         : h('input', { type: 'checkbox', className: 'dshnotify-check', checked, onChange, 'aria-label': label || undefined })
       // 2026-11-30 P2：安装自检横幅按报告 token 记忆（localStorage）。新报告（新 testedAt）→ token 变 → 再显示。
       const installToken = installDismissToken(state.selfCheck && state.selfCheck.install)
-      const showInstall = Boolean(state.enabled && state.selfCheck && state.selfCheck.install &&
+      const showInstall = winNative && Boolean(state.enabled && state.selfCheck && state.selfCheck.install &&
         (installToken ? state.installDismissed !== installToken : true))
-      const histFiltered = filterHistoryItems(state.historyItems, state.historyKindFilter, state.historyQuery)
-      const histFiltering = (state.historyKindFilter && state.historyKindFilter !== 'all') || String(state.historyQuery || '').trim().length > 0
+      const histByKind = filterHistoryItems(state.historyItems, state.historyKindFilter, state.historyQuery)
+      const histFiltered = filterHistoryItems(histByKind, 'all', '', state.historySessionFilter)
+      const histFiltering = (state.historyKindFilter && state.historyKindFilter !== 'all') || String(state.historyQuery || '').trim().length > 0 || (state.historySessionFilter && state.historySessionFilter !== 'all')
+      const deliveryChip = state.enabled ? deliveryFailureInfo(state.selfCheck) : null
+      const sessionMap = (() => {
+        try { return viewCtx?.sessions?.list?.getSnapshot?.()?.byId || null } catch { return null }
+      })()
+      const historySessionLabel = (sid) => {
+        const full = state.fullTitles && typeof state.fullTitles[sid] === 'string' && state.fullTitles[sid].trim()
+        if (full) return full
+        const fromSvc = sessionTitleOf(sessionMap && sessionMap[sid])
+        if (fromSvc && fromSvc.trim()) return fromSvc.trim()
+        const fromHist = Array.isArray(state.historyItems)
+          ? state.historyItems.find(it => it && it.sessionId === sid && typeof it.sessionTitle === 'string' && it.sessionTitle.trim())
+          : null
+        if (fromHist) return fromHist.sessionTitle.trim()
+        return sid
+      }
+      const onEnableBrowserNotifications = () => {
+        let req = null
+        try {
+          if (typeof Notification === 'function' && typeof Notification.requestPermission === 'function') req = Notification.requestPermission()
+        } catch { /* ignore */ }
+        const applyNow = (p) => {
+          if (!aliveFlag.current) return
+          const next = (p === 'granted' || p === 'default' || p === 'denied') ? p : readNotificationPermission()
+          setState(s => ({ ...s, webPermission: next }))
+        }
+        if (req && typeof req.then === 'function') void Promise.resolve(req).then(applyNow, () => applyNow(null))
+        else applyNow(req)
+      }
       return h('div', { className: 'dshnotify-wrap' },
         // 2026-11-30 P2：保存反馈条搬到 wrap 顶层 sticky（旧位置在 flex 行里，sticky 无包含块高度 = 实际不粘）。
         // 三态：失败红字常驻 → 成功灰字 2.5s 自动回默认 → 默认"设置改动会自动保存"。
@@ -3378,6 +3936,18 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle', style: { color: 'var(--dsw-alias-state-warn-label,#b8860b)' } }, tUi('ui.loadFailure.title')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.loadFailure.desc')))),
+        // P1：投递失败常驻 chip（两个设置入口共用本渲染，都能看到；状态行在下方，按钮滚动并聚焦过去）
+        deliveryChip && h('div', { className: 'dshnotify-delivery-chip', role: 'alert' },
+          h('span', { className: 'dshnotify-delivery-chip-text' }, deliveryChip.title + ': ' + deliveryChip.reason),
+          h('button', {
+            type: 'button', className: 'dshnotify-mini', onClick: focusStatusSection,
+          }, deliveryChip.viewLabel)),
+        // P1：快速预设条（只叠加草稿字段，13 个开关一个不少、仍可逐个改）
+        h('div', { className: 'dshnotify-presets', role: 'group', 'aria-label': tUi('ui.preset.title') },
+          h('span', { className: 'dshnotify-presets-title' }, tUi('ui.preset.title')),
+          h('button', { type: 'button', className: 'dshnotify-mini', 'data-preset': 'standard', onClick: () => applyPreset('standard') }, tUi('ui.preset.standard')),
+          h('button', { type: 'button', className: 'dshnotify-mini', 'data-preset': 'always', onClick: () => applyPreset('always') }, tUi('ui.preset.always')),
+          h('button', { type: 'button', className: 'dshnotify-mini', 'data-preset': 'approvalsOnly', onClick: () => applyPreset('approvalsOnly') }, tUi('ui.preset.approvalsOnly'))),
         // 总开关（一句说明，克制）
         h('div', { className: 'dshnotify-row' },
           h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.enabled')),
@@ -3412,7 +3982,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
               },
             }, tUi('ui.install.dismiss'))),
         // 自检状态（0.4.2 起由后端 health 驱动）：一眼看到"能不能发、为什么不能发、下一步点什么"
-        state.enabled && h('div', { className: 'dshnotify-row dshnotify-statusrow' },
+        state.enabled && h('div', { className: 'dshnotify-row dshnotify-statusrow', id: 'dshnotify-status-section', tabIndex: -1 },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.status.title')),
             h('div', { className: 'dshnotify-rowdesc' },
@@ -3422,7 +3992,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
               ? h('div', { className: 'dshnotify-rowdesc' }, state.selfCheck.health.hint)
               : null,
             // 2026-11-29：身份披露与系统抑制说明。都是"有确切证据才显示"，没有就整行不出现。
-            (state.selfCheck && state.selfCheck.identity && state.selfCheck.identity.text)
+            winNative && (state.selfCheck && state.selfCheck.identity && state.selfCheck.identity.text)
               ? h('div', { className: 'dshnotify-rowdesc dshnotify-status-meta' }, state.selfCheck.identity.text)
               : null,
             // Tier-1：横幅/免打扰/上条去向常驻一行（无证据时整行不显示）
@@ -3432,6 +4002,22 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             systemStateNote(state.selfCheck)
               ? h('div', { className: 'dshnotify-rowdesc' }, systemStateNote(state.selfCheck))
               : null,
+            // WS-2：跨平台通道 / 浏览器通知权限状态行（仅非 win32 或 web 通道显示）。
+            crossPlatformUi ? h('div', { className: 'dshnotify-channelbox', 'data-role': 'delivery-channel' },
+              h('div', { className: 'dshnotify-status-meta dshnotify-channel-title' },
+                tUi('ui.channel.title') + ': ' + (uiChannel === 'macos-native' ? tUi('ui.channel.macos')
+                  : uiChannel === 'linux-freedesktop' ? tUi('ui.channel.linux') : tUi('ui.channel.web'))),
+              h('div', { className: 'dshnotify-status-meta' }, tUi('ui.channel.permission', {
+                state: webPermission === 'granted' ? tUi('ui.channel.perm.granted')
+                  : webPermission === 'default' ? tUi('ui.channel.perm.default')
+                    : webPermission === 'denied' ? tUi('ui.channel.perm.denied')
+                      : tUi('ui.channel.perm.unsupported'),
+              })),
+              webPermission === 'default' ? h('button', {
+                type: 'button', className: 'dshnotify-mini', 'data-action': 'enable-browser-notifications',
+                onClick: onEnableBrowserNotifications,
+              }, tUi('ui.channel.enable')) : null,
+              webPermission === 'denied' ? h('div', { className: 'dshnotify-inline-warn' }, tUi('ui.channel.deniedHint')) : null) : null,
             ((state.selfCheck && state.selfCheck.settingsApplyFailed === true) || state.settingsApplyFailed === true)
               ? h('div', { className: 'dshnotify-rowdesc', style: { color: 'var(--dsw-alias-state-warn-label,#b8860b)' } }, tUi('ui.loadFailure.applyFailed'))
               : null,
@@ -3440,7 +4026,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
               : null),
           h('div', { style: { display: 'flex', gap: 8, flex: '0 1 auto', flexWrap: 'wrap', justifyContent: 'flex-end', minWidth: 0, maxWidth: '100%', marginLeft: 'auto' } },
             // 宿主身份的通知开关/横幅不归我们改 → 给"打开系统设置"入口（见后端 selfCheckPayload 的动作改写）
-            state.selfCheck && state.selfCheck.health && Array.isArray(state.selfCheck.health.actions) &&
+            winNative && state.selfCheck && state.selfCheck.health && Array.isArray(state.selfCheck.health.actions) &&
               state.selfCheck.health.actions.indexOf('open-settings') >= 0 && h('button', {
                 type: 'button', className: 'dshnotify-save dshnotify-save-plain', disabled: ctlDisabled('open-settings', state.inflight),
                 onClick: () => {
@@ -3455,6 +4041,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             // 忙碌文案只由 controlLabel 决定：点底部「发送」时这里必须仍是「发送测试通知」。
             (() => {
               const primary = selfCheckPrimary(state.selfCheck)
+              if (!winNative && (primary.kind === 'repair' || primary.kind === 'global')) return null
               const label = controlLabel('primary', busyMarker('primary', state.inflight), primary)
               const onClick = () => {
                 if (primary.kind === 'check') {
@@ -3577,9 +4164,29 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, flex: 'none' } },
             selectControl(k, { label: KIND_LABELS[k] || k }),
             toggleSwitch(typesSelection(state, ALL_KINDS).has(k), () => toggle(k), KIND_LABELS[k] || k)))) : []),
+        // 音量（0–100%）：滑杆 + 立即试听（Web Audio 按当前值缩放；自定义文件回退宿主 preview）
+        state.enabled && h('div', { className: 'dshnotify-row', key: 'sound-volume' },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.volume.title')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.volume.desc'))),
+          h('div', { className: 'dshnotify-volume' },
+            h('input', {
+              type: 'range', min: 0, max: 100, step: 1, 'aria-label': tUi('ui.volume.aria'),
+              value: normalizeSoundVolume(state.soundVolume),
+              onChange: (e) => setState(s => ({ ...s, soundVolume: normalizeSoundVolume(e.target.value), saved: false })),
+            }),
+            h('span', { className: 'dshnotify-volume-value' }, String(normalizeSoundVolume(state.soundVolume)) + '%'),
+            h('button', {
+              type: 'button', className: 'dshnotify-mini',
+              onClick: () => {
+                const snd = (state.sounds && state.sounds.success) || 'Notification.IM'
+                uiPreviewVolume = normalizeSoundVolume(state.soundVolume)
+                previewSound(snd, normalizeSoundVolume(state.soundVolume))
+              },
+            }, tUi('ui.volume.preview')))),
         // 静音时段 / 审批等待 / 在场也提醒：原来是环境变量，普通用户根本用不了，现在直接可配。
-        h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.timing')),
-        h('div', { className: 'dshnotify-row' },
+        collapsibleHeader('timing', tUi('ui.sec.timing'), Boolean(state.quietStart || state.quietEnd || state.alwaysNotify)),
+        sectionIsOpen('timing') && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.quietTitle')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.quietDesc')),
@@ -3589,13 +4196,13 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             h('span', { className: 'dshnotify-note' }, tUi('ui.time.to')),
             timeInput(tUi('ui.time.end'), state.quietEnd, (v) => setState(s => ({ ...s, quietEnd: v, saved: false })), showTimeNotice))),
         // 临时静音生效行：只有截止时间在未来才显示，解释"总开关开着却不响"的落差
-        state.snoozeUntil && state.snoozeUntil > Date.now()
+        sectionIsOpen('timing') && state.snoozeUntil && state.snoozeUntil > Date.now()
           ? h('div', { className: 'dshnotify-row' },
             h('div', null,
               h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.snooze.title')),
               h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.snooze.desc', { time: fmtUiTime(new Date(state.snoozeUntil)) }))))
           : null,
-        h('div', { className: 'dshnotify-row' },
+        sectionIsOpen('timing') && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.graceTitle')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.graceDesc'))),
@@ -3617,19 +4224,19 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
               },
             }),
             state.graceNotice ? h('div', { className: 'dshnotify-inline-warn', role: 'status' }, state.graceNotice) : null)),
-        h('div', { className: 'dshnotify-row' },
+        sectionIsOpen('timing') && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.alwaysTitle')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.alwaysDesc'))),
           toggleSwitch(state.alwaysNotify, () => setState(s => ({ ...s, alwaysNotify: !s.alwaysNotify, saved: false })), tUi('ui.row.alwaysTitle'))),
         // 空闲提醒：独立开关 + 等待秒数（每轮结束后最多提醒一次，用户活动只推迟计时）
-        h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.idle')),
-        h('div', { className: 'dshnotify-row' },
+        collapsibleHeader('idle', tUi('ui.sec.idle'), Boolean(state.idleEnabled)),
+        sectionIsOpen('idle') && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.idleEnabledTitle')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.idleEnabledDesc'))),
           toggleSwitch(state.idleEnabled, () => setState(s => ({ ...s, idleEnabled: !s.idleEnabled, saved: false })), tUi('ui.row.idleEnabledTitle'))),
-        ...(state.idleEnabled ? [h('div', { className: 'dshnotify-row' },
+        ...(sectionIsOpen('idle') && state.idleEnabled ? [h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.idleWaitTitle')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.idleWaitDesc'))),
@@ -3786,19 +4393,19 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
           return rows
         })(),
         // 实验功能：默认关。措辞克制，不承诺未真机验证的行为。
-        h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.more')),
-        h('div', { className: 'dshnotify-row' },
+        collapsibleHeader('approvalActions', tUi('ui.sec.more'), Boolean(state.approvalButtons || state.approveEnabled)),
+        sectionIsOpen('approvalActions') && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.clickTitle')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.clickDesc'))),
           toggleSwitch(state.clickEnabled, () => setState(s => ({ ...s, clickEnabled: !s.clickEnabled, saved: false })), tUi('ui.row.clickTitle'))),
-        h('div', { className: 'dshnotify-row' },
+        winNative && sectionIsOpen('approvalActions') && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.approvalBtnsTitle')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.approvalBtnsDesc'))),
           toggleSwitch(state.approvalButtons, () => setState(s => ({ ...s, approvalButtons: !s.approvalButtons, saved: false })), tUi('ui.row.approvalBtnsTitle'))),
         // 🔴 高级选项：批准默认关闭，单独开关；小字风险须知常驻这一栏。
-        h('div', { className: 'dshnotify-row' },
+        winNative && sectionIsOpen('approvalActions') && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.approveTitle')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.approveDesc')),
@@ -3813,7 +4420,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.tts.title')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.tts.desc'))),
           toggleSwitch(state.ttsEnabled, () => setState(s => ({ ...s, ttsEnabled: !s.ttsEnabled, saved: false })), tUi('ui.tts.title'))),
-        h('div', { className: 'dshnotify-row' },
+        winNative && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.voice.title')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.voice.desc'))),
@@ -3824,23 +4431,26 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
               label: tUi('ui.voice.title'),
             }),
             !state.ttsEnabled ? h('div', { className: 'dshnotify-note' }, tUi('ui.voice.disabledHint')) : null)),
-        state.voicesLoadFailed ? h('div', { className: 'dshnotify-note', role: 'alert' }, tUi('ui.voice.listFailed')) : null,
+        winNative && state.voicesLoadFailed ? h('div', { className: 'dshnotify-note', role: 'alert' }, tUi('ui.voice.listFailed')) : null,
         // B5 系统免打扰：只静音插件自播的语音/自定义音，toast 与审批通知不受影响；
         // 读取系统状态失败时 Host 返回 unknown → 这里照常发声（fail-open）。
-        h('div', { className: 'dshnotify-row' },
+        collapsibleHeader('systemDnd', tUi('ui.sec.systemDnd'), Boolean(state.respectSystemDnd)),
+        sectionIsOpen('systemDnd') && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.dnd.title')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.dnd.desc'))),
           toggleSwitch(state.respectSystemDnd, () => setState(s => ({ ...s, respectSystemDnd: !s.respectSystemDnd, saved: false })), tUi('ui.dnd.title'))),
-        ...(state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row dshnotify-custom-row', key: 'custom-' + k },
+        state.enabled && collapsibleHeader('customAudio', tUi('ui.sec.customAudio'), Boolean(state.customSounds && Object.keys(state.customSounds).some((k) => state.customSounds[k]))),
+        ...(sectionIsOpen('customAudio') && state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row dshnotify-custom-row', key: 'custom-' + k },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.custom.rowTitle', { kind: KIND_LABELS[k] || k })),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.custom.desc'))),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: '1 1 auto' } },
-            h('input', {
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: '1 1 auto', maxWidth: '100%' } },
+            h('div', { className: 'dshnotify-browse-row' },
+              h('input', {
               type: 'text', className: 'dshnotify-select', placeholder: tUi('ui.custom.placeholder'), 'aria-label': tUi('ui.custom.aria', { kind: KIND_LABELS[k] || k }),
               'aria-invalid': state.customSoundError && state.customSoundError.kind === k ? 'true' : undefined,
-              style: { flex: '1 1 100%', width: '100%', minWidth: 0, boxSizing: 'border-box' },
+              style: { flex: '1 1 auto', width: 'auto', minWidth: 0, boxSizing: 'border-box' },
               value: state.customSounds[k] || '',
               onChange: (e) => {
                 const v = e.target.value
@@ -3872,11 +4482,17 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
                 saveCustomSounds(next)
               },
             }),
+              nativePickerAvailable && h('button', {
+                type: 'button', className: 'dshnotify-mini', 'data-kind': k,
+                'aria-label': tUi('ui.custom.browse') + ' ' + (KIND_LABELS[k] || k),
+                disabled: Boolean(state.pickingAudio),
+                onClick: () => pickAudioFor(k),
+              }, state.pickingAudio === k ? tUi('ui.custom.browsing') : tUi('ui.custom.browse'))),
             state.customSoundError && state.customSoundError.kind === k
               ? h('div', { className: 'dshnotify-inline-error', role: 'alert' }, state.customSoundError.msg)
               : null))) : []),
         // 缺口 4：通知历史（只存固定模板结果，不存原文；仅本机可见）
-        h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.history')),
+        h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.history') + ' (' + (Array.isArray(state.historyItems) ? state.historyItems.length : 0) + ')'),
         h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.history.recordTitle')),
@@ -3888,14 +4504,29 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             h('button', {
               type: 'button', className: 'dshnotify-mini',
               'aria-pressed': (state.historyKindFilter || 'all') === k ? 'true' : 'false',
-              onClick: () => setState(s => ({ ...s, historyKindFilter: k, historyShown: 20 })),
+              onClick: () => setState(s => ({ ...s, historyKindFilter: k, historyShown: 20, copiedHistoryKey: '', copiedHistoryFailed: false })),
             }, label)),
           h('input', {
             type: 'search', className: 'dshnotify-search', placeholder: tUi('ui.history.searchPlaceholder'),
             'aria-label': tUi('ui.history.searchAria'),
             value: state.historyQuery || '',
-            onChange: (e) => setState(s => ({ ...s, historyQuery: e.target.value, historyShown: 20 })),
+            onChange: (e) => setState(s => ({ ...s, historyQuery: e.target.value, historyShown: 20, copiedHistoryKey: '', copiedHistoryFailed: false })),
           })),
+        // 按会话筛选（chips 数据源 = 历史条目里出现过的 sessionId；无会话条目时整行不渲染）
+        historySessionIds(state.historyItems).length > 0 && h('div', {
+          className: 'dshnotify-toolbar', role: 'group', 'aria-label': tUi('ui.history.sessionFilter'),
+          style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 },
+        },
+          ...[['all', tUi('ui.history.allSessions'), tUi('ui.history.allSessions')]].concat(
+            historySessionIds(state.historyItems).map((sid) => [sid, historySessionLabel(sid), sid])
+          ).map(([sid, label, titleAttr]) =>
+            h('button', {
+              type: 'button',
+              className: sid === 'all' ? 'dshnotify-mini' : 'dshnotify-mini dshnotify-session-chip',
+              title: titleAttr,
+              'aria-pressed': (state.historySessionFilter || 'all') === sid ? 'true' : 'false',
+              onClick: () => setState(s => ({ ...s, historySessionFilter: sid, historyShown: 20, copiedHistoryKey: '', copiedHistoryFailed: false })),
+            }, label))),
         // 2026-11-30 P2：明示"这里只显示最近 20 条"（后端返回 ≤200 条，前端分页展示），空列表给空态。
         h('div', { className: 'dshnotify-note' },
           histFiltering
@@ -3913,12 +4544,34 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
               const label = KIND_LABELS[it.kind] || it.kind
               const rawTitle = String(it.title || '').slice(0, 40)
               const text = rawTitle.startsWith(label) ? rawTitle : label + ' · ' + rawTitle
-              return h('div', { className: 'dshnotify-hitem', key: (it.ts || 0) + '-' + i },
-                h('span', null, fmtUiDateTime(new Date(it.ts || Date.now())) + ' · ' + text),
-                it.sessionId ? h('button', {
-                  type: 'button',
-                  onClick: () => { void openSessionSafe(it.sessionId) },
-                }, tUi('ui.history.open')) : null)
+              const when = fmtUiDateTime(new Date(it.ts || Date.now()))
+              const copyPayload = [when, text, String(it.subtitle || '')].filter(Boolean).join('\n')
+              const rowKey = (it.ts || 0) + '-' + i
+              const isCopied = state.copiedHistoryKey === rowKey && !state.copiedHistoryFailed
+              const isCopyFailed = state.copiedHistoryKey === rowKey && state.copiedHistoryFailed
+              return h('div', { className: 'dshnotify-hitem', key: rowKey },
+                h('span', null, when + ' · ' + text),
+                h('div', { className: 'dshnotify-hactions' },
+                  h('button', {
+                    type: 'button',
+                    'aria-label': tUi('ui.history.copy'),
+                    onClick: () => {
+                      void copyText(copyPayload).then((ok) => {
+                        if (!aliveFlag.current) return
+                        if (copiedTimer.current) clearTimeout(copiedTimer.current)
+                        setState(s => ({ ...s, copiedHistoryKey: rowKey, copiedHistoryFailed: !ok }))
+                        copiedTimer.current = setTimeout(() => {
+                          copiedTimer.current = null
+                          if (!aliveFlag.current) return
+                          setState(s => (s.copiedHistoryKey === rowKey ? { ...s, copiedHistoryKey: '', copiedHistoryFailed: false } : s))
+                        }, 1500)
+                      })
+                    },
+                  }, isCopied ? tUi('ui.history.copied') : (isCopyFailed ? tUi('ui.history.copyFailed') : tUi('ui.history.copy'))),
+                  it.sessionId ? h('button', {
+                    type: 'button',
+                    onClick: () => { void openSessionSafe(it.sessionId) },
+                  }, tUi('ui.history.open')) : null))
             })),
         histFiltered.length > (state.historyShown || 20)
           ? h('div', { style: { display: 'flex', justifyContent: 'flex-end' } },
@@ -4000,12 +4653,170 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       apply(ctx) {
         viewCtx = ctx
         cdiag('apply called; effect=' + (ctx && typeof ctx.effect))
-        // 生效语言上报的退避定时器是模块级状态：插件 dispose 时必须清掉，避免卸载后仍发请求。
-        try { if (typeof ctx.on === 'function') ctx.on('dispose', () => { try { clearUiReportRetry() } catch { /* ignore */ } }) } catch { /* ignore */ }
+        // 生效语言上报的退避定时器与缓存 AudioContext 都是模块级状态：插件 dispose 时必须清理。
+        try { if (typeof ctx.on === 'function') ctx.on('dispose', () => { try { clearUiReportRetry() } catch { /* ignore */ }; try { closeSharedAudioContext() } catch { /* ignore */ } }) } catch { /* ignore */ }
         if (!ctx || typeof ctx.effect !== 'function') return
 
         // 0.4.3：把"通知坏了"直接摆到用户眼前，而不是等他去设置页发现
         ctx.effect(() => mountHealthBanner(), 'dsh-notification: health banner')
+
+        let presenceIndicatorRef = null
+        // P1：标签页标题标记（🔔 待批准/待输入、✅ 未读完成）+ 应用角标。
+        // 只读 sessions 摘要计数（认不出形状就不计数）；dispose 必须还原标题并清角标。
+        ctx.effect(() => {
+          const indicator = createPresenceIndicator({})
+          presenceIndicatorRef = indicator
+          const poll = () => {
+            try {
+              const byId = ctx.sessions?.list?.getSnapshot?.()?.byId
+              indicator.sync(countPresenceSessions(byId && typeof byId === 'object' ? Object.values(byId) : []))
+            } catch { try { indicator.sync({ urgent: 0, unread: 0, total: 0 }) } catch { /* ignore */ } }
+          }
+          poll()
+          let unsubSessions = null
+          try { unsubSessions = ctx.sessions?.list?.subscribe?.(poll) } catch { /* ignore */ }
+          const timer = setInterval(poll, 3000)
+          return () => {
+            try { clearInterval(timer) } catch { /* ignore */ }
+            try { if (typeof unsubSessions === 'function') unsubSessions() } catch { /* ignore */ }
+            try { indicator.dispose() } catch { /* ignore */ }
+            try { if (presenceIndicatorRef === indicator) presenceIndicatorRef = null } catch { /* ignore */ }
+          }
+        }, 'dsh-notification: presence badge')
+
+        // WS-2：L1 Web Notification Fallback 消费端。仅 channel==='web' 时轮询；winrt 永不触碰队列。
+        ctx.effect(() => {
+          let disposed = false
+          let timer = null
+          let lastSeq = 0
+          let urgent = 0
+          let unread = 0
+          let markerApplied = false
+          const openNotifications = []
+          const isUnfocused = () => {
+            try {
+              if (document.hidden || document.visibilityState === 'hidden') return true
+              if (typeof document.hasFocus === 'function') return document.hasFocus() === false
+            } catch { /* ignore */ }
+            return false
+          }
+          const clearBadgeAndMarker = () => {
+            const hadCounts = urgent > 0 || unread > 0 || markerApplied
+            urgent = 0
+            unread = 0
+            if (presenceIndicatorRef && typeof presenceIndicatorRef.setExtraCounts === 'function') {
+              if (hadCounts) {
+                try { presenceIndicatorRef.setExtraCounts(0, 0) } catch { /* ignore */ }
+              }
+              markerApplied = false
+              return
+            }
+            if (markerApplied) {
+              try { document.title = stripPresenceTitlePrefix(document.title) } catch { /* ignore */ }
+              markerApplied = false
+            }
+            try {
+              if (typeof navigator !== 'undefined' && navigator && typeof navigator.clearAppBadge === 'function') {
+                void Promise.resolve(navigator.clearAppBadge()).catch(() => {})
+              }
+            } catch { /* ignore */ }
+          }
+          const markUnfocused = (ev) => {
+            if (ev.kind === 'approval' || ev.kind === 'needs-input') urgent += 1
+            else unread += 1
+            if (presenceIndicatorRef && typeof presenceIndicatorRef.setExtraCounts === 'function') {
+              try { presenceIndicatorRef.setExtraCounts(urgent, unread) } catch { /* ignore */ }
+              return
+            }
+            if (!isUnfocused()) return
+            try {
+              document.title = titleWithPresenceMarker(document.title, urgent > 0, urgent === 0 && unread > 0)
+              markerApplied = true
+            } catch { /* ignore */ }
+            try {
+              if (typeof navigator !== 'undefined' && navigator && typeof navigator.setAppBadge === 'function') {
+                void Promise.resolve(navigator.setAppBadge(urgent + unread)).catch(() => {})
+              }
+            } catch { /* ignore */ }
+          }
+          const showWebNotification = (ev) => {
+            const sound = ev.sound
+            const volRaw = ev.soundVolume === undefined || ev.soundVolume === null ? 100 : Number(ev.soundVolume)
+            const volume = Number.isFinite(volRaw) ? Math.max(0, Math.min(100, Math.round(volRaw))) : 100
+            if (sound !== 'None' && volume > 0) {
+              try { playWebAudioChime(sound, volume) } catch { /* ignore */ }
+            }
+            markUnfocused(ev)
+            try {
+              if (typeof Notification === 'function' && Notification.permission === 'granted') {
+                const n = new Notification(ev.title || 'DeepSeek Harness', {
+                  body: [ev.subtitle, ev.body].filter(Boolean).join('\n'),
+                  tag: ev.tag || undefined,
+                  silent: true,
+                })
+                n.onclick = () => {
+                  try { window.focus() } catch { /* ignore */ }
+                  if (ev.sessionId) openSessionSafe(ev.sessionId)
+                  try { n.close() } catch { /* ignore */ }
+                }
+                openNotifications.push(n)
+                if (openNotifications.length > 20) {
+                  try { const old = openNotifications.shift(); if (old && typeof old.close === 'function') old.close() } catch { /* ignore */ }
+                }
+              }
+            } catch { /* ignore */ }
+          }
+          const applyEvents = (events) => {
+            if (!Array.isArray(events) || events.length === 0) return
+            for (const ev of events) {
+              if (!ev || typeof ev !== 'object') continue
+              const seq = Number(ev.seq)
+              if (Number.isFinite(seq)) lastSeq = Math.max(lastSeq, seq)
+              showWebNotification(ev)
+            }
+          }
+          const pollWebEvents = () => {
+            if (disposed) return
+            void fetch(WEB_EVENTS_ROUTE + '?since=' + encodeURIComponent(String(lastSeq)), { headers: { accept: 'application/json' } })
+              .then(r => r.ok ? r.json() : null)
+              .then(d => {
+                if (disposed || !d) return
+                applyEvents(d.events)
+              })
+              .catch(() => {})
+          }
+          const onFocusOrVisible = () => {
+            if (!isUnfocused()) clearBadgeAndMarker()
+          }
+          try {
+            window.addEventListener('focus', onFocusOrVisible)
+            document.addEventListener('visibilitychange', onFocusOrVisible)
+          } catch { /* ignore */ }
+          void fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
+            .then(r => r.ok ? r.json() : null)
+            .then(d => {
+              if (disposed || !d || d.channel !== 'web') return
+              return fetch(WEB_EVENTS_ROUTE + '?since=0', { headers: { accept: 'application/json' } })
+                .then(r => r.ok ? r.json() : null)
+                .then(sync => {
+                  if (disposed || !sync) return
+                  const latest = Number(sync.latestSeq)
+                  lastSeq = Number.isFinite(latest) && latest > 0 ? Math.floor(latest) : 0
+                  // 只同步游标（不回放重载前的旧通知），随后每 1500ms 拉增量。
+                  timer = setInterval(pollWebEvents, 1500)
+                })
+            })
+            .catch(() => {})
+          return () => {
+            disposed = true
+            if (timer) { try { clearInterval(timer) } catch { /* ignore */ } timer = null }
+            try { window.removeEventListener('focus', onFocusOrVisible) } catch { /* ignore */ }
+            try { document.removeEventListener('visibilitychange', onFocusOrVisible) } catch { /* ignore */ }
+            clearBadgeAndMarker()
+            for (const n of openNotifications) { try { if (n && typeof n.close === 'function') n.close() } catch { /* ignore */ } }
+            openNotifications.length = 0
+          }
+        }, 'dsh-notification: web events')
 
         // 界面多语言（P1）：惰性取 locale 服务（禁止改 inject 数组）。
         // 取到且 API 齐全才注册字典 + 订阅变化；取不到走 navigator.languages 自判（旧内核 fail-open）。
@@ -4285,6 +5096,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
           return () => {
             try { if (typeof disposeBundle === 'function') disposeBundle() } catch { /* ignore */ }
             try { if (typeof disposeSection === 'function') disposeSection() } catch { /* ignore */ }
+            try { closeSharedAudioContext() } catch { /* ignore */ }
           }
         }, 'dsh-notification: settings section')
       },

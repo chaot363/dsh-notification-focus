@@ -3,7 +3,7 @@
 // DSH 桌面通知插件 Host：四类通知 + 空闲/审批按钮 + 焦点门控 + 持久化。
 // 权威状态见仓库根 HANDOFF-20261124-status.md；API 在 0.2.2-rc.5 实测核实。
 
-import { spawn } from 'node:child_process'
+import { spawn as nodeSpawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, writeFileSync, unlinkSync, readFileSync, existsSync, watchFile, unwatchFile, readdirSync, statSync, mkdirSync, openSync, readSync, closeSync, lstatSync, renameSync } from 'node:fs'
 import { promises as fsp } from 'node:fs'
@@ -22,7 +22,7 @@ import {
 } from './approval-actions.js'
 import { LOCALES, SETTING_VALUES, resolveLocale, th } from './i18n.js'
 import { createIdleTracker, DEFAULT_IDLE_THRESHOLD_MS } from './idle-prompt.js'
-import { createDndWatcher, isDndGated, DND_UNKNOWN_STATE } from './system-dnd.js'
+import { createDndWatcher, isDndGated, DND_UNKNOWN_STATE, getParentStartTimeUtcTicks } from './system-dnd.js'
 import { parseInstallOutput, parseProtocolOutput, decideRepairs, describeSelfCheck, extractJson, shouldAttemptAumidInstall, shouldReprobePowerShell, shouldReprobeIdentity, shouldFallbackToOwnIdentity, shouldRetryProtocolInstall, PROTOCOL_REFUSED_BACKOFF_MS } from './selfcheck.js'
 
 // 子进程一律走绝对路径：Windows 会先在子进程 cwd 里找可执行文件，裸名可能被
@@ -35,6 +35,15 @@ import { evaluateHealth, buildDiagnosticReport, buildIssueUrl, ACTIONS, DISABLED
 import { decodeBytes } from './bytes-decode.js'
 import { buildRegCommands, shouldAutoFix, shouldAutoFixGlobal, describeRegFix } from './regfix.js'
 import { OWN_AUMID, HOST_AUMID_HINTS, pickIdentity, describeIdentity, parseResolveOutput, buildIdentityInput } from './identity.js'
+import { resolveStateDir, resolveChannel, createWebEventQueue } from './channel.js'
+import * as defaultLinuxNotify from './linux-notify.js'
+import * as defaultMacosNotify from './macos-notify.js'
+
+// 子进程 spawn 包装：默认走 node:child_process；测试可用 hooks.spawn 捕获/替换（生产恒为 null）。
+let spawnOverride = null
+function spawn(...args) {
+  return spawnOverride ? spawnOverride(...args) : nodeSpawn(...args)
+}
 
 // 诊断开关（默认关）：排障时设 DSH_NOTIFICATION_DIAG=1 重启即可开。
 const DIAGNOSTICS = process.env.DSH_NOTIFICATION_DIAG === '1'
@@ -56,6 +65,8 @@ let lastPreviewAt = 0
 // 缺口 6：语音播报 + 本地音频旁路播放（都不是 toast 的 audio src，见调研结论）。
 const SPEAK_SCRIPT = fileURLToPath(new URL('./speak.ps1', import.meta.url))
 const PLAY_FILE_SCRIPT = fileURLToPath(new URL('./play-file.ps1', import.meta.url))
+const PICK_AUDIO_SCRIPT = fileURLToPath(new URL('./pick-audio.ps1', import.meta.url))
+const PICK_AUDIO_PATH = '/api/dsh-notify/pick-audio'
 // B5 系统免打扰：常驻探针脚本（WNF 优先、QuietHours COM 兜底，只读）。
 const DND_SCRIPT = fileURLToPath(new URL('./dnd-state.ps1', import.meta.url))
 // 缺口 3/4：跳转具体会话 + 通知历史。
@@ -73,6 +84,7 @@ const REPAIR_PATH = '/api/dsh-notify/repair'
 const OPEN_SETTINGS_PATH = '/api/dsh-notify/open-settings'
 const EXPORT_PATH = '/api/dsh-notify/export'
 const REPORT_PATH = '/api/dsh-notify/report'
+const WEB_EVENTS_PATH = '/api/dsh-notify/web-events'
 // 从自己的 package.json 读版本：诊断报告里写死版本号迟早会漂
 let PLUGIN_VERSION = 'unknown'
 try { PLUGIN_VERSION = JSON.parse(readFileSync(fileURLToPath(new URL('./package.json', import.meta.url)), 'utf8')).version } catch { /* ignore */ }
@@ -537,6 +549,13 @@ export const __test = {
   createLimiter, // 仅测试：有界并发队列（toast 投递上限 4）
   get TOAST_SCRIPT() { return TOAST_SCRIPT }, // getter：TOAST_SCRIPT 在本对象之后才初始化
   get TOAST_SCRIPT_BASIC() { return TOAST_SCRIPT_BASIC }, // 兜底脚本（不含 C# 编译段）
+  trimChunkTail, appendIidToActionUrl, appendIidToActionsXml,
+  buildToastTagAndGroup, clampSoundVolume,
+  formatTurnDuration, formatToolDigest, buildCompletionMeta, recordTurnTool,
+  isValidCustomAudioPath,
+  get turnStats() { return turnStats },
+  get SOUND_VOLUME() { return SOUND_VOLUME },
+  get currentActionInstanceId() { return currentActionInstanceId },
   // 仅供测试：模拟一次已通过令牌校验的拒绝点击，验证 prepend answerer 的 veto 真的生效
   triggerReject(askedId) {
     const waiter = takeWaiter(rejectWaiters, askedId, askedId)
@@ -617,7 +636,7 @@ function markDirtyFieldsFromConfigBody(body) {
   if (has('sounds')) dirtySettingFields.add('sounds')
   if (has('quietStart') || has('quietEnd') || has('quiet')) dirtySettingFields.add('quiet')
   if (has('mutedSessions') || has('mutedAdd') || has('mutedRemove')) dirtySettingFields.add('mutedSessions')
-  for (const k of ['enabled', 'idleEnabled', 'idleMs', 'approvalGraceMs', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'language', 'customSounds', 'historyEnabled', 'respectSystemDnd']) {
+  for (const k of ['enabled', 'idleEnabled', 'idleMs', 'approvalGraceMs', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd']) {
     if (has(k)) dirtySettingFields.add(k)
   }
 }
@@ -650,6 +669,7 @@ const persistSettings = (opts = {}) => {
         ttsEnabled: TTS_ENABLED,
         ttsVoice: TTS_VOICE,
         customSounds: { ...CUSTOM_SOUNDS },
+        soundVolume: SOUND_VOLUME,
         historyEnabled: HISTORY_ENABLED,
         mutedSessions: MUTED_SESSIONS.slice(),
         respectSystemDnd: RESPECT_SYSTEM_DND,
@@ -706,6 +726,17 @@ const historyStore = createHistoryStore()
 let TTS_ENABLED = process.env.DSH_NOTIFICATION_TTS === '1'
 let TTS_VOICE = process.env.DSH_NOTIFICATION_TTS_VOICE || ''
 let CUSTOM_SOUNDS = {}
+let SOUND_VOLUME = 100
+let currentActionInstanceId = ''
+let pickAudioOverride = null
+let pickAudioInflight = null
+const turnStats = new Map() // sid -> { turnStartedAt:number, tools:Map<string, number>, at:number }
+const TURN_STATS_TTL_MS = 2 * 60 * 60 * 1000
+const TURN_STATS_CAP = 256
+const TURN_STATS_MAX_TOOLS = 64
+const TOAST_STDERR_MAX_BYTES = 16 * 1024
+const TOAST_GROUP_DEFAULT = 'dsh-notification'
+const IID_RE = /^[A-Za-z0-9_.-]{1,64}$/
 let HISTORY_ENABLED = true
 // B5 系统免打扰门控（默认关）：只静音插件自播的 TTS/自定义音，不门控 toast 本身与审批通知。
 // 探针是常驻 PowerShell 进程，所以只有设置显式开启才起监视器；解析失败/未知状态一律
@@ -727,6 +758,165 @@ function lifecycleStale(epoch) {
   return applyDisposed || epoch !== applyEpoch
 }
 
+// ── WS-2 跨平台通道状态（apply 按 hooks/platform/env 解析）──────────────────
+let runtimePlatform = process.platform
+let activeChannel = 'winrt'
+let activeChannelInfo = { channel: 'winrt', requested: 'auto', fallbackReason: null }
+let linuxEnv = null
+let webEventQueue = createWebEventQueue()
+let linuxNotifyMod = defaultLinuxNotify
+let linuxNotifyLoadPromise = null
+let linuxNotifyHook = null
+let linuxDndTimer = null
+let macosEnv = null
+let macosNotifyHook = null
+let macosDndTimer = null
+
+async function loadLinuxNotify() {
+  if (linuxNotifyHook) return linuxNotifyHook
+  if (linuxNotifyMod) return linuxNotifyMod
+  if (!linuxNotifyLoadPromise) {
+    linuxNotifyLoadPromise = import('./linux-notify.js')
+      .then((m) => {
+        if (m && typeof m.deliverLinuxNotification === 'function') linuxNotifyMod = m
+        return linuxNotifyMod
+      })
+      .catch(() => null)
+  }
+  return (await linuxNotifyLoadPromise) || linuxNotifyMod || null
+}
+
+function activeLinuxNotify() {
+  return linuxNotifyHook || linuxNotifyMod || null
+}
+
+function activeMacosNotify() {
+  return macosNotifyHook || defaultMacosNotify
+}
+
+function pickerAvailableNow() {
+  if (runtimePlatform === 'win32' && activeChannel === 'winrt') return true
+  if (runtimePlatform === 'darwin' || activeChannel === 'macos-native') {
+    return Boolean(macosEnv && macosEnv.available === true && macosEnv.pickerBackend === 'osascript')
+  }
+  if (runtimePlatform === 'linux' || activeChannel === 'linux-freedesktop') {
+    const mod = activeLinuxNotify()
+    return Boolean(
+      mod && typeof mod.pickLinuxAudioFile === 'function'
+      && linuxEnv && linuxEnv.pickerBackend && linuxEnv.pickerBackend !== 'none'
+      && linuxEnv.hasDisplay !== false
+    )
+  }
+  return false
+}
+
+function ttsAvailableNow() {
+  if (runtimePlatform === 'win32' && activeChannel === 'winrt') return true
+  if (runtimePlatform === 'darwin' || activeChannel === 'macos-native') {
+    return Boolean(macosEnv && macosEnv.ttsBackend === 'say')
+  }
+  if (runtimePlatform === 'linux' || activeChannel === 'linux-freedesktop') {
+    const mod = activeLinuxNotify()
+    return Boolean(
+      mod && typeof mod.speakLinuxText === 'function'
+      && linuxEnv && linuxEnv.ttsBackend && linuxEnv.ttsBackend !== 'none'
+    )
+  }
+  return false
+}
+
+function setSyntheticNonWinrtState(trigger = 'channel') {
+  selfState = {
+    state: { aumid: '', setting: 'Unknown', shortcut: null, protocolOk: false, error: null, synthetic: true, channel: activeChannel },
+    repair: { done: [], at: Date.now(), trigger },
+  }
+  selfCheckAt = Date.now()
+  psOk = null
+  failStreak = 0
+}
+
+async function pollLinuxDndOnce() {
+  if (applyDisposed || activeChannel !== 'linux-freedesktop') return
+  try {
+    const mod = activeLinuxNotify() || await loadLinuxNotify()
+    if (!mod || typeof mod.probeLinuxDnd !== 'function') return
+    const res = await mod.probeLinuxDnd({ env: process.env })
+    if (applyDisposed || activeChannel !== 'linux-freedesktop') return
+    if (res && typeof res === 'object') {
+      applyDndState({
+        ...res,
+        ok: res.ok === true,
+        at: Number(res.at) || Date.now(),
+        source: String(res.source || 'linux'),
+      })
+    }
+  } catch { /* fail-open：探测失败按未知处理，不静音、不阻断投递 */ }
+}
+
+function stopLinuxDndWatcher() {
+  if (!linuxDndTimer) return
+  try { clearInterval(linuxDndTimer) } catch { /* ignore */ }
+  linuxDndTimer = null
+}
+
+function syncLinuxDndWatcher() {
+  if (applyDisposed) return
+  if (RESPECT_SYSTEM_DND) {
+    if (!linuxDndTimer) {
+      void pollLinuxDndOnce()
+      const t = setInterval(() => { void pollLinuxDndOnce() }, 15000)
+      try { if (t && typeof t.unref === 'function') t.unref() } catch { /* ignore */ }
+      linuxDndTimer = t
+    }
+    return
+  }
+  stopLinuxDndWatcher()
+  dndState = { ...DND_UNKNOWN_STATE }
+  dndLastActive = null
+}
+
+async function pollMacosDndOnce() {
+  if (applyDisposed || activeChannel !== 'macos-native') return
+  try {
+    const mod = activeMacosNotify()
+    if (!mod || typeof mod.probeMacosDnd !== 'function') return
+    const res = await mod.probeMacosDnd({ env: process.env })
+    if (applyDisposed || activeChannel !== 'macos-native') return
+    if (res && typeof res === 'object') {
+      const unknown = res.unknown === true
+      applyDndState({
+        ...res,
+        ok: res.ok === true && !unknown,
+        active: unknown ? null : res.active === true,
+        at: Number(res.at) || Date.now(),
+        source: String(res.source || 'macos'),
+      })
+    }
+  } catch { /* fail-open: probe failure is treated as unknown, never gates audio */ }
+}
+
+function stopMacosDndWatcher() {
+  if (!macosDndTimer) return
+  try { clearInterval(macosDndTimer) } catch { /* ignore */ }
+  macosDndTimer = null
+}
+
+function syncMacosDndWatcher() {
+  if (applyDisposed) return
+  if (RESPECT_SYSTEM_DND) {
+    if (!macosDndTimer) {
+      void pollMacosDndOnce()
+      const t = setInterval(() => { void pollMacosDndOnce() }, 15000)
+      try { if (t && typeof t.unref === 'function') t.unref() } catch { /* ignore */ }
+      macosDndTimer = t
+    }
+    return
+  }
+  stopMacosDndWatcher()
+  dndState = { ...DND_UNKNOWN_STATE }
+  dndLastActive = null
+}
+
 // 状态变化才写常开诊断（5s 一次采样，不能每拍都刷日志）。
 function applyDndState(next) {
   if (!next || typeof next !== 'object') return
@@ -742,6 +932,10 @@ function applyDndState(next) {
 function syncDndWatcher() {
   try {
     if (applyDisposed) return
+    if (activeChannel === 'linux-freedesktop') { stopMacosDndWatcher(); syncLinuxDndWatcher(); return }
+    if (activeChannel === 'macos-native') { stopLinuxDndWatcher(); syncMacosDndWatcher(); return }
+    if (activeChannel === 'web') { stopLinuxDndWatcher(); stopMacosDndWatcher(); return }
+    stopMacosDndWatcher()
     if (RESPECT_SYSTEM_DND && !dndWatcher) {
       const makeWatcher = typeof dndWatcherFactory === 'function' ? dndWatcherFactory : createDndWatcher
       dndWatcher = makeWatcher({
@@ -749,6 +943,7 @@ function syncDndWatcher() {
         powershellExe: POWERSHELL_EXE,
         scriptPath: DND_SCRIPT,
         intervalMs: 5000,
+        parentStartTimeUtc: getParentStartTimeUtcTicks(),
         // Add-Type 现场编译 C#：必须清掉 LIB/INCLUDE 等编译器库路径（历史根因）
         env: psEnv(),
         onState: applyDndState,
@@ -962,7 +1157,7 @@ const CONFIG_PATH = '/api/dsh-notify/config'
 const IDLE_PATH = '/api/dsh-notify/idle'
 // config POST 里会真正改动设置快照、需要落盘的字段（report-only 的 languageEffective 不在列）。
 // F15：放在模块级供「首个 await 前预约版本号」与「是否调用 persistSettings」共用同一份名单。
-const SETTING_FIELDS = ['enabled', 'types', 'typesMode', 'typesDelta', 'sounds', 'idleEnabled', 'idleMs', 'quietStart', 'quietEnd', 'approvalGraceMs', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'language', 'customSounds', 'historyEnabled', 'respectSystemDnd', 'mutedSessions', 'mutedAdd', 'mutedRemove']
+const SETTING_FIELDS = ['enabled', 'types', 'typesMode', 'typesDelta', 'sounds', 'idleEnabled', 'idleMs', 'quietStart', 'quietEnd', 'approvalGraceMs', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'mutedSessions', 'mutedAdd', 'mutedRemove']
 const clientDiag = [] // client 上报的诊断（ring buffer，最多 50 条）
 const FOCUS_FRESH_MS = 5 * 60 * 1000 // 上报超过 5 分钟视为陈旧，退化为 fail-open
 
@@ -1266,13 +1461,150 @@ function sanitizeForToast(text) {
   return s
 }
 
-// 完成任务的三元组：标题=状态，副标题=会话名，正文=回复摘要
-function formatCompletion(title, body) {
+function clampSoundVolume(value, fallback = 100) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.max(0, Math.min(100, Math.round(value)))
+}
+
+function isValidCustomAudioPath(p, { rejectTraversal = false } = {}) {
+  if (typeof p !== 'string' || p.length === 0 || p.length > 4096) return false
+  if (p.includes('://') || /[\u0000-\u001f\u007f*?"<>|]/.test(p)) return false
+  if (runtimePlatform === 'win32') {
+    if (p.startsWith('\\\\')) return false
+    if (!/^[A-Za-z]:[\\/][^\u0000-\u001f\u007f*?"<>|]+$/.test(p)) return false
+    if (rejectTraversal && p.split(/[\\/]/).includes('..')) return false
+    return true
+  }
+  if (!p.startsWith('/')) return false
+  if (p.split('/').includes('..')) return false
+  return true
+}
+
+function trimChunkTail(chunks, totalBytes, maxBytes = TOAST_STDERR_MAX_BYTES) {
+  let bytes = totalBytes
+  const cap = Number.isFinite(maxBytes) && maxBytes >= 1 ? Math.floor(maxBytes) : TOAST_STDERR_MAX_BYTES
+  while (bytes > cap && chunks.length > 0) {
+    const overflow = bytes - cap
+    const head = chunks[0]
+    if (head.length <= overflow) {
+      chunks.shift()
+      bytes -= head.length
+    } else {
+      // Copy slice so an oversized backing ArrayBuffer can be garbage-collected.
+      chunks[0] = Buffer.from(head.subarray(overflow))
+      bytes -= overflow
+    }
+  }
+  return bytes
+}
+
+function appendIidToActionUrl(url, iid) {
+  if (typeof url !== 'string' || !url.startsWith('dshnotify://act?')) return url
+  if (typeof iid !== 'string' || !IID_RE.test(iid)) return url
+  if (/[?&]iid=/.test(url)) return url
+  const next = url + '&iid=' + encodeURIComponent(iid)
+  return next.length <= 2048 ? next : url
+}
+
+function appendIidToActionsXml(xml, iid) {
+  if (typeof xml !== 'string' || !xml || typeof iid !== 'string' || !IID_RE.test(iid)) return xml
+  return xml.replace(/arguments="(dshnotify:\/\/act\?[^"]+)"/g, (whole, encodedUrl) => {
+    if (/(?:&amp;|\?)iid=/.test(encodedUrl)) return whole
+    const rawLen = encodedUrl.replace(/&amp;/g, '&').length
+    if (rawLen + 5 + iid.length > 2048) return whole
+    return 'arguments="' + encodedUrl + '&amp;iid=' + encodeURIComponent(iid) + '"'
+  })
+}
+
+function buildToastTagAndGroup(kind, sessionId, approvalKey) {
+  const safeKind = String(kind || 'info').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 24) || 'info'
+  let tag = safeKind
+  if (typeof sessionId === 'string' && sessionId) {
+    const seed = safeKind === 'approval' && typeof approvalKey === 'string' && approvalKey
+      ? sessionId + ':' + approvalKey
+      : sessionId
+    const hash = createHash('sha256').update(seed).digest('hex').slice(0, 16)
+    tag = safeKind + '-' + hash
+  }
+  return { tag: tag.slice(0, 64), group: TOAST_GROUP_DEFAULT }
+}
+
+function formatTurnDuration(durationMs) {
+  if (!Number.isFinite(durationMs) || durationMs < 1000) return ''
+  const sec = Math.floor(durationMs / 1000)
+  if (sec < 60) return sec + 's'
+  const min = Math.floor(sec / 60)
+  if (min < 60) {
+    const remSec = sec % 60
+    return remSec > 0 ? min + 'm ' + remSec + 's' : min + 'm'
+  }
+  const hrs = Math.floor(min / 60)
+  const remMin = min % 60
+  return remMin > 0 ? hrs + 'h ' + remMin + 'm' : hrs + 'h'
+}
+
+function formatToolDigest(tools) {
+  let entries = []
+  if (tools instanceof Map) entries = [...tools.entries()]
+  else if (tools && typeof tools === 'object' && !Array.isArray(tools)) entries = Object.entries(tools)
+  if (!entries.length) return ''
+  const clean = []
+  for (const [rawName, rawCount] of entries) {
+    const name = String(rawName || '').replace(/[\s\u0000-\u001f\u007f]+/g, '').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 24)
+    const count = Number(rawCount)
+    if (!name || !Number.isFinite(count) || count <= 0) continue
+    clean.push([name, Math.floor(count)])
+  }
+  if (!clean.length) return ''
+  clean.sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+  return clean.slice(0, 3).map(([name, count]) => (count > 1 ? name + ' ×' + count : name)).join(', ')
+}
+
+function buildCompletionMeta(stats, now = Date.now()) {
+  if (!stats || typeof stats !== 'object') return ''
+  const duration = Number.isFinite(stats.turnStartedAt) && now >= stats.turnStartedAt
+    ? formatTurnDuration(now - stats.turnStartedAt)
+    : (Number.isFinite(stats.durationMs) ? formatTurnDuration(stats.durationMs) : '')
+  const digest = stats.tools ? formatToolDigest(stats.tools) : ''
+  return [duration, digest].filter(Boolean).join(' · ')
+}
+
+function recordTurnTool(map, sid, toolName, now = Date.now()) {
+  if (!(map instanceof Map) || typeof sid !== 'string' || !sid) return
+  let rec = map.get(sid)
+  if (!rec) {
+    rec = { turnStartedAt: now, tools: new Map(), at: now }
+    map.set(sid, rec)
+  } else {
+    rec.at = now
+  }
+  const name = String(toolName || '').replace(/[\s\u0000-\u001f\u007f]+/g, '').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 24)
+  if (name) {
+    if (rec.tools.has(name)) rec.tools.set(name, rec.tools.get(name) + 1)
+    else if (rec.tools.size < TURN_STATS_MAX_TOOLS) rec.tools.set(name, 1)
+  }
+  pruneLedger(map, { now, maxAgeMs: TURN_STATS_TTL_MS, cap: TURN_STATS_CAP })
+}
+
+// 完成任务的三元组：标题=状态，副标题=会话名，正文=回复摘要（可选附加耗时/工具摘要）
+function formatCompletion(title, body, meta) {
+  const cleanBody = sanitizeForToast(body) || th(effectiveLanguage, 'host.completion.bodyFallback')
+  let metaText = ''
+  if (typeof meta === 'string') metaText = sanitizeForToast(meta)
+  else if (meta && typeof meta === 'object') {
+    const now = Number.isFinite(meta.now) ? meta.now : Date.now()
+    metaText = sanitizeForToast(buildCompletionMeta(meta, now))
+  }
+  let finalBody = cleanBody
+  if (metaText) {
+    const metaPart = sliceCodePoints(metaText, 48).trim()
+    if (metaPart) finalBody = sliceCodePoints(sanitizeForToast(metaPart + ' · ' + cleanBody), 140)
+  }
   return {
     kind: 'success',
     title: th(effectiveLanguage, 'host.completion.title', { title: String(title || 'DSH').slice(0, 40) }),
     subtitle: th(effectiveLanguage, 'host.completion.subtitle'),
-    body: sanitizeForToast(body) || th(effectiveLanguage, 'host.completion.bodyFallback'),
+    body: finalBody,
   }
 }
 
@@ -1359,7 +1691,11 @@ function formatIdle(sessionTitle) {
 // 三行 text（标题/副标题/正文）+ 可配置音效。
 // 🔴 故意不放 <image>：appLogoOverride 会变成正文大圆圈；鲸鱼改由 AUMID 身份链
 //    （纯路径 IconUri + 带 AUMID 属性的快捷方式 + 进程声明）显示在标题栏左侧小图标位。
-const TOAST_SCRIPT = `$ErrorActionPreference = 'Stop'
+const TOAST_SCRIPT = `param(
+  [string]$Tag = '',
+  [string]$Group = ''
+)
+$ErrorActionPreference = 'Stop'
 # 摘掉外部编译器的库路径：用户机器上 LIB/INCLUDE 可能指向已删除的 旧版 VC 目录，
 # 会让下面那步现场编译直接失败，整条通知脚本就中止了（真机根因，2026-11-29）。
 foreach ($v in 'LIB','INCLUDE','LIBPATH') { try { Remove-Item -Path ('Env:' + $v) -ErrorAction SilentlyContinue } catch { } }
@@ -1414,6 +1750,18 @@ $xml = @"
 $doc = New-Object Windows.Data.Xml.Dom.XmlDocument
 $doc.LoadXml($xml)
 $toast = New-Object Windows.UI.Notifications.ToastNotification($doc)
+$tagVal = if ($Tag) { $Tag } else { [string]$env:DSH_TOAST_TAG }
+$groupVal = if ($Group) { $Group } else { [string]$env:DSH_TOAST_GROUP }
+if ($tagVal) {
+  $tagSafe = [regex]::Replace($tagVal, '[^A-Za-z0-9._-]', '')
+  if ($tagSafe.Length -gt 64) { $tagSafe = $tagSafe.Substring(0, 64) }
+  if ($tagSafe) { try { $toast.Tag = $tagSafe } catch { } }
+}
+if ($groupVal) {
+  $groupSafe = [regex]::Replace($groupVal, '[^A-Za-z0-9._-]', '')
+  if ($groupSafe.Length -gt 64) { $groupSafe = $groupSafe.Substring(0, 64) }
+  if ($groupSafe) { try { $toast.Group = $groupSafe } catch { } }
+}
 # Tier-1 平台小件：重启后自动清除通知中心里的残留 toast（避免看到过期审批卡误点；1903+ 支持）
 try { $toast.ExpiresOnReboot = $true } catch { }
 $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid)
@@ -1459,6 +1807,211 @@ export function buildTtsText(formatted, locale) {
     .map((p) => (typeof p === 'string' ? p : ''))
     .filter(Boolean)
     .join(th(resolveLocale(locale, null) || effectiveLanguage, 'host.tts.joiner'))
+}
+
+// ── WS-2 跨平台投递路由（web 队列 / linux-freedesktop 原生）───────────────────
+function buildWebEventEntry(formatted, opts = {}) {
+  const sid = opts.sessionId
+  const { tag, group } = buildToastTagAndGroup(formatted.kind, sid, opts._approvalKey)
+  return {
+    kind: formatted.kind || 'success',
+    title: String(formatted.title ?? ''),
+    subtitle: String(formatted.subtitle ?? ''),
+    body: String(formatted.body ?? ''),
+    sessionId: typeof sid === 'string' ? sid : '',
+    tag: opts.tag || tag,
+    group: opts.group || group,
+    sticky: opts.sticky === true,
+    sound: audioFor(formatted.kind),
+    soundVolume: clampSoundVolume(opts.soundVolume !== undefined ? opts.soundVolume : SOUND_VOLUME),
+  }
+}
+
+function enqueueWebEvent(formatted, opts = {}) {
+  const entry = webEventQueue.push(buildWebEventEntry(formatted, opts))
+  lastDelivery = { at: Date.now(), kind: 'web', ok: true, code: 0, fallback: false, suppressed: false }
+  return { ok: true, channel: 'web', seq: entry.seq, event: entry }
+}
+
+async function deliverLinuxFreedesktop(formatted, opts = {}) {
+  const { tag, group } = buildToastTagAndGroup(formatted.kind, opts.sessionId, opts._approvalKey)
+  const customPath = typeof CUSTOM_SOUNDS[formatted.kind] === 'string' ? CUSTOM_SOUNDS[formatted.kind] : ''
+  const dndGated = isDndGated({ settingEnabled: RESPECT_SYSTEM_DND, dndState, kind: formatted.kind })
+  const sound = audioFor(formatted.kind)
+  const soundVolume = clampSoundVolume(opts.soundVolume !== undefined ? opts.soundVolume : SOUND_VOLUME)
+  let res = null
+  const mod = activeLinuxNotify() || await loadLinuxNotify()
+  if (!mod || typeof mod.deliverLinuxNotification !== 'function') {
+    res = { ok: false, unsupported: true, error: 'linux-backend-unavailable' }
+  } else {
+    try {
+      res = await mod.deliverLinuxNotification({
+        title: String(formatted.title ?? ''),
+        subtitle: String(formatted.subtitle ?? ''),
+        body: String(formatted.body ?? ''),
+        kind: formatted.kind,
+        sticky: opts.sticky === true,
+        tag: opts.tag || tag,
+        group: opts.group || group,
+        sound,
+        audioFile: customPath || undefined,
+        soundVolume,
+      })
+    } catch (e) {
+      res = { ok: false, error: String(e?.message || e).slice(0, 300), code: null }
+    }
+  }
+  if (res && res.unsupported === true) {
+    // Linux 后端不可用（unsupported）时无缝降级到 L1 Web 队列，并同步切换 activeChannel 供 /status 与 client 感知
+    activeChannel = 'web'
+    activeChannelInfo = { ...activeChannelInfo, channel: 'web', fallbackReason: res.error || 'linux-backend-unavailable' }
+    stopLinuxDndWatcher()
+    setSyntheticNonWinrtState('degraded')
+    const fallback = enqueueWebEvent(formatted, opts)
+    return { ...fallback, channel: 'linux-freedesktop', degraded: true }
+  }
+  const ok = res?.ok === true
+  const code = typeof res?.code === 'number' ? res.code : (ok ? 0 : null)
+  lastDelivery = {
+    at: Date.now(), kind: 'linux', ok, code,
+    backend: res?.backend || '', id: res?.id || '',
+    fallback: false, suppressed: false, timeout: Boolean(res?.timeout),
+    stderr: String(res?.stderrTail || res?.error || '').slice(0, 800),
+    error: String(res?.error || '').slice(0, 300),
+  }
+  const ttsWanted = TTS_ENABLED && !dndGated
+  const ttsText = ttsWanted ? buildTtsText(formatted) : ''
+  if (ok && ttsWanted && ttsText && typeof mod?.speakLinuxText === 'function') {
+    try {
+      const sp = mod.speakLinuxText({ text: ttsText, lang: effectiveLanguage, env: process.env })
+      if (sp && typeof sp.catch === 'function') sp.catch(() => { /* fail-open */ })
+    } catch { /* fail-open */ }
+  }
+  if (ok && customPath && !dndGated && !(ttsWanted && ttsText) && typeof mod?.playLinuxAudio === 'function') {
+    try {
+      const p = mod.playLinuxAudio({ audioFile: customPath, soundVolume })
+      if (p && typeof p.catch === 'function') p.catch(() => { /* fail-open */ })
+    } catch { /* fail-open */ }
+  }
+  return {
+    ok, channel: 'linux-freedesktop', backend: lastDelivery.backend, code,
+    ...(res?.timeout ? { timeout: true } : {}),
+    ...(res?.error ? { error: lastDelivery.error } : {}),
+  }
+}
+
+// Windows 音效名 → macOS 系统提示音（terminal-notifier -sound 白名单内）
+const MACOS_SOUND_NAMES = {
+  'Notification.Default': 'Glass',
+  'Notification.IM': 'Ping',
+  'Notification.Mail': 'Submarine',
+  'Notification.Reminder': 'Glass',
+  'Notification.LoopingCall': 'Glass',
+  'Notification.LoopingAlarm': 'Sosumi',
+  'Notification.LoopingAlarm2': 'Sosumi',
+  'Notification.LoopingCall2': 'Glass',
+  'None': '',
+}
+
+async function deliverMacosNative(formatted, opts = {}) {
+  const sid = opts.sessionId
+  const { tag, group } = buildToastTagAndGroup(formatted.kind, sid, opts._approvalKey)
+  const customPath = typeof CUSTOM_SOUNDS[formatted.kind] === 'string' ? CUSTOM_SOUNDS[formatted.kind] : ''
+  const dndGated = isDndGated({ settingEnabled: RESPECT_SYSTEM_DND, dndState, kind: formatted.kind })
+  const sound = audioFor(formatted.kind)
+  const soundVolume = clampSoundVolume(opts.soundVolume !== undefined ? opts.soundVolume : SOUND_VOLUME)
+  const mod = activeMacosNotify()
+
+  let clickUrl = ''
+  if (CLICK_ENABLED && typeof sid === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(sid)) {
+    try {
+      const navToken = navVerifier.issue()
+      if (navToken) {
+        clickUrl = 'dshnotify://act?op=open&t=' + encodeURIComponent(navToken) + '&k=' + encodeURIComponent(sid)
+        clickUrl = appendIidToActionUrl(clickUrl, currentActionInstanceId)
+      }
+    } catch { clickUrl = '' }
+  }
+
+  const ttsWanted = TTS_ENABLED && !dndGated
+  const ttsText = ttsWanted ? buildTtsText(formatted) : ''
+  const canSpeak = Boolean(ttsText && typeof mod?.speakMacosText === 'function')
+  const canPlayCustom = Boolean(customPath && !dndGated && !canSpeak && typeof mod?.playMacosAudio === 'function')
+  const soundName = (!canSpeak && !canPlayCustom) ? (MACOS_SOUND_NAMES[sound] || '') : ''
+
+  let res = null
+  if (!mod || typeof mod.deliverMacosNotification !== 'function') {
+    res = { ok: false, unsupported: true, error: 'macos-backend-unavailable' }
+  } else {
+    try {
+      res = await mod.deliverMacosNotification({
+        title: String(formatted.title ?? ''),
+        subtitle: String(formatted.subtitle ?? ''),
+        body: String(formatted.body ?? ''),
+        kind: formatted.kind,
+        soundName,
+        tag: opts.tag || tag,
+        group: opts.group || group,
+        clickUrl,
+        env: process.env,
+      })
+    } catch (e) {
+      res = { ok: false, error: String(e?.message || e).slice(0, 300), code: null }
+    }
+  }
+  if (res && res.unsupported === true) {
+    // macOS 后端不可用（unsupported）时无缝降级到 L1 Web 队列，并同步切换 activeChannel 供 /status 与 client 感知
+    activeChannel = 'web'
+    activeChannelInfo = { ...activeChannelInfo, channel: 'web', fallbackReason: res.error || 'macos-backend-unavailable' }
+    stopMacosDndWatcher()
+    setSyntheticNonWinrtState('degraded')
+    const fallback = enqueueWebEvent(formatted, opts)
+    return { ...fallback, channel: 'macos-native', degraded: true }
+  }
+  const ok = res?.ok === true
+  const code = typeof res?.code === 'number' ? res.code : (ok ? 0 : null)
+  lastDelivery = {
+    at: Date.now(), kind: 'macos', ok, code,
+    backend: res?.backend || '', id: res?.id || '',
+    fallback: false, suppressed: false, timeout: Boolean(res?.timeout),
+    stderr: String(res?.stderrTail || res?.error || '').slice(0, 800),
+    error: String(res?.error || '').slice(0, 300),
+  }
+  if (ok && canSpeak) {
+    try {
+      const sp = mod.speakMacosText({ text: ttsText, voice: TTS_VOICE || '', env: process.env })
+      if (sp && typeof sp.catch === 'function') sp.catch(() => { /* fail-open */ })
+    } catch { /* fail-open */ }
+  } else if (ok && canPlayCustom) {
+    try {
+      const p = mod.playMacosAudio({ audioFile: customPath, soundVolume, env: process.env })
+      if (p && typeof p.catch === 'function') p.catch(() => { /* fail-open */ })
+    } catch { /* fail-open */ }
+  }
+  return {
+    ok, channel: 'macos-native', backend: lastDelivery.backend, code,
+    ...(res?.timeout ? { timeout: true } : {}),
+    ...(res?.error ? { error: lastDelivery.error } : {}),
+  }
+}
+
+async function deliverCrossPlatform(formatted, opts = {}) {
+  if (activeChannel === 'web') return enqueueWebEvent(formatted, opts)
+  if (activeChannel === 'linux-freedesktop') {
+    // 测试可注入 hooks.linuxNotify（纯内存替身）时照常验证调用；真实后端在 NO_TOAST 下不触碰系统。
+    if (process.env.DSH_NOTIFICATION_NO_TOAST === '1' && !linuxNotifyHook) {
+      return { ok: false, skipped: true, channel: 'linux-freedesktop' }
+    }
+    return deliverLinuxFreedesktop(formatted, opts)
+  }
+  if (activeChannel === 'macos-native') {
+    // 测试可注入 hooks.macosNotify（纯内存替身）时照常验证调用；真实后端在 NO_TOAST 下不触碰系统。
+    if (process.env.DSH_NOTIFICATION_NO_TOAST === '1' && !macosNotifyHook) {
+      return { ok: false, skipped: true, channel: 'macos-native' }
+    }
+    return deliverMacosNative(formatted, opts)
+  }
+  return null
 }
 
 // 统一投递入口：类型白名单过滤 + per-event 音效。三处通知共用。
@@ -1556,12 +2109,18 @@ async function deliverTyped(formatted, opts = {}) {
     const navToken = navVerifier.issue()
     if (navToken) {
       rest.launch = 'dshnotify://act?op=open&t=' + encodeURIComponent(navToken) + '&k=' + encodeURIComponent(sid)
+      rest.launch = appendIidToActionUrl(rest.launch, currentActionInstanceId)
     }
+  } else if (rest.launch) {
+    rest.launch = appendIidToActionUrl(rest.launch, currentActionInstanceId)
   }
   let resolvedActions = actionsXml || ''
   // 暂停按钮默认关；审批通知若显式传了"回到 DSH"按钮则以显式值为准（避免超过 5 个按钮）。
   if (!resolvedActions && PAUSE_BUTTONS) {
     try { resolvedActions = formatActionXml(buildToastActions({ token: actionVerifier.issue() })) } catch { /* fail-open */ }
+  }
+  if (resolvedActions && currentActionInstanceId) {
+    resolvedActions = appendIidToActionsXml(resolvedActions, currentActionInstanceId)
   }
   // 历史：只记录固定人话模板的结果，禁止把模型/用户原文、token、凭据写进文件。
   const historyTs = Date.now()
@@ -1579,6 +2138,22 @@ async function deliverTyped(formatted, opts = {}) {
         if (!ok) actionDiag('history add failed (dropped): kind=' + formatted.kind + ' readFailed=' + String(historyStore.readFailed))
       }).catch(() => { /* ignore */ })
     } catch { /* fail-open */ }
+  }
+  // WS-2：非 winrt 通道走各自路由，绝不落入 Windows toast / PowerShell 音频分支。
+  if (activeChannel !== 'winrt') {
+    const crossResult = await deliverCrossPlatform(formatted, opts)
+    if (crossResult && crossResult.aborted) return crossResult
+    auditLine(formatted.kind, sid, crossResult?.ok ? 'delivered' : crossResult?.timeout ? 'timeout' : crossResult?.skipped ? 'skipped' : 'failed',
+      crossResult && crossResult.code != null ? 'code=' + crossResult.code : undefined)
+    if (HISTORY_ENABLED && process.env.DSH_NOTIFICATION_NO_TOAST !== '1' && crossResult) {
+      const historyResult = crossResult.ok ? 'delivered' : crossResult.timeout ? 'timeout' : 'failed'
+      void historyStore.updateResult({
+        ts: historyTs,
+        kind: formatted.kind,
+        sessionId: typeof sid === 'string' ? sid : undefined,
+      }, historyResult).catch(() => { /* fail-open */ })
+    }
+    return crossResult
   }
   // 外部音/TTS 与 toast 同源会双响：启用任一就把 toast 音设为静音，由旁路脚本发声。
   // 🔴 复查 P2：脚本文件缺失时不能把 toast 也静音（否则通知完全无声）。
@@ -1628,9 +2203,13 @@ async function deliverTyped(formatted, opts = {}) {
   if (loopPath && canPlayFile && !customPath && process.env.DSH_NOTIFICATION_NO_TOAST !== '1') {
     actionDiag('loop sound fallback: ' + selectedSound + ' -> ' + loopPath)
   }
+  const { tag: toastTag, group: toastGroup } = buildToastTagAndGroup(formatted.kind, sid, opts._approvalKey)
   const deliverResult = await deliver(formatted.title, formatted.subtitle, formatted.body, {
     audio: (canPlayFile || speakReady) ? 'None' : selectedSound,
     ...rest,
+    tag: rest.tag || toastTag,
+    group: rest.group || toastGroup,
+    volume: rest.volume !== undefined ? rest.volume : SOUND_VOLUME,
     actionsXml: resolvedActions,
     // 只有校验通过才把旁路交给播放脚本（旧接法校验不过也 spawn 一次注定失败的播放）；
     // toast 被静音时带上 fallbackAudio，旁路真的播失败就用默认音效重投一条（见 deliver）。
@@ -2027,8 +2606,9 @@ function pumpAudioQueue() {
   }
   let child
   try {
+    const scriptArgs = Array.isArray(job.args) ? job.args : []
     child = spawn(POWERSHELL_EXE, [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', job.script,
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', job.script, ...scriptArgs,
     ], { stdio: 'ignore', windowsHide: true, env: psEnv(job.extra) })
   } catch (e) {
     diag('external audio FAILED: ' + (e?.message || String(e)))
@@ -2075,8 +2655,9 @@ function spawnExternalAudio(opts, onFail) {
   const jobs = []
   if (policy.playFile) {
     if (existsSync(PLAY_FILE_SCRIPT)) {
+      const vol = Math.max(0, Math.min(1, clampSoundVolume(opts.volume !== undefined ? opts.volume : SOUND_VOLUME) / 100))
       actionDiag('custom audio spawn: ' + String(opts.audioFile).slice(0, 120))
-      jobs.push([PLAY_FILE_SCRIPT, { DSH_NOTIFICATION_AUDIO_FILE: opts.audioFile }])
+      jobs.push([PLAY_FILE_SCRIPT, { DSH_NOTIFICATION_AUDIO_FILE: opts.audioFile }, ['-Volume', String(vol)]])
     } else {
       // 死角审查 TOCTOU：投递时脚本还在、spawn 时被删——toast 已静音，必须触发默认音重投
       actionDiag('custom audio script missing at spawn, keeping toast sound via fallback')
@@ -2094,13 +2675,13 @@ function spawnExternalAudio(opts, onFail) {
       notifyFail('speak script missing')
     }
   }
-  for (const [script, extra] of jobs) {
+  for (const [script, extra, args] of jobs) {
     if (audioJobQueue.length >= 4) {
       actionDiag('external audio dropped: queue full')
       notifyFail('queue full')
       continue
     }
-    audioJobQueue.push({ script, extra, notifyFail })
+    audioJobQueue.push({ script, extra, args, notifyFail })
   }
   if (jobs.length) pumpAudioQueue()
 }
@@ -2210,10 +2791,16 @@ async function runToastScript(scriptText, env) {
       },
     )
     const stderrChunks = []
+    let stderrBytes = 0
     try {
-      // 与 runPsFile 同一手法：先累积原始 Buffer，进程结束后一次 decode。
+      // 与 runPsFile 同一手法：先累积原始 Buffer，进程结束后一次 decode，并限制尾部 <=16 KB 防内存无限增长。
       // 按 chunk 单独 decode 会把跨 chunk 的 GBK/UTF-8 多字节字符劈成替换符。
-      child.stderr.on('data', (d) => { stderrChunks.push(Buffer.isBuffer(d) ? d : Buffer.from(String(d))) })
+      child.stderr.on('data', (d) => {
+        const buf = Buffer.isBuffer(d) ? d : Buffer.from(String(d))
+        if (!buf.length) return
+        stderrChunks.push(buf)
+        stderrBytes = trimChunkTail(stderrChunks, stderrBytes + buf.length, TOAST_STDERR_MAX_BYTES)
+      })
     } catch { /* ignore */ }
     const result = await new Promise((resolve) => {
       // 超时必须杀掉子进程：否则 PowerShell 与临时脚本会一直挂着（C1-1）
@@ -2250,6 +2837,10 @@ async function deliver(title, subtitle, body, opts = {}) {
   title = xmlSafe(title)
   subtitle = xmlSafe(subtitle)
   body = xmlSafe(body)
+  // WS-2：非 winrt 通道直接路由（绝不触碰 Windows toast / PowerShell）。
+  if (activeChannel !== 'winrt') {
+    return deliverCrossPlatform({ kind: opts.kind || 'success', title, subtitle, body }, opts)
+  }
   const audio = opts.audio || 'Notification.IM'
   const actionsXml = opts.actionsXml || '' // 已由调用方生成并转义；空串=无按钮
   // 测试开关：设 DSH_NOTIFICATION_NO_TOAST=1 时跳过 spawn（避免测试时真弹窗污染）
@@ -2268,6 +2859,8 @@ async function deliver(title, subtitle, body, opts = {}) {
     DSH_TOAST_CLICK: CLICK_ENABLED ? '1' : '0',
     DSH_TOAST_LAUNCH: opts.launch || 'dsh://open',
     DSH_TOAST_STICKY: opts.sticky ? '1' : '0',
+    ...(opts.tag ? { DSH_TOAST_TAG: String(opts.tag).slice(0, 64) } : {}),
+    ...(opts.group ? { DSH_TOAST_GROUP: String(opts.group).slice(0, 64) } : {}),
     // 关闭时连变量都不写入，保证默认态 env 与改动前一致
     ...(actionsXml ? { DSH_TOAST_ACTIONS: toUnicodeEscapes(actionsXml) } : {}),
   })
@@ -2398,6 +2991,11 @@ function applyIdentityOverride(picked) {
 
 // 解析一次身份。失败不抛：通知逻辑必须 fail-open（退到自己的 AUMID，反正旧路径还在）。
 async function resolveIdentity(trigger = 'startup') {
+  if (activeChannel !== 'winrt') {
+    identity = { mode: 'none', aumid: null, source: '', zeroWrites: true, matched: 'non-winrt' }
+    identityResolvedAt = Date.now()
+    return identity
+  }
   const started = Date.now()
   let picked = null
   try {
@@ -2438,6 +3036,7 @@ async function resolveIdentity(trigger = 'startup') {
 // 初始形态并清掉旧的 identityReady promise，走下面既有的 resolveIdentity 路径
 // （含 3s race 上限不变）。探针成功选出的 own/host/none 永不重探（纯函数判定）。
 async function ensureIdentity() {
+  if (activeChannel !== 'winrt') return identity
   if (shouldReprobeIdentity({ mode: identity.mode, matched: identity.matched, resolvedAt: identityResolvedAt, now: Date.now() })) {
     identity = { mode: 'unknown', aumid: OWN_AUMID, source: '', zeroWrites: false, matched: 'none' }
     identityReady = null
@@ -2534,7 +3133,7 @@ const PS_ENV_ALLOWLIST = Object.freeze([
   'SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'LOCALAPPDATA', 'APPDATA', 'ProgramData',
   'USERPROFILE', 'PATHEXT', 'COMSPEC', 'PROCESSOR_ARCHITECTURE', 'SESSIONNAME', 'USERNAME',
   'USERDOMAIN', 'SystemDrive', 'HOMEDRIVE', 'HOMEPATH', 'NUMBER_OF_PROCESSORS', 'OS',
-  'DSH_NOTIFICATION_NO_TOAST', 'DSH_NOTIFICATION_NO_AUTOREG', 'DSH_NOTIFICATION_STATE_DIR',
+  'DSH_NOTIFICATION_NO_TOAST', 'DSH_NOTIFICATION_NO_AUTOREG', 'DSH_NOTIFICATION_STATE_DIR', 'DSH_NOTIFICATION_CHANNEL',
 ])
 const PS_ENV_STRIP = Object.freeze(['LIB', 'INCLUDE', 'LIBPATH', 'CL', '_CL_'])
 function psEnv(extra = {}) {
@@ -2730,6 +3329,7 @@ function runRegCommand(args, timeoutMs = 8000) {
 async function applyRegFix(mode) {
   // 测试模式绝不写注册表（否则跑一次测试就改了本机真实配置）
   if (process.env.DSH_NOTIFICATION_NO_TOAST === '1') return { ok: [], failed: [], skipped: true }
+  if (activeChannel !== 'winrt') return { ok: [], failed: [], skipped: true }
   // 宿主身份时绝不写"本应用"那一条：那会改到 DSH 自己的通知开关（独立复核 P0）。
   const cmds = buildRegCommands(mode, { aumid: activeAumid(), includeApp: identity.mode !== 'host' })
   const ok = []
@@ -2840,6 +3440,7 @@ async function ensureNotificationReady(trigger) {
 }
 
 async function runSelfCheck(trigger) {
+  if (activeChannel !== 'winrt') { setSyntheticNonWinrtState(trigger); return selfState }
   const epoch = applyEpoch
   // 身份先定下来：探针、投递、注册决策全部依赖"当前用的是哪个 AUMID"。
   await ensureIdentity()
@@ -3017,8 +3618,7 @@ async function runSelfCheck(trigger) {
 // DSH_NOTIFICATION_STATE_DIR 让测试与排障把状态挪走而不必重定向 LOCALAPPDATA ——
 // 重定向 LOCALAPPDATA 会让 Get-StartApps 返回错误的用户应用列表（实测 308 → 51），
 // 进而把通知身份误判成"没注册"。
-const STATE_DIR = process.env.DSH_NOTIFICATION_STATE_DIR ||
-  join(process.env.LOCALAPPDATA || process.env.TEMP || process.cwd(), 'dsh-notification')
+const STATE_DIR = resolveStateDir(process.env, process.platform)
 const FIRST_RUN_FILE = join(STATE_DIR, 'first-run.json')
 
 function readFirstRun() {
@@ -3065,6 +3665,7 @@ export function shouldRunSetupAgain(marker, { enabled = true, noToast = false, n
 // 本进程内只尝试一次，失败留给下一次启动。
 let firstRunAttemptedThisProcess = false
 async function firstRunSetup() {
+  if (activeChannel !== 'winrt') return
   const epoch = applyEpoch
   const marker = readFirstRun()
   const noToast = process.env.DSH_NOTIFICATION_NO_TOAST === '1'
@@ -3144,9 +3745,15 @@ async function firstRunSetup() {
 function selfCheckPayload() {
   const state = selfState?.state || null
   const repair = selfState?.repair || { done: [] }
-  const desc = describeSelfCheck(state || {}, repair, effectiveLanguage)
-  const plan = decideRepairs(state || {})
-  const health = evaluateHealth({ probe: state, psOk, lastDelivery, failStreak, enabled, install: readFirstRun(), dndUnknown: dndUnknownForHealth({ settingEnabled: RESPECT_SYSTEM_DND, state: dndState }) }, effectiveLanguage)
+  const plan = activeChannel === 'winrt' ? decideRepairs(state || {}) : { actionable: false }
+  const health = evaluateHealth({
+    probe: state, psOk, lastDelivery, failStreak, enabled, install: readFirstRun(),
+    dndUnknown: dndUnknownForHealth({ settingEnabled: RESPECT_SYSTEM_DND, state: dndState }),
+    channel: activeChannel, platform: runtimePlatform, linuxEnv, macosEnv,
+  }, effectiveLanguage)
+  const desc = activeChannel === 'winrt'
+    ? describeSelfCheck(state || {}, repair, effectiveLanguage)
+    : { ok: health.level === 'ok', level: health.level, text: health.title, hint: health.hint }
   // 2026-11-29：用宿主身份时，"本应用通知/横幅被关掉"动的是 **DSH 自己的**设置。
   // 我们不替用户改别人的应用条目 —— 把动作换成"打开 Windows 设置"，并说清楚原因。
   // 否则界面会给一个点了也不动的「自动修复」按钮（独立审查指出的坑）。
@@ -3194,6 +3801,14 @@ function selfCheckPayload() {
     protocolOk: Boolean(state?.protocolOk),
     error: localizeProbeError(state?.error, effectiveLanguage) || null,
     autoRegister: AUTOREG,
+    // WS-2：跨平台通道与平台信息（严格新增字段，旧 client 忽略不坏）
+    platform: runtimePlatform,
+    channel: activeChannel,
+    channelFallbackReason: activeChannelInfo.fallbackReason || null,
+    ...(runtimePlatform === 'linux' || activeChannel === 'linux-freedesktop' ? { linuxEnv } : {}),
+    ...(runtimePlatform === 'darwin' || activeChannel === 'macos-native' ? { macosEnv } : {}),
+    pickerAvailable: pickerAvailableNow(),
+    ttsAvailable: ttsAvailableNow(),
     // 身份披露（2026-11-29）：用的是 DSH 自带身份还是自己注册的，以及有没有改动系统。
     // client 的安装卡片与状态行据此显示"没有改动你的系统设置"。
     identity: {
@@ -3224,6 +3839,7 @@ function selfCheckPayload() {
             profile: dndState.profile,
             source: dndState.source,
             at: dndState.at,
+            ...(dndState.crossCheck ? { crossCheck: dndState.crossCheck } : {}),
           },
         }
       : {}),
@@ -3259,6 +3875,52 @@ export function apply(ctx, hooks = {}) {
   // task-27：测试注入只读 /test 探针与语音枚举结果；生产不传时走真实实现
   testProbeOverride = hooks && typeof hooks.probeNotificationState === 'function' ? hooks.probeNotificationState : null
   voiceListRunnerOverride = hooks && typeof hooks.runSpeakList === 'function' ? hooks.runSpeakList : null
+  pickAudioOverride = hooks && typeof hooks.pickAudio === 'function' ? hooks.pickAudio : null
+  linuxNotifyHook = hooks && hooks.linuxNotify && typeof hooks.linuxNotify === 'object' ? hooks.linuxNotify : null
+  macosNotifyHook = hooks && hooks.macosNotify && typeof hooks.macosNotify === 'object' ? hooks.macosNotify : null
+  spawnOverride = hooks && typeof hooks.spawn === 'function' ? hooks.spawn : null
+  // WS-2：平台 / 通道确定性注入（生产取真实平台与 DSH_NOTIFICATION_CHANNEL）
+  runtimePlatform = hooks && typeof hooks.platform === 'string' && hooks.platform ? hooks.platform : process.platform
+  const channelOverride = hooks && typeof hooks.channel === 'string' && hooks.channel ? hooks.channel : null
+  stopLinuxDndWatcher()
+  stopMacosDndWatcher()
+  linuxEnv = null
+  macosEnv = null
+  let linuxAvailable = false
+  if (runtimePlatform === 'linux') {
+    const probeMod = linuxNotifyHook || defaultLinuxNotify
+    if (probeMod && typeof probeMod.detectLinuxEnv === 'function') {
+      try { linuxEnv = probeMod.detectLinuxEnv({ env: process.env }) || null } catch { linuxEnv = null }
+      if (linuxEnv && typeof linuxEnv === 'object') {
+        const busOk = linuxEnv.hasSessionBus !== false
+        const backendOk = Boolean(linuxEnv.backend) && linuxEnv.backend !== 'none'
+        linuxAvailable = busOk && backendOk
+      } else {
+        linuxAvailable = Boolean(linuxNotifyHook)
+      }
+    } else {
+      linuxAvailable = Boolean(linuxNotifyHook)
+    }
+  }
+  let macosAvailable = false
+  if (runtimePlatform === 'darwin' || macosNotifyHook) {
+    const probeMod = macosNotifyHook || defaultMacosNotify
+    if (probeMod && typeof probeMod.detectMacosEnv === 'function') {
+      try { macosEnv = probeMod.detectMacosEnv({ env: process.env }) || null } catch { macosEnv = null }
+      macosAvailable = Boolean(macosEnv && macosEnv.available === true)
+      if (!macosAvailable && macosNotifyHook && !macosEnv && typeof macosNotifyHook.deliverMacosNotification === 'function') {
+        macosAvailable = true
+      }
+    } else {
+      macosAvailable = Boolean(macosNotifyHook && typeof macosNotifyHook.deliverMacosNotification === 'function')
+    }
+  }
+  activeChannelInfo = resolveChannel({ platform: runtimePlatform, env: process.env, linuxAvailable, macosAvailable })
+  if (channelOverride) {
+    activeChannelInfo = resolveChannel({ platform: runtimePlatform, env: { ...process.env, DSH_NOTIFICATION_CHANNEL: channelOverride }, linuxAvailable, macosAvailable })
+  }
+  activeChannel = activeChannelInfo.channel
+  webEventQueue = createWebEventQueue()
   applyDisposed = false
   applyEpoch += 1
   rotatePluginLogs()
@@ -3311,11 +3973,54 @@ export function apply(ctx, hooks = {}) {
   // 启动即自检：缺通知身份 / 缺协议就自动补，用户不用先问"怎么开始用"。
   // 2026-11-29：先解析"用哪个通知身份"——优先复用 DSH 自带的身份（零写入、零编译）。
   // 异步、不阻塞加载；失败只写日志，绝不抛进 cordis fiber。
-  identityReady = resolveIdentity('startup')
-  startupReady = identityReady
-    .then(() => (disposed ? undefined : ensureNotificationReady('startup')))
-    .then(() => (disposed ? undefined : firstRunSetup()))
-    .catch((e) => { diag('selfcheck failed: ' + (e?.message || e)) })
+  // WS-2：非 winrt 通道绝不解析 Windows 身份 / 跑 PowerShell 自检 / 首启弹 toast / 起 Windows DND watcher。
+  const initCrossPlatform = async () => {
+    if (disposed) return
+    if (activeChannel === 'web') { setSyntheticNonWinrtState('startup'); return }
+    if (activeChannel === 'linux-freedesktop') {
+      const mod = await loadLinuxNotify()
+      if (disposed) return
+      if (!mod || typeof mod.deliverLinuxNotification !== 'function') {
+        activeChannel = 'web'
+        activeChannelInfo = { ...activeChannelInfo, channel: 'web', fallbackReason: 'linux-backend-unavailable' }
+        setSyntheticNonWinrtState('startup')
+        return
+      }
+      if (!linuxEnv && typeof mod.detectLinuxEnv === 'function') {
+        try { linuxEnv = mod.detectLinuxEnv({ env: process.env }) || null } catch { linuxEnv = null }
+      }
+      setSyntheticNonWinrtState('startup')
+      syncDndWatcher()
+      return
+    }
+    if (activeChannel === 'macos-native') {
+      const mod = activeMacosNotify()
+      if (!mod || typeof mod.deliverMacosNotification !== 'function') {
+        activeChannel = 'web'
+        activeChannelInfo = { ...activeChannelInfo, channel: 'web', fallbackReason: 'macos-backend-unavailable' }
+        setSyntheticNonWinrtState('startup')
+        return
+      }
+      if (!macosEnv && typeof mod.detectMacosEnv === 'function') {
+        try { macosEnv = mod.detectMacosEnv({ env: process.env }) || null } catch { macosEnv = null }
+      }
+      setSyntheticNonWinrtState('startup')
+      syncDndWatcher()
+    }
+  }
+  if (activeChannel === 'winrt') {
+    identityReady = resolveIdentity('startup')
+    startupReady = identityReady
+      .then(() => (disposed ? undefined : ensureNotificationReady('startup')))
+      .then(() => (disposed ? undefined : firstRunSetup()))
+      .catch((e) => { diag('selfcheck failed: ' + (e?.message || e)) })
+  } else {
+    identity = { mode: 'none', aumid: null, source: '', zeroWrites: true, matched: 'non-winrt' }
+    identityResolvedAt = Date.now()
+    identityReady = Promise.resolve(identity)
+    setSyntheticNonWinrtState('startup')
+    startupReady = initCrossPlatform().catch((e) => { diag('cross-platform init failed: ' + (e?.message || e)) })
+  }
   void startupReady
   // 启动时加载持久化设置：文件不存在/损坏时用 env 当前值作基线（对抗审查 P0 修复）。
   const envBaseline = {
@@ -3336,6 +4041,7 @@ export function apply(ctx, hooks = {}) {
     ttsEnabled: TTS_ENABLED,
     ttsVoice: TTS_VOICE,
     customSounds: { ...CUSTOM_SOUNDS },
+    soundVolume: SOUND_VOLUME,
     historyEnabled: HISTORY_ENABLED,
     mutedSessions: MUTED_SESSIONS.slice(),
     respectSystemDnd: RESPECT_SYSTEM_DND,
@@ -3376,6 +4082,7 @@ export function apply(ctx, hooks = {}) {
         if (useDisk('ttsEnabled') && typeof s.ttsEnabled === 'boolean') TTS_ENABLED = s.ttsEnabled
         if (useDisk('ttsVoice') && typeof s.ttsVoice === 'string') TTS_VOICE = s.ttsVoice
         if (useDisk('customSounds') && s.customSounds && typeof s.customSounds === 'object') CUSTOM_SOUNDS = { ...s.customSounds }
+        if (useDisk('soundVolume') && typeof s.soundVolume === 'number' && Number.isFinite(s.soundVolume)) SOUND_VOLUME = clampSoundVolume(s.soundVolume)
         if (useDisk('historyEnabled') && typeof s.historyEnabled === 'boolean') HISTORY_ENABLED = s.historyEnabled
         // 🔔 免打扰会话从磁盘恢复（load 以 envBaseline 为基线，文件缺失时保留 env 初值）
         if (useDisk('mutedSessions') && Array.isArray(s.mutedSessions)) MUTED_SESSIONS = normalizeMutedSessions(s.mutedSessions, false)
@@ -3584,6 +4291,7 @@ export function apply(ctx, hooks = {}) {
   const actionFile = actionFilePath({ temp: process.env.TEMP || process.cwd() })
   // 本实例的动作文件归属 id：带 iid 的动作只由写它的实例处理，其它实例跳过且不删文件。
   const actionInstanceId = randomUUID()
+  currentActionInstanceId = actionInstanceId
   let lastActionHash = ''
   let actionWatcherDispose = null
   // 批准动作的 binding 字段不在 pause-actions 的归一化里，单独严格解析。
@@ -3964,6 +4672,7 @@ export function apply(ctx, hooks = {}) {
             clickEnabled: CLICK_ENABLED, pauseButtons: PAUSE_BUTTONS, approvalButtons: APPROVAL_BUTTONS,
             approveEnabled: APPROVE_ENABLED,
             ttsEnabled: TTS_ENABLED, ttsVoice: TTS_VOICE, customSounds: { ...CUSTOM_SOUNDS },
+            soundVolume: SOUND_VOLUME,
             historyEnabled: HISTORY_ENABLED, mutedSessions: [...MUTED_SESSIONS],
             respectSystemDnd: RESPECT_SYSTEM_DND, language: LANGUAGE_SETTING,
             // 并发版本号（F15）：client 每次 POST 带回它看到的 rev；不匹配即 409，不让旧视图的差量覆盖新值。
@@ -4101,12 +4810,12 @@ export function apply(ctx, hooks = {}) {
                 if (typeof p !== 'string') continue
                 if (p.length === 0) { delete next[k]; continue }
                 // 允许中文路径；只挡控制字符、URL、通配符、UNC、引号，并要求绝对路径
-                if (p.length <= 4096
-                  && !p.includes('://') && !p.startsWith('\\\\')
-                  && !/[\u0000-\u001f\u007f*?"<>|]/.test(p)
-                  && /^[A-Za-z]:[\\\/][^\u0000-\u001f*?"<>|]+$/.test(p)) next[k] = p
+                if (isValidCustomAudioPath(p)) next[k] = p
               }
               CUSTOM_SOUNDS = next
+            }
+            if (typeof body.soundVolume === 'number' && Number.isFinite(body.soundVolume)) {
+              SOUND_VOLUME = clampSoundVolume(body.soundVolume)
             }
             if (typeof body.historyEnabled === 'boolean') HISTORY_ENABLED = body.historyEnabled
             // B5 系统免打扰：默认关；只接受 boolean（坏值丢弃 = 保持当前值，绝不因坏值变成开）
@@ -4170,6 +4879,76 @@ export function apply(ctx, hooks = {}) {
         const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        // WS-2：非 winrt 通道的测试通知完全不触碰 PowerShell / Windows 身份探针。
+        if (activeChannel !== 'winrt') {
+          const sendJson = (status, obj) => {
+            res.statusCode = status
+            res.setHeader('content-type', 'application/json')
+            res.end(JSON.stringify(obj))
+          }
+          const testFormatted = formatCompletion(th(effectiveLanguage, 'host.test.title'), th(effectiveLanguage, 'host.test.body'))
+          if (!enabled) {
+            sendJson(200, {
+              ok: true, delivered: false, channel: activeChannel, platform: runtimePlatform,
+              note: th(effectiveLanguage, 'host.test.noteDisabled'),
+              clickEnabled: CLICK_ENABLED, check: selfCheckPayload(),
+            })
+            return
+          }
+          if (activeChannel === 'web') {
+            enqueueWebEvent(testFormatted, { skipTypeFilter: true, tag: 'test' })
+            sendJson(200, {
+              ok: true, delivered: true, channel: 'web', platform: runtimePlatform,
+              note: th(effectiveLanguage, 'host.test.webQueued'),
+              clickEnabled: CLICK_ENABLED, check: selfCheckPayload(),
+            })
+            return
+          }
+          if (activeChannel === 'linux-freedesktop') {
+            if (process.env.DSH_NOTIFICATION_NO_TOAST === '1' && !linuxNotifyHook) {
+              sendJson(200, {
+                ok: true, delivered: false, channel: 'linux-freedesktop', platform: runtimePlatform,
+                note: th(effectiveLanguage, 'host.test.noteNoToast'),
+                clickEnabled: CLICK_ENABLED, check: selfCheckPayload(),
+              })
+              return
+            }
+            const result = await deliverLinuxFreedesktop(testFormatted, { skipTypeFilter: true })
+            const delivered = Boolean(result && (result.ok || result.degraded))
+            const note = result && result.degraded
+              ? th(effectiveLanguage, 'host.test.webQueued')
+              : delivered
+                ? th(effectiveLanguage, 'host.test.linuxSent')
+                : th(effectiveLanguage, 'host.test.linuxFailed', { reason: String((result && (result.error || result.code)) || 'unknown').slice(0, 160) })
+            sendJson(200, {
+              ok: delivered, delivered, channel: 'linux-freedesktop', platform: runtimePlatform,
+              note, clickEnabled: CLICK_ENABLED, check: selfCheckPayload(),
+            })
+            return
+          }
+          if (activeChannel === 'macos-native') {
+            if (process.env.DSH_NOTIFICATION_NO_TOAST === '1' && !macosNotifyHook) {
+              sendJson(200, {
+                ok: true, delivered: false, channel: 'macos-native', platform: runtimePlatform,
+                note: th(effectiveLanguage, 'host.test.noteNoToast'),
+                clickEnabled: CLICK_ENABLED, check: selfCheckPayload(),
+              })
+              return
+            }
+            const result = await deliverMacosNative(testFormatted, { skipTypeFilter: true })
+            const delivered = Boolean(result && (result.ok || result.degraded))
+            const note = result && result.degraded
+              ? th(effectiveLanguage, 'host.test.webQueued')
+              : delivered
+                ? th(effectiveLanguage, 'host.test.macosSent')
+                : th(effectiveLanguage, 'host.test.macosFailed', { reason: String((result && (result.error || result.code)) || 'unknown').slice(0, 160) })
+            sendJson(200, {
+              ok: delivered, delivered, channel: 'macos-native', platform: runtimePlatform,
+              note, clickEnabled: CLICK_ENABLED, check: selfCheckPayload(),
+            })
+            return
+          }
+        }
         // 🔴 /test 对**系统配置**只读（2026-11-30 修）：旧版这里先跑一次"缺什么补什么"的自检，
         // 身份缺失时会建快捷方式/写注册表 —— 用户点「发送」却看到系统被改、顶栏写「修复中…」就是这么来的。
         // 现在只做只读探针（notify-state.ps1 只读），用它刷新 selfState 缓存，再决定"发不发、为什么没发"。
@@ -4311,7 +5090,7 @@ export function apply(ctx, hooks = {}) {
         let effectiveTtl = SELF_TTL_MS
         if (selfState) {
           try {
-            const h = evaluateHealth({ probe: selfState.state || null, psOk, lastDelivery, failStreak, enabled, install: readFirstRun(), dndUnknown: dndUnknownForHealth({ settingEnabled: RESPECT_SYSTEM_DND, state: dndState }) }, effectiveLanguage)
+            const h = evaluateHealth({ probe: selfState.state || null, psOk, lastDelivery, failStreak, enabled, install: readFirstRun(), dndUnknown: dndUnknownForHealth({ settingEnabled: RESPECT_SYSTEM_DND, state: dndState }), channel: activeChannel, platform: runtimePlatform, linuxEnv, macosEnv }, effectiveLanguage)
             if (h && h.level === 'ok') effectiveTtl = SELF_TTL_MS_HEALTHY
           } catch { /* ignore：判定失败按原 TTL */ }
         }
@@ -4333,6 +5112,13 @@ export function apply(ctx, hooks = {}) {
         const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        // WS-2：非 winrt 通道没有 Windows 注册表/自检可修，直接给出干净 no-op。
+        if (runtimePlatform !== 'win32' || activeChannel !== 'winrt') {
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify({ ok: false, unsupported: true }))
+          return
+        }
         // 可选 body：{ mode: 'global' } = 用户点「打开系统通知」，需要改全局开关（影响整机，只在明确点击时做）
         const payload = await readJsonBody(req, 2048)
         if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
@@ -4375,6 +5161,13 @@ export function apply(ctx, hooks = {}) {
         const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        // WS-2：非 win32/非 winrt 通道不打开 Windows 设置页，返回干净 no-op。
+        if (runtimePlatform !== 'win32' || activeChannel !== 'winrt') {
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify({ ok: false, unsupported: true }))
+          return
+        }
         let ok = false
         // 测试模式不真的弹系统设置（否则跑一次测试就抢焦点）
         if (process.env.DSH_NOTIFICATION_NO_TOAST !== '1') {
@@ -4408,7 +5201,7 @@ export function apply(ctx, hooks = {}) {
           lastDelivery,
           pluginVersion: PLUGIN_VERSION,
           failStreak,
-          platform: process.platform + ' ' + (typeof process.getSystemVersion === 'function' ? process.getSystemVersion() : ''),
+          platform: runtimePlatform + ' ' + (typeof process.getSystemVersion === 'function' ? process.getSystemVersion() : ''),
           nodeVersion: process.version,
           checkedAt: selfCheckAt || null,
           osBuild: selfState?.state?.osBuild || null,
@@ -4416,6 +5209,7 @@ export function apply(ctx, hooks = {}) {
           settingsSummary: { clickEnabled: CLICK_ENABLED, approvalButtons: APPROVAL_BUTTONS, approveEnabled: APPROVE_ENABLED },
           lastClickAction,
           identity: { mode: identity.mode, aumid: identity.aumid, source: identity.source, matched: identity.matched },
+          dnd: RESPECT_SYSTEM_DND ? dndState : null,
         }, effectiveLanguage)
         res.statusCode = 200
         res.setHeader('content-type', 'application/json')
@@ -4445,7 +5239,7 @@ export function apply(ctx, hooks = {}) {
           lastDelivery,
           pluginVersion: PLUGIN_VERSION,
           failStreak,
-          platform: process.platform + ' ' + (typeof process.getSystemVersion === 'function' ? process.getSystemVersion() : ''),
+          platform: runtimePlatform + ' ' + (typeof process.getSystemVersion === 'function' ? process.getSystemVersion() : ''),
           nodeVersion: process.version,
           checkedAt: selfCheckAt || null,
           osBuild: selfState?.state?.osBuild || null,
@@ -4453,6 +5247,7 @@ export function apply(ctx, hooks = {}) {
           settingsSummary: { clickEnabled: CLICK_ENABLED, approvalButtons: APPROVAL_BUTTONS, approveEnabled: APPROVE_ENABLED },
           lastClickAction,
           identity: { mode: identity.mode, aumid: identity.aumid, source: identity.source, matched: identity.matched },
+          dnd: RESPECT_SYSTEM_DND ? dndState : null,
         }, effectiveLanguage)
         res.statusCode = 200
         res.setHeader('content-type', 'application/json')
@@ -4472,6 +5267,13 @@ export function apply(ctx, hooks = {}) {
         const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        // WS-2：非 win32/非 winrt 通道不 spawn preview-sound.ps1。
+        if (runtimePlatform !== 'win32' || activeChannel !== 'winrt') {
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify({ ok: true, sound: '', played: false, skipped: 'unsupported-platform' }))
+          return
+        }
         void readJsonBody(req, 1024).then((payload) => {
           if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
           try {
@@ -4487,6 +5289,201 @@ export function apply(ctx, hooks = {}) {
       } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
     },
   }), 'dsh-notification: preview route')
+
+  // 原生音频文件选择（STA WinForms OpenFileDialog）：单飞保护 + 路径/魔数/大小校验 + 测试守卫。
+  const runPickAudioScript = () => new Promise((resolve) => {
+    if (!existsSync(PICK_AUDIO_SCRIPT)) {
+      resolve({ ok: false, error: 'picker-script-missing' })
+      return
+    }
+    let child
+    let settled = false
+    const outChunks = []
+    let outBytes = 0
+    const MAX_OUT = 16 * 1024
+    const finish = (val) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(val)
+    }
+    const timer = setTimeout(() => {
+      try { if (child) child.kill() } catch { /* ignore */ }
+      finish({ ok: false, error: 'picker-timeout' })
+    }, 2 * 60 * 1000)
+    try { if (timer && typeof timer.unref === 'function') timer.unref() } catch { /* ignore */ }
+    try {
+      child = spawn(POWERSHELL_EXE, [
+        '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', PICK_AUDIO_SCRIPT,
+      ], { cwd: PLUGIN_DIR, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: psEnv() })
+    } catch (e) {
+      finish({ ok: false, error: String(e?.message || e).slice(0, 160) })
+      return
+    }
+    try {
+      child.stdout.on('data', (d) => {
+        const buf = Buffer.isBuffer(d) ? d : Buffer.from(String(d))
+        if (!buf.length) return
+        if (outBytes >= MAX_OUT) return
+        const slice = buf.length > MAX_OUT - outBytes ? Buffer.from(buf.subarray(0, MAX_OUT - outBytes)) : buf
+        outChunks.push(slice)
+        outBytes += slice.length
+      })
+    } catch { /* ignore */ }
+    child.on('error', (e) => finish({ ok: false, error: String(e?.message || e).slice(0, 160) }))
+    child.on('close', () => {
+      try {
+        const text = decodeBytes(Buffer.concat(outChunks)).trim()
+        const parsed = extractJson(text)
+        if (!parsed || typeof parsed !== 'object') {
+          finish({ ok: false, error: 'picker-bad-output' })
+          return
+        }
+        finish(parsed)
+      } catch {
+        finish({ ok: false, error: 'picker-bad-output' })
+      }
+    })
+  })
+
+  ctx.effect(() => routeRegister({
+    kind: 'exact',
+    path: PICK_AUDIO_PATH,
+    handler: async (req, res) => {
+      const sendJson = (status, obj) => {
+        res.statusCode = status
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify(obj))
+      }
+      try {
+        const rejection = gateRequest(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        // WS-2：按平台分发原生文件选择器（win32 WinForms / macOS osascript / Linux zenity|kdialog）。
+        const onWin32 = runtimePlatform === 'win32'
+        const onDarwin = runtimePlatform === 'darwin'
+        const onLinux = runtimePlatform === 'linux'
+        if (!onWin32 && !onDarwin && !onLinux) {
+          sendJson(400, { ok: false, error: 'unsupported-platform' })
+          return
+        }
+        if (onWin32 && activeChannel === 'web') {
+          sendJson(400, { ok: false, error: 'unsupported-platform' })
+          return
+        }
+        let pickRunner = null
+        let pickerIsHook = false
+        if (onWin32) {
+          pickRunner = pickAudioOverride ? pickAudioOverride : runPickAudioScript
+          pickerIsHook = Boolean(pickAudioOverride)
+        } else if (onDarwin) {
+          if (macosNotifyHook && typeof macosNotifyHook.pickMacosAudioFile === 'function') {
+            pickRunner = () => macosNotifyHook.pickMacosAudioFile({ env: process.env })
+            pickerIsHook = true
+          } else if (macosEnv && macosEnv.available === true && macosEnv.pickerBackend === 'osascript' && macosEnv.headless !== true) {
+            pickRunner = () => defaultMacosNotify.pickMacosAudioFile({ env: process.env })
+          } else {
+            sendJson(400, { ok: false, error: 'unsupported-platform' })
+            return
+          }
+        } else if (onLinux) {
+          if (linuxNotifyHook && typeof linuxNotifyHook.pickLinuxAudioFile === 'function') {
+            pickRunner = () => linuxNotifyHook.pickLinuxAudioFile({ env: process.env })
+            pickerIsHook = true
+          } else if (typeof defaultLinuxNotify.pickLinuxAudioFile === 'function') {
+            if (linuxEnv && linuxEnv.pickerBackend && linuxEnv.pickerBackend !== 'none' && linuxEnv.hasDisplay !== false) {
+              pickRunner = () => defaultLinuxNotify.pickLinuxAudioFile({ env: process.env })
+            } else {
+              sendJson(400, { ok: false, error: 'unsupported-platform' })
+              return
+            }
+          } else {
+            sendJson(400, { ok: false, error: 'unsupported-platform' })
+            return
+          }
+        }
+        if (!pickRunner) {
+          sendJson(400, { ok: false, error: 'unsupported-platform' })
+          return
+        }
+        if (pickAudioInflight) {
+          sendJson(409, { ok: false, error: 'picker-busy' })
+          return
+        }
+        if (!pickerIsHook && process.env.DSH_NOTIFICATION_NO_TOAST === '1') {
+          sendJson(200, { ok: true, cancelled: true })
+          return
+        }
+        const inflightToken = {}
+        pickAudioInflight = inflightToken
+        try {
+          const raw = await pickRunner()
+          if (!raw || typeof raw !== 'object') {
+            sendJson(200, { ok: false, error: 'picker-bad-output' })
+            return
+          }
+          if (raw.ok === false) {
+            sendJson(200, { ok: false, error: String(raw.error || 'picker-failed').slice(0, 160) })
+            return
+          }
+          if (raw.cancelled === true || !raw.path) {
+            sendJson(200, { ok: true, cancelled: true })
+            return
+          }
+          const pickedPath = typeof raw.path === 'string' ? raw.path.trim() : ''
+          if (!isValidCustomAudioPath(pickedPath, { rejectTraversal: true })) {
+            sendJson(200, { ok: false, error: 'invalid-audio-path' })
+            return
+          }
+          const playable = await validatePlayableFileAsync(pickedPath)
+          if (!playable) {
+            sendJson(200, { ok: false, error: 'invalid-audio-file' })
+            return
+          }
+          sendJson(200, { ok: true, path: pickedPath })
+        } finally {
+          if (pickAudioInflight === inflightToken) pickAudioInflight = null
+        }
+      } catch (e) {
+        try { sendJson(500, { ok: false, error: String(e?.message || e).slice(0, 160) }) } catch { /* ignore */ }
+      }
+    },
+  }), 'dsh-notification: pick-audio route')
+
+  // WS-2：L1 Web 投递队列（认证路由；客户端仅在 channel==='web' 时按游标轮询）。
+  ctx.effect(() => routeRegister({
+    kind: 'exact',
+    path: WEB_EVENTS_PATH,
+    handler: (req, res) => {
+      try {
+        const rejection = gateRequest(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
+        let cursor = 0
+        try {
+          const url = typeof req.url === 'string' ? req.url : (typeof req.originalUrl === 'string' ? req.originalUrl : '')
+          const q = url.indexOf('?') >= 0 ? url.slice(url.indexOf('?') + 1) : ''
+          const raw = (req.query && req.query.since !== undefined)
+            ? String(req.query.since)
+            : new URLSearchParams(q).get('since')
+          if (raw !== null && /^\d+$/.test(raw)) {
+            const n = Number(raw)
+            if (Number.isSafeInteger(n) && n >= 0) cursor = n
+          }
+        } catch { cursor = 0 }
+        const snapshot = webEventQueue.since(cursor)
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({
+          ok: true,
+          channel: activeChannel,
+          platform: runtimePlatform,
+          latestSeq: snapshot.latestSeq,
+          events: snapshot.events,
+        }))
+      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+    },
+  }), 'dsh-notification: web-events route')
 
   // 缺口 4：通知历史。GET 读列表；POST {op:'clear'} 清空。同一 gateRequest 围栏。
   ctx.effect(() => routeRegister({
@@ -4555,6 +5552,13 @@ export function apply(ctx, hooks = {}) {
         const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
+        // WS-2：非 win32/非 winrt 通道不 spawn PowerShell 枚举 Windows 语音。
+        if (runtimePlatform !== 'win32' || activeChannel !== 'winrt') {
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify({ voices: [], error: 'unsupported-platform' }))
+          return
+        }
         void listInstalledVoicesWithCulture().then((installed) => {
           try {
             const payload = { voices: installed.map((v) => v.name) }
@@ -4812,14 +5816,20 @@ export function apply(ctx, hooks = {}) {
       // 🔴 高级开关默认关：没打开就绝不签发批准令牌，toast 上不会出现批准按钮。
       if (binding && APPROVE_ENABLED && (waiterRestorable(approveWaiters) || hasRealCallId)) approveToken = approveStore.issue(askedId, APPROVE_TOKEN_TTL_MS, binding)
     }
-    const actionsXml = token
+    let actionsXml = token
       ? buildDecisionActionXml({ askedId, token, approveToken, binding, locale: loc })
       : (APPROVAL_BUTTONS ? buildFocusActionXml({ locale: loc }) : '')
+    if (actionsXml && actionInstanceId) {
+      actionsXml = appendIidToActionsXml(actionsXml, actionInstanceId)
+    }
     let launch = 'dsh://open'
     if (CLICK_ENABLED && typeof sid === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(sid)) {
       const navToken = navVerifier.issue()
       if (navToken) {
-        launch = 'dshnotify://act?op=open&t=' + encodeURIComponent(navToken) + '&k=' + encodeURIComponent(sid)
+        launch = appendIidToActionUrl(
+          'dshnotify://act?op=open&t=' + encodeURIComponent(navToken) + '&k=' + encodeURIComponent(sid),
+          actionInstanceId,
+        )
       }
     }
     return { actionsXml, launch, preview, previewPrefix }
@@ -4984,12 +5994,31 @@ export function apply(ctx, hooks = {}) {
       // 不清掉的话 6s 宽限后会弹一条没有 sessionId 的 toast（焦点门控 fail-open → 在会话里也弹）。
       const subagent = isSubagent(session)
       if (subagent && event.type !== 'approval/asked') return
+      if (event.type === 'turn/start') {
+        const sid = session?.id
+        if (typeof sid === 'string' && sid) {
+          const now = Date.now()
+          turnStats.set(sid, { turnStartedAt: now, tools: new Map(), at: now })
+          pruneLedger(turnStats, { now, maxAgeMs: TURN_STATS_TTL_MS, cap: TURN_STATS_CAP })
+        }
+        return
+      }
+      if (event.type === 'user/message') {
+        const sid = session?.id
+        if (typeof sid === 'string' && sid && !turnStats.has(sid)) {
+          const now = Date.now()
+          turnStats.set(sid, { turnStartedAt: now, tools: new Map(), at: now })
+          pruneLedger(turnStats, { now, maxAgeMs: TURN_STATS_TTL_MS, cap: TURN_STATS_CAP })
+        }
+        return
+      }
       // PTC 内层派发（仅现行名 tool/ptc-dispatch-start；第0步实测无双发，见 HANDOFF §0.3.13）：
       // 同步落存（分支内不 await），arguments 为对象时由 rememberToolArgs 同步单次 stringify，不存引用；不记录日志原文。
       if (event.type === 'tool/ptc-dispatch-start') {
         const subCallId = event.data?.subCallId
         const name = event.data?.name
         rememberToolArgs(subCallId, event.data?.arguments, session?.id, 'ptc', name)
+        recordTurnTool(turnStats, session?.id, name)
         return
       }
       // 审批事件关联（源码实证 2026-10-15）：
@@ -5182,6 +6211,7 @@ export function apply(ctx, hooks = {}) {
       if (event.type === 'tool/call') {
         // 批准按钮的参数来源：按 callId 记录下来（approval/asked 本身没有参数）。
         rememberToolArgs(event.data?.callId, event.data?.arguments, session?.id, 'direct', event.data?.name)
+        recordTurnTool(turnStats, session?.id, event.data?.name)
         const name = event.data?.name
         const isQuestion = name === 'ask_user_question' || name === 'request_user_input'
         const isPlan = name === 'exit_plan_mode'
@@ -5234,6 +6264,8 @@ export function apply(ctx, hooks = {}) {
         if (idleEnabled && reason?.kind === 'completed') idleTracker.markActivity()
         const draft = drafts.get(sid)
         drafts.delete(sid) // 无论哪种 reason 都清草稿，避免串到下一轮
+        const stats = turnStats.get(sid)
+        turnStats.delete(sid) // 无论哪种 reason 都清统计，避免串到下一轮
         const turn = event.data?.turn
         const kind = reason?.kind
         // 判定是否值得提醒：completed 正常弹；error/max-tokens/blocked/未知kind 必弹；
@@ -5258,7 +6290,8 @@ export function apply(ctx, hooks = {}) {
         const draftText = draft?.text || th(effectiveLanguage, 'host.completion.defaultBody')
         if (isCompleted) {
           // 完成通知：等后台排空再弹（DSH 版 held-back Stop），回调里重求值门控。
-          deliverCompletionWhenIdle(sid, () => formatCompletion(title, draftText.slice(0, 200)))
+          const turnMeta = stats ? buildCompletionMeta(stats, Date.now()) : ''
+          deliverCompletionWhenIdle(sid, () => formatCompletion(title, draftText.slice(0, 200), turnMeta))
         } else {
           // 错误类：高优先级，立即投递（不等待后台）
           const formatted = formatTurnProblem(reason, title, draft?.text)
@@ -5279,6 +6312,7 @@ export function apply(ctx, hooks = {}) {
       errorGovernorBySid.delete(session.id)
     }
     drafts.delete(session?.id)
+    turnStats.delete(session?.id)
     // 死角审查 P3-1/P3-7：带未决审批删除会话时同步清 pending/waiter/令牌，
     // 否则条目滞留至重启、死 waiter 还会挡同 callId 复用后的正常认领。
     const sid = typeof session?.id === 'string' ? session.id : ''
@@ -5322,12 +6356,21 @@ export function apply(ctx, hooks = {}) {
     dndWatcherFactory = null
     testProbeOverride = null
     voiceListRunnerOverride = null
+    pickAudioOverride = null
+    linuxNotifyHook = null
+    macosNotifyHook = null
+    spawnOverride = null
+    currentActionInstanceId = ''
+    // 注意：不在此强清 pickAudioInflight，交由在途请求 finally 按 token 归位，避免热重载期间并发拉起双 WinForms 对话框
     // B5：卸载时必须停掉常驻 DND 探针（幂等；失败也不影响卸载）
     try { if (dndWatcher) { dndWatcher.stop(); dndWatcher = null } } catch { /* ignore */ }
+    stopLinuxDndWatcher()
+    stopMacosDndWatcher()
     bg.clear() // 让所有待触发的后台重试回调失效
     for (const t of pendingGraceTimers) { try { clearTimeout(t) } catch { /* ignore */ } }
     pendingGraceTimers.clear()
     drafts.clear()
+    turnStats.clear()
     seen.clear()
     lastErrorBySig.clear()
     errorGovernorBySid.clear()

@@ -1,0 +1,83 @@
+name: Bug report / 问题反馈
+description: Report a reproducible problem with dsh-notification-focus / 反馈可复现的插件问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please **remove personal paths, email addresses, session IDs and tokens** before pasting any diagnostic output.
+        感谢反馈！粘贴诊断内容前请先**删除个人路径、邮箱地址、会话 id 与令牌**。
+
+  - type: input
+    id: plugin-version
+    attributes:
+      label: Plugin version / 插件版本
+      description: Exact `dsh-notification-focus@x.y.z` version installed (see the plugin page in DSH).
+      placeholder: "dsh-notification-focus@0.6.4"
+    validations:
+      required: true
+
+  - type: input
+    id: dsh-version
+    attributes:
+      label: DSH Desktop version / DSH Desktop 版本
+      description: For example `0.3.0-rc.4` or `0.3.0`. Versions below `0.3.0-rc.1` are unsupported on 0.6.x.
+      placeholder: "0.3.0-rc.4"
+    validations:
+      required: true
+
+  - type: input
+    id: windows-build
+    attributes:
+      label: Windows version and build / Windows 版本与构建号
+      description: Windows 10 or 11 plus build number (from `winver`), e.g. `Windows 11 22631`.
+      placeholder: "Windows 11 22631"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: What happened / 问题类别
+      options:
+        - No toast appears / 不弹通知
+        - Toast appears but no sound or speech / 有通知但无声音或语音
+        - Click-to-focus or approval buttons do not work / 点击回跳或按钮无效
+        - Settings page or dark mode display issue / 设置页或深色模式显示异常
+        - History, mute or quiet hours issue / 历史、静音或静音时段异常
+        - Other / 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      description: What you did, what you expected, and what actually happened.
+      placeholder: |
+        1. Open Settings → Notifications
+        2. Click "Send test notification"
+        3. Expected: ... / Actual: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized Export Diagnostics output / 脱敏后的「导出诊断」输出
+      description: From Settings → Notifications → Export diagnostics. Remove personal paths, emails, session IDs and tokens before pasting. You may also attach scrubbed `diagnose.ps1 -NoToast` output.
+      render: text
+    validations:
+      required: false
+
+  - type: dropdown
+    id: dnd
+    attributes:
+      label: Is Windows Focus Assist / Do Not Disturb on? / 系统专注助手或勿扰是否开启？
+      options:
+        - "No"
+        - "Yes"
+        - "Not sure"
+    validations:
+      required: false

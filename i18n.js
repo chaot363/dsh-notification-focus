@@ -183,6 +183,14 @@ const ZH = Object.freeze({
   'host.health.hostIdentityHint': '这是 DSH 自己的通知条目，插件不会替你改它。请点「打开 Windows 通知设置」，在「{aumid}」那一项里打开通知/横幅。',
   'host.health.protocolRefusedHint': '（原因：{reason}）',
   'host.health.dismissFailuresHint': '（应用内审批卡自动收起失败 {n} 次，审批决定本身不受影响；详情见诊断日志）',
+  'host.health.webFallback.title': '浏览器通知回退已启用',
+  'host.health.webFallback.hint': '当前通过浏览器 Notification 弹窗提醒（保持 DSH 页面打开即可收到）；如未看到弹窗，请在浏览器允许本页通知',
+  'host.health.linuxReady.title': 'Linux 原生通知已就绪',
+  'host.health.linuxReady.hint': '当前通过 Linux 通知后端（{backend}）发送通知',
+  'host.health.macosReady.title': 'macOS 原生通知已就绪',
+  'host.health.macosReady.hint': '当前通过 macOS 通知后端（{backend}）发送通知',
+  'host.test.macosSent': '已通过 macOS 通知后端发送',
+  'host.test.macosFailed': 'macOS 通知发送失败：{reason}',
   // buildDiagnosticReport 诊断报告导出文本（P1 第二批）
   'host.health.report.title': 'DSH Notification 诊断报告（可整段贴给作者，不含通知正文与会话内容）',
   'host.health.report.generatedAt': '生成时间: {time}',
@@ -297,6 +305,9 @@ const ZH = Object.freeze({
   'host.test.reasonSystemOffSetting': '系统开关关闭（{setting}）',
   'host.test.reasonNoIdentity': 'Windows 还没认出这个通知身份',
   'host.test.reasonSystemOff': '系统开关关闭',
+  'host.test.webQueued': '已加入浏览器通知队列，稍后会由页面弹出',
+  'host.test.linuxSent': '已通过 Linux 通知后端发送',
+  'host.test.linuxFailed': 'Linux 通知发送失败：{reason}',
 })
 
 const EN = Object.freeze({
@@ -428,6 +439,14 @@ const EN = Object.freeze({
   'host.health.hostIdentityHint': 'This is the notification entry owned by DSH itself, so the plugin will not change it for you. Click "Open Windows notification settings" and turn on notifications/banners for "{aumid}".',
   'host.health.protocolRefusedHint': ' (reason: {reason})',
   'host.health.dismissFailuresHint': ' (The in-app approval card failed to auto-dismiss {n} time(s); the decision itself is unaffected. See the diagnostic log for details)',
+  'host.health.webFallback.title': 'Browser notification fallback active',
+  'host.health.webFallback.hint': 'Deliveries use the browser Notification API while the DSH page stays open; allow notifications for this site if you see no popups',
+  'host.health.linuxReady.title': 'Linux native notifications ready',
+  'host.health.linuxReady.hint': 'Notifications are delivered through the Linux backend ({backend})',
+  'host.health.macosReady.title': 'macOS native notifications ready',
+  'host.health.macosReady.hint': 'Notifications are delivered through the macOS backend ({backend})',
+  'host.test.macosSent': 'Sent via the macOS notification backend',
+  'host.test.macosFailed': 'macOS notification failed: {reason}',
   'host.health.report.title': 'DSH Notification diagnostic report (paste the whole report to the author; contains no notification body or session content)',
   'host.health.report.generatedAt': 'Generated at: {time}',
   'host.health.report.conclusion': '== Conclusion ==',
@@ -536,6 +555,9 @@ const EN = Object.freeze({
   'host.test.reasonSystemOffSetting': 'System notification switch is off ({setting})',
   'host.test.reasonNoIdentity': 'Windows has not recognized this notification identity yet',
   'host.test.reasonSystemOff': 'System notification switch is off',
+  'host.test.webQueued': 'Queued for browser notifications; the page will show it shortly',
+  'host.test.linuxSent': 'Sent via the Linux notification backend',
+  'host.test.linuxFailed': 'Linux notification failed: {reason}',
 })
 
 const STRINGS_BASE = { zh: ZH, en: EN }
