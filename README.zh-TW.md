@@ -11,7 +11,7 @@
 
 **專為 DeepSeek Harness 打造的專注感知通知——盯著畫面時安靜，離開座位時即時提醒：Windows 使用原生 WinRT toast，macOS 與 Linux 使用原生通知，DSH Web／無桌面／遠端工作階段自動回退為標準瀏覽器通知。**
 
-> **每個桌面平台都有原生投遞，並保留通用回退：** Windows 10/11 使用原生 WinRT toast；macOS 使用 `terminal-notifier` / `osascript`（搭配 `afplay`、`say`、`choose file` 與專注模式勿擾探測）；Linux 使用原生 Freedesktop D-Bus 通知（PipeWire/PulseAudio、`spd-say` / `espeak-ng`、`zenity` / `kdialog`、GNOME / dunst / KDE 勿擾）；DSH Web、無桌面或遠端工作階段自動回退為標準瀏覽器 `Notification` API。相容 **DSH Desktop 0.3 / 0.4**（`>=0.3.0-rc.1`）；不需管理員權限，也不支援遠端手機推播。
+> **每個桌面平台都有原生投遞，並保留通用回退：** Windows 10/11 使用原生 WinRT toast；macOS 使用 `terminal-notifier` / `osascript`（搭配 `afplay`、`say`、`choose file` 與專注模式勿擾探測）；Linux 使用原生 Freedesktop D-Bus 通知（PipeWire/PulseAudio、`spd-say` / `espeak-ng`、`zenity` / `kdialog`、GNOME / dunst / KDE 勿擾）；DSH Web、無桌面或遠端工作階段自動回退為標準瀏覽器 `Notification` API。相容 **DSH Desktop 0.3 / 0.4**（`>=0.3.0-rc.1`）；不需管理員權限，不支援遠端手機推播；在您明確開啟可選的「離席中繼資料 Webhook」（預設關閉）之前，預設零對外網路請求。
 
 [English](./README.md#english) | [简体中文](./README.md#简体中文) | [繁體中文](#繁體中文) | [日本語](./README.ja.md) | [한국어](./README.ko.md) | [Русский](./README.ru.md)
 
@@ -82,11 +82,11 @@
 - 靜音時段以 `HH:mm` 設定，支援跨午夜（例如 `22:00–07:00`）。
 - 本機紀錄只保存通知摘要：最多 200 則、保留 7 天，清單顯示最近 20 則，可依類型篩選、搜尋，隨時清空。
 
-**不需管理員、零外部連線的隱私與診斷**
+**不需管理員、預設零外部連線的隱私與診斷**
 
-- 不需要管理員權限，零外部網路呼叫，零 npm 執行期依賴。若機器上已有 DSH 通知識別身分即直接沿用；需要外掛自行註冊時僅寫入 `HKCU`（另加開始功能表捷徑與安裝標記）。可設定 `DSH_NOTIFICATION_NO_AUTOREG=1` 關閉自動註冊。
+- 不需要管理員權限，預設零外部網路呼叫，零 npm 執行期依賴。若機器上已有 DSH 通知識別身分即直接沿用；需要外掛自行註冊時僅寫入 `HKCU`（另加開始功能表捷徑與安裝標記）。可設定 `DSH_NOTIFICATION_NO_AUTOREG=1` 關閉自動註冊。
 - 若 Windows 全域通知開關為關閉，只會在「從未成功投遞過、且本次安裝尚未自動修復過」的首次安裝時自動開啟一次；之後設定頁只提供按鈕。
-- 唯一的 `fetch` 指向 DSH 自身的本機外掛路由（同源）。
+- 預設唯一的 `fetch` 指向 DSH 自身的本機外掛路由（同源）。唯一的明確可選例外是**離席中繼資料 Webhook**（預設關閉）：支援 8 種範本（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`）、3 種觸發（`away`、`urgent`、`always`）、嚴格公網 HTTPS + SSRF 防護（`redirect: 'error'`）、URL 輸入遮罩、**測試 Webhook** 按鈕，且**絕不傳送原始對話／模型文字**；`webhookUrl` / `webhookEnabled` 會在**設定匯出與診斷報告**中自動移除。
 - 本機狀態存放於平台狀態目錄（Windows `%LOCALAPPDATA%\dsh-notification`、macOS `~/Library/Application Support/dsh-notification`、Linux `${XDG_CONFIG_HOME:-~/.config}/dsh-notification`），保存設定、紀錄與安裝標記；投遞腳本與日誌僅落在暫存目錄。Windows 登錄檔只寫 `HKCU`；macOS 與 Linux 不寫登錄檔。
 - 設定頁提供一鍵健康檢查、已去識別化的診斷匯出（不含通知內文、不含工作階段 id），並隨包附上 `diagnose.ps1` 供手動蒐證。
 
@@ -103,6 +103,17 @@
 - **Linux 語音與原生選擇器：** `spd-say` / `espeak-ng` / `espeak` 語音播報與 `zenity` / `kdialog` 音訊選擇器，搭配 Freedesktop D-Bus 通知與 fail-open 勿擾探測。
 - **明確投遞通道：** 可透過 `DSH_NOTIFICATION_CHANNEL` 指定 `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`（見下方環境變數參考）。
 
+**0.7.1 亮點**
+
+- **四區設定頁：** **一般與提醒**、**音訊與語音**、**靜音與規則**、**紀錄與備份**，並精修淺色／深色表面層次。
+- **最短回合時長過濾：** `minDurationSec`，快捷選項 `0s / 10s / 30s`，僅套用於完成通知。
+- **可攜 JSON 設定匯出與匯入：** 會移除易變的稍後提醒狀態與敏感 `webhookUrl` / `webhookEnabled` 欄位。
+- **離席中繼資料 Webhook（預設關閉）：** 可選開啟，支援 8 種範本（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`）、3 種觸發（`away`、`urgent`、`always`）、嚴格公網 HTTPS + SSRF 防護（`redirect: 'error'`）、URL 輸入遮罩，並有 **測試 Webhook** 按鈕；**絕不傳送原始對話／模型文字**。
+- **macOS 原生系統音效：** 14 種內建音效、`say -v` 語音與即時試聽。
+- **Linux `ActionInvoked` 監聽：** 點擊 Freedesktop D-Bus 通知跳回對應工作階段。
+- **可選的 DSH 0.4+ 子代理錯誤提醒：** 僅在子代理出錯時提醒，正常完成保持安靜。
+- **Windows 11 `DisabledForApplication` 診斷強化：** 更清楚的 WPN 與 HKCU 分析及一鍵開啟設定的指引。
+
 ### 快速開始（30 秒）
 
 需求：**DSH Desktop 0.3 / 0.4**（`>=0.3.0-rc.1`；自 `0.6.2` 起不支援 0.2.x）。**Windows 10/11** 使用原生 WinRT toast；**macOS** 透過 `osascript` / `terminal-notifier` 投遞原生通知（搭配 `afplay`、`say`、`choose file` 與專注模式勿擾）；**Linux** 使用 Freedesktop 通知（`gdbus` / `notify-send`），搭配 PipeWire/PulseAudio、`spd-say` / `espeak-ng` 與 `zenity` / `kdialog`；**DSH Web**、無桌面與遠端工作階段自動回退為標準瀏覽器 Notification API。不需管理員權限。
@@ -110,7 +121,7 @@
 **命令列快速安裝：**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.0
+dsh.cmd plugin add dsh-notification-focus@0.7.1
 ```
 
 **或透過 DSH 介面安裝：**
@@ -118,7 +129,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.0
 1. 在 DSH 開啟**外掛 → 新增外掛**，輸入：
 
 ```
-dsh-notification-focus@0.7.0
+dsh-notification-focus@0.7.1
 ```
 
 > 請務必釘選版本號。DSH 內建 pnpm 設有 24 小時最低發行年齡限制，剛更新後只寫套件名稱可能裝到舊版。安裝後請在外掛頁確認版本號。
@@ -140,8 +151,8 @@ dsh-notification-focus@0.7.0
 | **專注感知與系統勿擾** | 是 —— 正看著目前工作階段時抑制；可選在 Windows 專注助理、macOS 專注模式與 Linux 勿擾下將語音與自訂音效靜音（核准豁免）；所有勿擾探測均為 fail-open | 僅應用程式內在場感知，不做原生 toast／DND 聲音閘門 | 少見；取決於瀏覽器權限與系統勿擾設定 |
 | **參數綁定的核准操作** | 是（選用）—— 最多 120 秒單次權杖，綁定真實工具呼叫與參數；不呼叫 `ctx.approval.decide/request` | 應用程式內卡片為最終流程，不將權杖暴露於 Windows 通知紀錄 | 無法直接銜接 DSH 核准流程 |
 | **語音＋自訂音效＋六語介面** | 是 —— 8 種 Windows 內建提示音加靜音、Windows 6 種／Linux 與 macOS 8+ 種本機音訊格式（≤ 25 MB）、可選朗讀聲音（Windows SAPI／macOS `say`／Linux `spd-say` 或 `espeak-ng`）、六種語言 | 通知不含內建 TTS／自訂音效／多語包 | 視外掛而定；通常只有瀏覽器音效 |
-| **零外部連線** | 是 —— 完全沒有對外 HTTP 請求；僅寫 `HKCU`，不需管理員 | 是（純本機桌面） | 常需中繼／推播服務才能送達 |
-| **誠實的取捨** | Windows 10/11 為旗艦 WinRT 實作；macOS 使用原生 `terminal-notifier` / `osascript` 搭配 `afplay` / `say`；Linux 使用 Freedesktop 通知；DSH Web 與無桌面工作階段回退為瀏覽器 Notification API；需 DSH Desktop 0.3 / 0.4（`>=0.3.0-rc.1`）；**無遠端手機推播**；Wayland 焦點搶占取決於合成器策略 | 無原生 Windows toast 樣式或音效控制 | 瀏覽器內跨平台，但系統整合與隱私邊界較弱 |
+| **預設零外部連線** | 預設是 —— 未明確開啟前無任何對外 HTTP 請求；可選「離席中繼資料 Webhook」預設關閉（8 種範本、公網 HTTPS + SSRF 防護、絕不傳送原始對話／模型文字）；僅寫 `HKCU`，不需管理員 | 是（純本機桌面） | 常需中繼／推播服務才能送達 |
+| **誠實的取捨** | Windows 10/11 為旗艦 WinRT 實作；macOS 使用原生 `terminal-notifier` / `osascript` 搭配 `afplay` / `say`；Linux 使用 Freedesktop 通知；DSH Web 與無桌面工作階段回退為瀏覽器 Notification API；需 DSH Desktop 0.3 / 0.4（`>=0.3.0-rc.1`）；**無遠端手機推播**；可選離席中繼資料 Webhook（預設關閉）；Wayland 焦點搶占取決於合成器策略 | 無原生 Windows toast 樣式或音效控制 | 瀏覽器內跨平台，但系統整合與隱私邊界較弱 |
 
 ### DSH Desktop 版本相容性
 
@@ -155,13 +166,18 @@ dsh-notification-focus@0.7.0
 
 | 區域 | 可調整項目 |
 |---|---|
+| 版面 | 四區分頁：**一般與提醒**、**音訊與語音**、**靜音與規則**、**紀錄與備份**（淺色／深色表面層次更精緻） |
 | 快速預設 | 標準 / 始終通知 / 僅核准；進階設定可摺疊 |
 | 通知類型 | 總開關；工作完成／需要核准／等待輸入／錯誤個別開關；每類音效（8 種內建加靜音共 9 項，或自訂檔案） |
 | 專注與點擊 | 即使在專注中也通知；點擊通知跳回 DSH（預設開啟） |
 | 核准操作 | 拒絕／前往 DSH 確認按鈕；核准一次（進階，預設關閉）；核准等待 0–60 秒 |
 | 閒置提醒 | 開關與等待時間（1–86400 秒） |
-| 時間 | 靜音時段 |
+| 時間 | 靜音時段；最短回合時長過濾（`minDurationSec`，快捷 `0s / 10s / 30s`，僅完成通知） |
+| 子代理錯誤提醒 | 可選的 DSH 0.4+ 子代理錯誤提醒（正常完成保持安靜） |
+| 離席 Webhook | 預設關閉；僅中繼資料；8 種範本；3 種觸發（`away` / `urgent` / `always`）；公網 HTTPS + SSRF 防護（`redirect: 'error'`）；URL 遮罩；**測試 Webhook**；絕不傳送原始對話／模型文字 |
+| 設定與備份 | 可攜 JSON 設定匯出與匯入（移除易變的稍後提醒與敏感 `webhookUrl` / `webhookEnabled` 欄位） |
 | 語音與音效 | 語音播報開關與朗讀聲音（`speak.ps1` / `say` / `spd-say` / `espeak-ng`）；自訂音訊選擇（`Browse…` / `choose file` / `zenity` / `kdialog`）；音量滑桿 `0–100%` 與即時試聽；系統勿擾時靜音語音／自訂音效 |
+| macOS 音效 | 14 種 macOS 原生系統音效、`say -v` 語音與即時試聽 |
 | 投遞與回饋 | 投遞通道（`DSH_NOTIFICATION_CHANNEL`，含 `macos-native`）；失焦分頁標題標記；App Badge；投遞失敗狀態列 |
 | 紀錄 | 是否記錄通知；總數顯示；一鍵複製；依類型篩選；工作階段篩選標籤；搜尋；清空 |
 | 工作階段 | 靜音清單依工作區分組、搜尋、單一／整組靜音、重新命名目前工作階段 |
@@ -172,7 +188,7 @@ dsh-notification-focus@0.7.0
 - 通知文字、工作階段名稱與命令預覽會經過系統通知中心（Windows 通知中心、macOS 通知中心或 Linux Freedesktop 通知守護程序），並依系統設定保留。外掛自身的紀錄只存摘要（200 則／7 天），可隨時清空。
 - 「核准一次」權杖會隨通知保存在 Windows 通知紀錄中；同一帳號下具備相同權限的行程可能在 120 秒內讀取並重放。這正是它預設關閉、且重要核准仍建議回 DSH 卡片確認的原因。
 - 沿用 DSH 身分代表通知以 **DeepSeek Harness** 名義發出，與 DSH 自身通知共用系統上限與「全部清除」；外掛絕不冒用其他應用程式的身分。
-- 匯出的診斷僅含通知狀態、探測結果與最近錯誤，不含通知內文、不含工作階段 id，也不發出網路請求。
+- 匯出的診斷僅含通知狀態、探測結果與最近錯誤，不含通知內文、不含工作階段 id，也不發出網路請求；`webhookUrl` 與 `webhookEnabled` 會自動移除。設定匯出同樣會移除這兩個敏感 Webhook 欄位與易變的稍後提醒狀態。另：預設沒有任何對外網路請求；若明確開啟可選的離席 Webhook，只會傳出中繼資料（8 種範本、3 種觸發、公網 HTTPS + SSRF 防護、URL 遮罩、絕不傳送原始對話／模型文字）。
 
 ### 平台已知限制與常見問題
 
@@ -200,7 +216,7 @@ dsh-notification-focus@0.7.0
 按鈕預設由 `wscript.exe` 執行隱藏的 VBScript 啟動器（不閃黑窗）。若群組原則停用 WSH，安裝腳本會自動回退為隱藏的 `powershell.exe` 呼叫（亦可用 `-FallbackPowerShell` 強制），行為不變。若企業原則連 PowerShell 也封鎖，按鈕無法運作，請聯繫管理員。
 
 **需要管理員權限嗎？權限掃描代表什麼？**
-不需要管理員權限。DSH 顯示的掃描項目說明外掛能碰觸的範圍：檔案（僅 `%LOCALAPPDATA%\dsh-notification` 與 `%TEMP%` 內的腳本／日誌）、環境變數（僅讀取 `LOCALAPPDATA`／`TEMP`／`PATH` 等路徑，不收集也不上傳）、網路（無對外請求，`fetch` 只連 DSH 自身的本機路由）、執行命令（固定的隨包 PowerShell 腳本，用於 toast／語音／勿擾探測／身分註冊，不接受任意 shell 輸入；登錄檔僅寫入 `HKCU`）。
+不需要管理員權限。DSH 顯示的掃描項目說明外掛能碰觸的範圍：檔案（僅 `%LOCALAPPDATA%\dsh-notification` 與 `%TEMP%` 內的腳本／日誌）、環境變數（僅讀取 `LOCALAPPDATA`／`TEMP`／`PATH` 等路徑，不收集也不上傳）、網路（預設無對外請求，`fetch` 只連 DSH 自身的本機路由；唯一例外是明確開啟的離席中繼資料 Webhook）、執行命令（固定的隨包 PowerShell 腳本，用於 toast／語音／勿擾探測／身分註冊，不接受任意 shell 輸入；登錄檔僅寫入 `HKCU`）。
 
 **如何蒐證回報問題？**
 設定頁的**匯出診斷**會把結論、探測結果與最近一次投遞錯誤複製到剪貼簿。也可執行隨包的 `diagnose.ps1`（加 `-NoToast` 就不實際發送通知）。請用 `powershell.exe`（5.1）執行，不要用 `pwsh`。

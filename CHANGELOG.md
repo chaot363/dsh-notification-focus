@@ -6,6 +6,26 @@ Requires **DSH Desktop `>=0.3.0-rc.1`** from `0.6.2` onwards (compatible with **
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-26
+
+### Added
+- **Four-tab settings layout:** **General & Alerts**, **Audio & Voice**, **Quiet & Rules** and **History & Backup**, with four live UI/UX polishes and refined light/dark surface elevation.
+- **Minimum turn duration filter:** `minDurationSec` with quick pills `0s / 10s / 30s`, applied to completion notifications only.
+- **Portable JSON Config Export & Import:** JSON config backup/restore that strips volatile snooze state and the secret `webhookUrl` / `webhookEnabled` fields.
+- **Opt-in metadata-only away-from-desk Webhook (OFF by default):** 8 templates (`Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`), 3 triggers (`away`, `urgent`, `always`), strict public-HTTPS + SSRF protection (`redirect: 'error'`), masked URL input, a **Test Webhook** endpoint/button, and it never sends raw chat/model text.
+- **macOS native system sounds:** 14 built-in system sounds, `say -v` voices and instant audio preview.
+- **Linux `ActionInvoked` click-to-session monitor:** listens on Freedesktop D-Bus so clicking a notification returns to the exact DSH session.
+- **Optional DSH 0.4+ subagent error alerts:** opt-in error notifications for subagents, silent on normal subagent completions.
+
+### Changed
+- Six-language public READMEs (EN, 简体中文, 繁體中文, 日本語, 한국어, Русский) synced for `0.7.1`: updated install pins, clarified that outbound network requests are zero by default until the metadata-only away-from-desk Webhook is explicitly enabled, and documented the new settings layout and filters.
+- Published manifest (`package.publish.json`) description and keywords refreshed for Windows / macOS / Linux / Web, six UI languages, 4-tab settings, min-duration filter, config JSON backup and optional Webhook.
+- Windows 11 `DisabledForApplication` health diagnostics now distinguish WPN vs `HKCU` causes with clearer wording and one-click Settings guidance.
+
+### Fixed
+- **Issue #5 (Windows 11 `DisabledForApplication`):** improved WPN vs `HKCU` diagnostics and settings-page UX with one-click Settings guidance.
+- Config Export & Diagnostic Reports now always strip the secret Webhook fields (`webhookUrl` / `webhookEnabled`); Config Export also strips volatile snooze state.
+
 ## [0.7.0] - 2026-12-25
 
 ### Added
@@ -102,7 +122,8 @@ Requires **DSH Desktop `>=0.3.0-rc.1`** from `0.6.2` onwards (compatible with **
 ### Fixed
 - Health probe accuracy and consolidated notification-enum handling; uninstall order and permissions documentation aligned with actual behaviour.
 
-[Unreleased]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/chaot363/dsh-notification-focus/compare/v0.6.4...v0.7.0
 [0.6.4]: https://github.com/chaot363/dsh-notification-focus/releases/tag/v0.6.4
 [0.6.3]: https://github.com/chaot363/dsh-notification-focus/releases/tag/v0.6.3

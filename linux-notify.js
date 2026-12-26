@@ -6,6 +6,9 @@ import { delimiter, join } from 'node:path'
 
 const MAX_STDERR_TAIL = 16384
 const MAX_STDOUT_BUFFER = 65536
+const MAX_MONITOR_LINE = 65536
+const MAX_MONITOR_BLOCK = 8192
+const MAX_MONITOR_STDERR = 4096
 const MAX_REPLACES_LRU = 200
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024
 const MAX_AUDIO_PATH_LEN = 4096
@@ -29,6 +32,14 @@ const PICKER_AUDIO_FILTER = '*.wav *.mp3 *.ogg *.oga *.flac *.m4a *.aac'
 const LANG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z]{2,4})?$/
 const CLICK_URL_RE = /^(?:dsh|dshnotify):\/\/[^\s\x00-\x1f]{1,512}$/
 const DEFAULT_ACTION_GVARIANT = "['default', 'Open']"
+const GDBUS_MONITOR_ARGS = [
+  'monitor',
+  '--session',
+  '--dest',
+  'org.freedesktop.Notifications',
+  '--object-path',
+  '/org/freedesktop/Notifications',
+]
 
 // Bounded LRU: key = `${group || 'dsh-notification'}:${tag}` -> last replaces_id (uint32)
 const replacesIdCache = new Map()
@@ -281,6 +292,17 @@ function pushTail(current, chunk, maxBytes) {
     if (buf.length > maxBytes) text = buf.subarray(buf.length - maxBytes).toString('utf8')
   }
   return text
+}
+
+function trimTailBytes(text, maxBytes) {
+  const str = String(text ?? '')
+  try {
+    const buf = Buffer.from(str, 'utf8')
+    if (buf.length <= maxBytes) return str
+    return buf.subarray(buf.length - maxBytes).toString('utf8')
+  } catch {
+    return str.length > maxBytes ? str.slice(-maxBytes) : str
+  }
 }
 
 /**
@@ -868,6 +890,11 @@ const GDBUS_ACTION_RE =
   /ActionInvoked\s*\(\s*uint32\s+(\d+)\s*,\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")\s*\)/
 const DBUS_MON_ACTION_RE =
   /ActionInvoked\b[\s\S]*?\buint32\s+(\d+)\b[\s\S]*?\bstring\s+"((?:[^"\\]|\\.)*)"/
+const CLOSED_NAME_RE = /\bNotificationClosed\b/
+const GDBUS_CLOSED_RE =
+  /\bNotificationClosed\b\s*\(\s*uint32\s+(\d+)\s*,\s*uint32\s+(\d+)\s*,?\s*\)/
+const DBUS_MON_CLOSED_RE =
+  /\bNotificationClosed\b[\s\S]*?\buint32\s+(\d+)\b[\s\S]*?\buint32\s+(\d+)\b/
 
 function unescapeSignalString(raw) {
   return String(raw).replace(/\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[\s\S])/g, (_m, seq) => {
@@ -919,6 +946,385 @@ export function parseActionInvokedSignal(line) {
   } catch {
     return null
   }
+}
+
+function buildNotificationClosed(id, reason) {
+  if (!Number.isSafeInteger(id) || id < 0) return null
+  if (!Number.isSafeInteger(reason) || reason < 0) return null
+  return { id, reason }
+}
+
+/**
+ * Parse a `dbus-monitor` or `gdbus monitor` NotificationClosed signal.
+ * Returns `{ id, reason }` (safe non-negative integers) or `null`; never throws.
+ */
+export function parseNotificationClosedSignal(line) {
+  try {
+    if (typeof line !== 'string' || line.length === 0) return null
+    const nameAt = CLOSED_NAME_RE.exec(line)
+    if (!nameAt) return null
+    const gdbus = GDBUS_CLOSED_RE.exec(line)
+    if (gdbus) return buildNotificationClosed(Number(gdbus[1]), Number(gdbus[2]))
+    const rest = line.slice(nameAt.index + nameAt[0].length)
+    if (/^\s*\(/.test(rest)) return null
+    const mon = DBUS_MON_CLOSED_RE.exec(line)
+    if (mon) return buildNotificationClosed(Number(mon[1]), Number(mon[2]))
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Lifecycle-managed, memory-bounded monitor for Freedesktop ActionInvoked /
+ * NotificationClosed signals (via `gdbus monitor`). Never throws on signals or
+ * callbacks; callers should invoke `stop()` when the Host shuts down.
+ */
+export function createLinuxActionMonitor(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {}
+  const {
+    onAction,
+    onClose,
+    env = process.env,
+    spawnFn,
+    whichFn,
+    fsExistsFn,
+    getuidFn,
+    ttlMs = 30 * 60 * 1000,
+    maxTracked = 200,
+    restartDelayMs = 3000,
+    maxRestarts = 5,
+    nowFn,
+    logger,
+  } = opts
+
+  const ttl =
+    Number.isFinite(Number(ttlMs)) && Number(ttlMs) >= 0 ? Number(ttlMs) : 30 * 60 * 1000
+  const trackedCap =
+    Number.isFinite(Number(maxTracked)) && Number(maxTracked) >= 0
+      ? Math.floor(Number(maxTracked))
+      : 200
+  const restartDelay =
+    Number.isFinite(Number(restartDelayMs)) && Number(restartDelayMs) >= 0
+      ? Number(restartDelayMs)
+      : 3000
+  const restartCap =
+    Number.isFinite(Number(maxRestarts)) && Number(maxRestarts) >= 0
+      ? Math.floor(Number(maxRestarts))
+      : 5
+
+  const tracked = new Map()
+  let activeChild = null
+  let stopped = false
+  let restarts = 0
+  let lastError = null
+  let restartTimer = null
+
+  const log = (msg) => {
+    if (typeof logger !== 'function') return
+    try {
+      logger(String(msg))
+    } catch {
+      /* ignore logger failures */
+    }
+  }
+
+  const readNow = () => {
+    try {
+      const value = typeof nowFn === 'function' ? nowFn() : Date.now()
+      const n = Number(value)
+      return Number.isFinite(n) ? n : Date.now()
+    } catch {
+      return Date.now()
+    }
+  }
+
+  const pruneExpired = (at) => {
+    for (const [id, entry] of tracked) {
+      if (at - entry.at > ttl) tracked.delete(id)
+    }
+  }
+
+  const invokeCallback = (fn, payload, label) => {
+    if (typeof fn !== 'function') return
+    try {
+      fn(payload)
+    } catch (err) {
+      log(
+        `linux action monitor ${label} callback error: ${String(err?.message || err || 'callback-error')}`,
+      )
+    }
+  }
+
+  const handleAction = (signal) => {
+    const at = readNow()
+    pruneExpired(at)
+    const entry = tracked.get(signal.id)
+    if (!entry) return
+    if (at - entry.at > ttl) {
+      tracked.delete(signal.id)
+      return
+    }
+    tracked.delete(signal.id)
+    invokeCallback(
+      onAction,
+      { id: signal.id, actionKey: signal.actionKey, meta: entry.meta },
+      'onAction',
+    )
+  }
+
+  const handleClosed = (signal) => {
+    const at = readNow()
+    pruneExpired(at)
+    const entry = tracked.get(signal.id)
+    if (!entry) return
+    if (at - entry.at > ttl) {
+      tracked.delete(signal.id)
+      return
+    }
+    tracked.delete(signal.id)
+    invokeCallback(
+      onClose,
+      { id: signal.id, reason: signal.reason, meta: entry.meta },
+      'onClose',
+    )
+  }
+
+  const currentEnv = () => (env && typeof env === 'object' ? env : {})
+
+  const scheduleRestart = () => {
+    if (stopped) return
+    if (restarts >= restartCap) return
+    restarts += 1
+    if (restartTimer) {
+      clearTimeout(restartTimer)
+      restartTimer = null
+    }
+    restartTimer = setTimeout(() => {
+      restartTimer = null
+      if (stopped) return
+      const res = spawnMonitor()
+      if (!res.ok) scheduleRestart()
+    }, restartDelay)
+    try {
+      restartTimer.unref?.()
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const spawnMonitor = () => {
+    const safeEnv = currentEnv()
+    const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
+    let child = null
+    try {
+      child = doSpawn('gdbus', GDBUS_MONITOR_ARGS.slice(), {
+        shell: false,
+        env: safeEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+    } catch (err) {
+      lastError = String(err?.message || err || 'spawn-failed')
+      log(`linux action monitor spawn failed: ${lastError}`)
+      return { ok: false, error: lastError }
+    }
+    if (!child || typeof child.on !== 'function') {
+      lastError = 'invalid-child-process'
+      log(`linux action monitor spawn failed: ${lastError}`)
+      return { ok: false, error: lastError }
+    }
+
+    activeChild = child
+    try {
+      if (typeof child.unref === 'function') child.unref()
+    } catch {
+      /* ignore */
+    }
+
+    let lineBuf = ''
+    let blockLines = []
+    let blockBytes = 0
+    let stderrTail = ''
+    let settled = false
+
+    const processBlock = (block) => {
+      const action = parseActionInvokedSignal(block)
+      if (action) handleAction(action)
+      const closed = parseNotificationClosedSignal(block)
+      if (closed) handleClosed(closed)
+    }
+
+    const processLine = (rawLine) => {
+      if (activeChild !== child) return
+      const line = typeof rawLine === 'string' ? rawLine : String(rawLine ?? '')
+      const bounded = line.length > MAX_MONITOR_LINE ? trimTailBytes(line, MAX_MONITOR_LINE) : line
+      if (bounded) {
+        const action = parseActionInvokedSignal(bounded)
+        if (action) handleAction(action)
+        const closed = parseNotificationClosedSignal(bounded)
+        if (closed) handleClosed(closed)
+      }
+      if (/^(?:signal|method call|method return|error)\b/.test(bounded)) {
+        blockLines = [bounded]
+        blockBytes = Buffer.byteLength(bounded, 'utf8')
+        return
+      }
+      if (blockLines.length === 0) return
+      if (bounded.trim() === '') {
+        processBlock(blockLines.join('\n'))
+        blockLines = []
+        blockBytes = 0
+        return
+      }
+      blockLines.push(bounded)
+      blockBytes += Buffer.byteLength(bounded, 'utf8')
+      if (blockBytes > MAX_MONITOR_BLOCK) {
+        blockLines = []
+        blockBytes = 0
+        return
+      }
+      const blockText = blockLines.join('\n')
+      const action = parseActionInvokedSignal(blockText)
+      if (action) {
+        handleAction(action)
+        blockLines = []
+        blockBytes = 0
+        return
+      }
+      const closed = parseNotificationClosedSignal(blockText)
+      if (closed) {
+        handleClosed(closed)
+        blockLines = []
+        blockBytes = 0
+      }
+    }
+
+    const onStdout = (chunk) => {
+      if (activeChild !== child) return
+      try {
+        lineBuf += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '')
+        const parts = lineBuf.split(/\r?\n/)
+        lineBuf = parts.pop() ?? ''
+        for (const part of parts) processLine(part)
+        if (lineBuf.length > MAX_MONITOR_LINE) {
+          lineBuf = trimTailBytes(lineBuf, MAX_MONITOR_LINE)
+        }
+      } catch (err) {
+        log(`linux action monitor stdout error: ${String(err?.message || err || 'stdout-error')}`)
+      }
+    }
+
+    const onStderr = (chunk) => {
+      if (activeChild !== child) return
+      try {
+        stderrTail = pushTail(stderrTail, chunk, MAX_MONITOR_STDERR)
+      } catch {
+        /* ignore */
+      }
+    }
+
+    const handleExit = (detail) => {
+      if (activeChild !== child || settled) return
+      settled = true
+      activeChild = null
+      lastError = detail
+      log(`linux action monitor exited unexpectedly: ${detail}`)
+      scheduleRestart()
+    }
+
+    try {
+      if (child.stdout && typeof child.stdout.on === 'function') {
+        child.stdout.on('data', onStdout)
+      }
+      if (child.stderr && typeof child.stderr.on === 'function') {
+        child.stderr.on('data', onStderr)
+      }
+      child.on('error', (err) => {
+        handleExit(String(err?.message || err || 'child-error'))
+      })
+      const onProcessClose = (code, signal) => {
+        const tail = stderrTail.trim().slice(0, 240)
+        const detail =
+          tail ||
+          (signal
+            ? `signal-${signal}`
+            : `exit-${code === null || code === undefined ? 'null' : code}`)
+        handleExit(detail)
+      }
+      child.on('close', onProcessClose)
+      child.on('exit', onProcessClose)
+    } catch (err) {
+      activeChild = null
+      lastError = String(err?.message || err || 'child-listener-failed')
+      log(`linux action monitor listen failed: ${lastError}`)
+      return { ok: false, error: lastError }
+    }
+
+    return { ok: true, child }
+  }
+
+  const start = () => {
+    if (activeChild && !stopped) {
+      return { ok: true, started: false, reason: 'already-running' }
+    }
+    if (restartTimer) {
+      clearTimeout(restartTimer)
+      restartTimer = null
+    }
+    stopped = false
+    restarts = 0
+    const safeEnv = currentEnv()
+    const info = detectLinuxEnv({ env: safeEnv, whichFn, fsExistsFn, getuidFn })
+    if (!info.hasSessionBus) return { ok: false, started: false, reason: 'no-session-bus' }
+    if (info.backend !== 'gdbus') return { ok: false, started: false, reason: 'no-gdbus' }
+    const res = spawnMonitor()
+    if (!res.ok) {
+      return { ok: false, started: false, reason: 'spawn-failed' }
+    }
+    return { ok: true, started: true }
+  }
+
+  const stop = () => {
+    stopped = true
+    if (restartTimer) {
+      clearTimeout(restartTimer)
+      restartTimer = null
+    }
+    const child = activeChild
+    activeChild = null
+    if (child) {
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        /* ignore */
+      }
+    }
+    tracked.clear()
+  }
+
+  const track = (notificationId, meta) => {
+    if (!Number.isSafeInteger(notificationId) || notificationId <= 0) return false
+    const at = readNow()
+    pruneExpired(at)
+    if (tracked.has(notificationId)) tracked.delete(notificationId)
+    tracked.set(notificationId, { meta, at })
+    while (tracked.size > trackedCap) {
+      const oldest = tracked.keys().next().value
+      if (oldest === undefined) break
+      tracked.delete(oldest)
+    }
+    return true
+  }
+
+  const status = () => ({
+    running: Boolean(activeChild && !stopped),
+    stopped,
+    trackedCount: tracked.size,
+    restarts,
+    lastError,
+  })
+
+  return { start, stop, track, status }
 }
 
 /**

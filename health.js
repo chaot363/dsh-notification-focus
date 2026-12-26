@@ -10,6 +10,7 @@
 //   并且给每个状态配一句人话 + 一个能点的动作，用户不需要来问人。
 
 import { th } from './i18n.js'
+import { WEBHOOK_TEMPLATES, WEBHOOK_TRIGGERS } from './state-store.js'
 
 /** SHQueryUserNotificationState 的枚举名（探针里的 qunsName 用同一套字符串） */
 export const QUNS_NAMES = {
@@ -236,12 +237,28 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     }
   }
   if (effectiveSetting === 'DisabledForApplication' || p.appEnabled === 0) {
-    // 这个开关就在 HKCU 下，属于本用户权限内的事：**插件自己改**，不用用户去设置页找。
+    // Issue #5（Win11 Build 26300 实测）：HKCU 注册表已 Enabled=1/ShowBanner=1，
+    // 但 WpnUserService 的 wpndatabase.db（WinRT）仍报 DisabledForApplication。
+    // Windows 11 不会把 HKCU 注册表写入同步回 wpndatabase.db，继续让用户点「自动修复」
+    // 只会陷入死循环——此时 Open Windows Settings 才是真正出路，REPAIR/EXPORT 仍保留。
+    const hkcuAlreadyOn = effectiveSetting === NOTIFICATION_SETTINGS.DISABLED_FOR_APPLICATION
+      && p.appEnabled !== 0 && p.appEnabled !== '0'
+      && (p.appEnabled === 1 || p.appEnabled === '1' || p.appShowBanner === 1 || p.appShowBanner === '1')
+    if (hkcuAlreadyOn) {
+      return {
+        level: 'error', code: 'os_disabled_app',
+        title: th(locale, 'host.health.osApp.title'),
+        hint: th(locale, 'host.health.osAppWpn.hint'),
+        actions: [ACTIONS.OPEN_SETTINGS, ACTIONS.REPAIR, ACTIONS.EXPORT],
+      }
+    }
+    // 首次/确实未开：这个开关就在 HKCU 下，属于本用户权限内的事：**插件自己改**，
+    // 同时给 Windows 设置与导出诊断两个出口，避免修复无效时没有下一步。
     return {
       level: 'error', code: 'os_disabled_app',
       title: th(locale, 'host.health.osApp.title'),
       hint: th(locale, 'host.health.osApp.hint'),
-      actions: [ACTIONS.REPAIR],
+      actions: [ACTIONS.REPAIR, ACTIONS.OPEN_SETTINGS, ACTIONS.EXPORT],
     }
   }
   if (effectiveSetting === NOTIFICATION_SETTINGS.DISABLED_BY_GROUP_POLICY) {
@@ -551,7 +568,9 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
   // settingSource（WS4B 探针会提供）：Setting 是系统实时判定还是缓存，缺失时整行不输出（兼容旧探针）。
   if (probe?.settingSource) put(th(locale, 'host.health.report.settingSource'), String(probe.settingSource).slice(0, 120))
   put(th(locale, 'host.health.report.masterSwitch'), probe?.toastEnabled === 0 ? 'OFF' : 'on/default')
-  put(th(locale, 'host.health.report.appSwitch'), probe?.appEnabled === 0 ? 'OFF' : 'on/default')
+  // 三态与 appBanner 同口径（issue #5）：0=OFF，1=on，缺值/null/''=not-set（没设过 ≠ 开着）
+  const tri = (v) => (v === 0 || v === '0' ? 'OFF' : v === 1 || v === '1' ? 'on' : 'not-set')
+  put(th(locale, 'host.health.report.appSwitch'), tri(probe?.appEnabled))
   put(th(locale, 'host.health.report.protocolRegistered'), probe?.protocolOk ? 'yes' : 'NO')
   // 协议指向的脚本还在不在：升级/移动目录后 command 字符串还在、文件没了 → 点正文/按钮永久无反应
   // （2026-11-30 用户模拟复核 P1-2）。旧探针没有这个字段时写 unknown，不猜。
@@ -597,6 +616,16 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
   put(th(locale, 'host.health.report.clickEnabled'), onOff(settingsSummary?.clickEnabled))
   put(th(locale, 'host.health.report.approvalButtons'), onOff(settingsSummary?.approvalButtons))
   put(th(locale, 'host.health.report.approveEnabled'), onOff(settingsSummary?.approveEnabled))
+  // 离席 Webhook 只输出非敏感摘要：绝不输出 webhookUrl（含 token/路径/主机），只输出模板与触发条件。
+  // 仅在开启时追加一行，未开启/旧调用不新增任何行，保持既有报告逐字节不变。
+  if (settingsSummary?.webhookEnabled === true) {
+    const safeTemplate = WEBHOOK_TEMPLATES.includes(settingsSummary.webhookTemplate) ? settingsSummary.webhookTemplate : 'generic'
+    const safeTrigger = WEBHOOK_TRIGGERS.includes(settingsSummary.webhookTrigger) ? settingsSummary.webhookTrigger : 'away'
+    put('webhook', 'on (template=' + safeTemplate + ', trigger=' + safeTrigger + ')')
+  }
+  if (settingsSummary?.notifySubagentErrors === true) {
+    put('subagentErrors', 'on')
+  }
   {
     const id = identity && typeof identity === 'object' ? identity : {}
     put(th(locale, 'host.health.report.identity'),
@@ -612,7 +641,6 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
   // 系统抑制状态：这三项决定"通知进了通知中心但屏幕上没弹"。
   // 缺值一律写 not-set（不是 OFF）：没设过 = 用系统默认，不能当成"用户关掉了"。
   lines.push(th(locale, 'host.health.report.suppressionState'))
-  const tri = (v) => (v === 0 || v === '0' ? 'OFF' : v === 1 || v === '1' ? 'on' : 'not-set')
   put(th(locale, 'host.health.report.appBanner'), tri(probe?.appShowBanner))
   put(th(locale, 'host.health.report.globalNotifications'), tri(probe?.globalToastsEnabled))
   const qunsText = probe?.quns === null || probe?.quns === undefined || probe?.quns === ''

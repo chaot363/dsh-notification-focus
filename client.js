@@ -12,6 +12,8 @@ const FOCUS_ROUTE = '/api/dsh-notify/focus'
 const DIAG_ROUTE = '/api/dsh-notify/diag'
 const SNOOZE_ROUTE = '/api/dsh-notify/snooze'
 const CONFIG_ROUTE = '/api/dsh-notify/config'
+const CONFIG_EXPORT_ROUTE = '/api/dsh-notify/config/export'
+const CONFIG_IMPORT_ROUTE = '/api/dsh-notify/config/import'
 const TEST_ROUTE = '/api/dsh-notify/test'
 const STATUS_ROUTE = '/api/dsh-notify/status'
 const REPAIR_ROUTE = '/api/dsh-notify/repair'
@@ -20,6 +22,7 @@ const EXPORT_ROUTE = '/api/dsh-notify/export'
 const REPORT_PATH = '/api/dsh-notify/report'
 const PREVIEW_ROUTE = '/api/dsh-notify/preview'
 const PICK_AUDIO_ROUTE = '/api/dsh-notify/pick-audio'
+const WEBHOOK_TEST_ROUTE = '/api/dsh-notify/webhook/test'
 const IDLE_ROUTE = '/api/dsh-notify/idle'
 const HISTORY_ROUTE = '/api/dsh-notify/history'
 const NAVIGATE_ROUTE = '/api/dsh-notify/navigate'
@@ -109,13 +112,13 @@ const STRINGS_UI = {
     'ui.row.approvalBtnsTitle': '审批通知显示操作按钮', 'ui.row.approvalBtnsDesc': '开启后显示「拒绝 / 去 DSH 确认」；默认不含批准按钮',
     'ui.row.approveTitle': '允许通知内「批准一次」（高级）', 'ui.row.approveDesc': '默认关闭；开启后，能看到实际命令的通知才会出现批准按钮',
     'ui.row.approveRisk': '风险须知：批准令牌保存在系统通知记录中，同一账号下的其他程序可能读取并伪造点击；仅在你信任本机环境时开启。', 'ui.row.approveAria': '允许通知内批准一次',
-    'ui.tts.note': '注意：上面下拉里的「循环来电2」「循环闹钟2」等是内置系统音效；要用自己的音频文件，请在下面对应类型的「本地音频文件」框里填完整路径。同时开启语音播报与自定义音时，只播放语音播报，自定义音被忽略（避免两种声音叠在一起）',
+    'ui.tts.note': '「常规与提醒」中的「循环来电2」「循环闹钟2」等为内置系统音效；要用自己的音频文件，请在下方「自定义本地音频」中填写完整路径。同时开启语音播报与自定义音时，只播放语音播报，自定义音被忽略（避免两种声音叠在一起）。',
     'ui.tts.title': '语音播报', 'ui.tts.desc': '通知时用中文读出摘要；开启后系统提示音不重复播放',
     'ui.voice.title': '朗读语音', 'ui.voice.desc': '留空使用系统默认中文语音', 'ui.voice.systemDefault': '系统默认',
     'ui.voice.saved': '已保存播报音色：{voice}', 'ui.voice.disabledHint': '先开启「语音播报」，这里的选择才会生效',
     'ui.voice.listFailed': '未能读取已安装的语音列表（可能没有可用语音），下拉仅显示系统默认音色；稍后重新打开设置页可重试',
     'ui.dnd.title': '系统免打扰时静音语音/自定义提示音', 'ui.dnd.desc': '仅影响语音播报与自定义音，不影响通知本身；读取失败时不静音',
-    'ui.custom.rowTitle': '{kind}·本地音频文件', 'ui.custom.desc': '填自己的 .wav/.mp3 完整路径（可含中文），例如 C:\\音效\\提示.wav；留空则用上面下拉里的内置音效，失焦即保存；开启语音播报时此项不生效',
+    'ui.custom.rowTitle': '{kind}·本地音频文件', 'ui.custom.desc': '填自己的 .wav/.mp3 完整路径（可含中文），例如 C:\\音效\\提示.wav；留空则使用「常规与提醒」中对应类型选择的提示音，失焦即保存；开启语音播报时此项不生效',
     'ui.custom.placeholder': '留空=内置音效', 'ui.custom.aria': '{kind}本地音频文件路径', 'ui.custom.invalid': '路径无效：需为本地绝对路径且以 .wav/.mp3/.m4a/.wma/.aac/.flac 结尾',
     'ui.history.recordTitle': '记录通知', 'ui.history.recordDesc': '只记录提醒摘要，不记录会话正文；最多保留 200 条 / 7 天',
     'ui.history.searchPlaceholder': '搜索标题或会话…', 'ui.history.searchAria': '搜索历史记录', 'ui.history.all': '全部',
@@ -137,6 +140,29 @@ const STRINGS_UI = {
     'ui.sec.customAudio': '自定义本地音频', 'ui.sec.systemDnd': '系统免打扰',
     'ui.custom.browse': '浏览…', 'ui.custom.browsing': '选择中…', 'ui.custom.pickFailed': '打开文件选择失败，请重试或手动填写路径', 'ui.custom.picked': '已选择：{path}',
     'ui.history.copy': '复制', 'ui.history.copied': '已复制', 'ui.history.copyFailed': '复制失败', 'ui.history.sessionFilter': '按会话筛选', 'ui.history.allSessions': '全部会话',
+    'ui.tabs.aria': '设置分区', 'ui.tabs.general': '常规与提醒', 'ui.tabs.audio': '音频与语音', 'ui.tabs.rules': '静默与规则', 'ui.tabs.history': '历史与备份',
+    'ui.minDuration.title': '最短回合耗时过滤', 'ui.minDuration.desc': '仅过滤耗时短于此秒数的「任务完成」提醒（0 = 关闭）；审批、提问与出错始终立即提醒',
+    'ui.backup.sec': '配置备份与迁移', 'ui.backup.desc': '仅导出可移植的偏好设置，不含凭据、历史或聊天内容',
+    'ui.backup.export': '导出 JSON', 'ui.backup.import': '导入 JSON', 'ui.backup.exported': '配置 JSON 已复制并尝试下载', 'ui.backup.exportFailed': '导出配置失败',
+    'ui.backup.pasteAria': '粘贴配置 JSON', 'ui.backup.pastePlaceholder': '在此粘贴导出的 JSON…', 'ui.backup.chooseFile': '选择 .json 文件', 'ui.backup.apply': '应用导入',
+    'ui.backup.importOk': '配置已导入', 'ui.backup.importFailed': '导入失败：JSON 无效或不受支持',
+    'ui.footer.github': 'GitHub 项目主页 · 文档与更新日志',
+    'ui.switch.on': '已开启', 'ui.switch.off': '已关闭',
+    'ui.field.notifySubagentErrors': '子代理出错提醒', 'ui.field.webhook': 'Webhook 推送',
+    'ui.subagentErr.title': '子代理出错时提醒（DSH 0.4+）',
+    'ui.subagentErr.desc': '仅当后台子代理遇到错误、被阻塞或耗尽 Token 时提醒；正常完成的子代理仍保持静默，避免刷屏',
+    'ui.sec.webhook': '离席 Webhook 推送',
+    'ui.webhook.privacyNote': '隐私说明：只推送经过清理的摘要元数据（类型、标题模板、时间等），绝不发送聊天或模型原始文本；Webhook 地址会自动从「配置导出」和「诊断报告」中移除。',
+    'ui.webhook.enabledTitle': '启用 Webhook 推送',
+    'ui.webhook.enabledDesc': '把通知摘要推送到你自建的服务（如 Bark、ntfy、飞书、钉钉、企业微信、Discord、Slack）',
+    'ui.webhook.templateTitle': '推送模板', 'ui.webhook.templateDesc': '选择目标服务能识别的消息格式', 'ui.webhook.tpl.generic': '通用 JSON',
+    'ui.webhook.triggerTitle': '推送时机', 'ui.webhook.triggerDesc': '控制哪些通知会触发 Webhook',
+    'ui.webhook.trigger.away': '仅离席/后台时推送', 'ui.webhook.trigger.urgent': '仅审批与出错时推送', 'ui.webhook.trigger.always': '全部已启用类型',
+    'ui.webhook.urlTitle': 'Webhook 地址（HTTPS）', 'ui.webhook.urlDesc': '仅接受以 https:// 开头的地址；留空表示不推送；地址不会写入配置导出或诊断报告',
+    'ui.webhook.urlPlaceholder': 'https://example.com/hook', 'ui.webhook.urlAria': 'Webhook 地址',
+    'ui.webhook.urlWarn': '地址必须以 https:// 开头，当前输入无效，未保存',
+    'ui.webhook.show': '显示', 'ui.webhook.hide': '隐藏',
+    'ui.webhook.testBtn': '测试 Webhook', 'ui.webhook.testOk': '测试成功：Webhook 已接受推送', 'ui.webhook.testFailed': '测试失败：请检查地址、网络或目标服务',
   },
   en: {
     'ui.loading': 'Loading…',
@@ -212,13 +238,13 @@ const STRINGS_UI = {
     'ui.row.approvalBtnsTitle': 'Show action buttons on approval notifications', 'ui.row.approvalBtnsDesc': 'Shows "Reject" / "Confirm in DSH" when enabled; no approve button by default',
     'ui.row.approveTitle': 'Allow "Approve once" in notifications (advanced)', 'ui.row.approveDesc': 'Off by default; when enabled, the approve button only appears on notifications that show the actual command',
     'ui.row.approveRisk': 'Risk notice: the approval token is stored in the system notification record and other programs under the same account may read and forge clicks; only enable this if you trust this machine. ', 'ui.row.approveAria': 'Allow "Approve once" in notifications',
-    'ui.tts.note': 'Note: items such as "Looping call 2" above are built-in system sounds; to use your own audio file, enter its full path in the local audio file box for that type below. When voice announcements and custom sounds are both on, only voice announcements play and custom sounds are ignored (so the two do not overlap)',
+    'ui.tts.note': 'Built-in system sounds such as "Looping call 2" and "Looping alarm 2" live in the "General" tab; to use your own audio file, enter its full path under "Custom local audio" below. When voice announcements and custom sounds are both on, only voice announcements play and custom sounds are ignored (so the two do not overlap).',
     'ui.tts.title': 'Voice announcements', 'ui.tts.desc': 'Read a summary aloud when a notification arrives; system sounds are not played again when this is on',
     'ui.voice.title': 'Spoken voice', 'ui.voice.desc': 'Blank uses the system default voice', 'ui.voice.systemDefault': 'System default',
     'ui.voice.saved': 'Voice saved: {voice}', 'ui.voice.disabledHint': 'Turn on "Voice announcements" first for this to take effect',
     'ui.voice.listFailed': 'Could not read the installed voice list (there may be no voices available); only the system default voice is shown. Reopen this settings page later to retry.',
     'ui.dnd.title': 'Mute voice announcements and custom sounds during system Do Not Disturb', 'ui.dnd.desc': 'Only affects voice announcements and custom sounds, not notifications themselves; sounds play normally if the system state cannot be read',
-    'ui.custom.rowTitle': '{kind}: local audio file', 'ui.custom.desc': 'Enter the full path of your own .wav or .mp3 file (Chinese paths are fine), e.g. C:\\Sounds\\alert.wav; blank uses the built-in sound from the dropdown above; saving happens on blur; this is ignored while voice announcements are on',
+    'ui.custom.rowTitle': '{kind}: local audio file', 'ui.custom.desc': 'Enter the full path of your own .wav or .mp3 file (Chinese paths are fine), e.g. C:\\Sounds\\alert.wav; blank uses the sound selected for this type in "General"; saving happens on blur; this is ignored while voice announcements are on',
     'ui.custom.placeholder': 'Blank = system sound', 'ui.custom.aria': '{kind}: local audio file path', 'ui.custom.invalid': 'Invalid path: must be a local absolute path ending in .wav, .mp3, .m4a, .wma, .aac or .flac',
     'ui.history.recordTitle': 'Record notifications', 'ui.history.recordDesc': 'Only records reminder summaries, never session content; keeps at most 200 entries for 7 days',
     'ui.history.searchPlaceholder': 'Search titles or sessions…', 'ui.history.searchAria': 'Search history', 'ui.history.all': 'All',
@@ -240,6 +266,29 @@ const STRINGS_UI = {
     'ui.sec.customAudio': 'Custom local audio', 'ui.sec.systemDnd': 'System Do Not Disturb',
     'ui.custom.browse': 'Browse…', 'ui.custom.browsing': 'Choosing…', 'ui.custom.pickFailed': 'Could not open the file picker; retry or type the path manually', 'ui.custom.picked': 'Selected: {path}',
     'ui.history.copy': 'Copy', 'ui.history.copied': 'Copied', 'ui.history.copyFailed': 'Copy failed', 'ui.history.sessionFilter': 'Filter by session', 'ui.history.allSessions': 'All sessions',
+    'ui.tabs.aria': 'Settings sections', 'ui.tabs.general': 'General', 'ui.tabs.audio': 'Audio', 'ui.tabs.rules': 'Rules', 'ui.tabs.history': 'History',
+    'ui.minDuration.title': 'Minimum turn duration', 'ui.minDuration.desc': 'Skip completion alerts for turns shorter than this many seconds (0 = off); approvals, questions, and errors always notify',
+    'ui.backup.sec': 'Configuration backup', 'ui.backup.desc': 'Exports portable preferences only; no credentials, history, or chat content',
+    'ui.backup.export': 'Export JSON', 'ui.backup.import': 'Import JSON', 'ui.backup.exported': 'Configuration JSON copied and download started', 'ui.backup.exportFailed': 'Failed to export configuration',
+    'ui.backup.pasteAria': 'Paste configuration JSON', 'ui.backup.pastePlaceholder': 'Paste exported JSON here…', 'ui.backup.chooseFile': 'Choose .json file', 'ui.backup.apply': 'Apply import',
+    'ui.backup.importOk': 'Configuration imported', 'ui.backup.importFailed': 'Import failed: invalid or unsupported JSON',
+    'ui.footer.github': 'GitHub Repository · Docs & Changelog',
+    'ui.switch.on': 'On', 'ui.switch.off': 'Off',
+    'ui.field.notifySubagentErrors': 'Subagent error alerts', 'ui.field.webhook': 'Webhook push',
+    'ui.subagentErr.title': 'Notify on subagent errors (DSH 0.4+)',
+    'ui.subagentErr.desc': 'Alert only when a background subagent hits an error, is blocked, or runs out of tokens; normal subagent completions stay silent',
+    'ui.sec.webhook': 'Away-from-desk webhook',
+    'ui.webhook.privacyNote': 'Privacy: only sanitized summary metadata is sent (kind, title template, time, and similar), never raw chat or model text; the webhook URL is automatically stripped from Config Export and Diagnostic Reports.',
+    'ui.webhook.enabledTitle': 'Enable webhook push',
+    'ui.webhook.enabledDesc': 'Push notification summaries to your own service (Bark, ntfy, Feishu, DingTalk, WeCom, Discord, Slack)',
+    'ui.webhook.templateTitle': 'Payload template', 'ui.webhook.templateDesc': 'Pick the message format your target service understands', 'ui.webhook.tpl.generic': 'Generic JSON',
+    'ui.webhook.triggerTitle': 'When to push', 'ui.webhook.triggerDesc': 'Controls which notifications trigger the webhook',
+    'ui.webhook.trigger.away': 'Only when away or in background', 'ui.webhook.trigger.urgent': 'Only approvals and errors', 'ui.webhook.trigger.always': 'All enabled types',
+    'ui.webhook.urlTitle': 'Webhook URL (HTTPS)', 'ui.webhook.urlDesc': 'Only addresses starting with https:// are accepted; leave blank to disable pushing; the URL is never included in config exports or diagnostic reports',
+    'ui.webhook.urlPlaceholder': 'https://example.com/hook', 'ui.webhook.urlAria': 'Webhook URL',
+    'ui.webhook.urlWarn': 'The URL must start with https://; the current value is invalid and was not saved',
+    'ui.webhook.show': 'Show', 'ui.webhook.hide': 'Hide',
+    'ui.webhook.testBtn': 'Test webhook', 'ui.webhook.testOk': 'Test succeeded: the webhook accepted the push', 'ui.webhook.testFailed': 'Test failed: check the URL, network, or target service',
   },
 }
 // P2 四语语言包（client 键）：键集与 zh/en 全等，th/tUi 链自然命中，先于下方解析代码生效。
@@ -446,7 +495,7 @@ Object.assign(STRINGS_UI, {
     "ui.row.approveDesc": "預設關閉；開啟後，只有能看到實際命令的通知才會出現核准按鈕",
     "ui.row.approveRisk": "風險須知：核准權杖儲存在系統通知記錄中，同一帳號下的其他程式可能讀取並偽造點按；僅在你信任本機環境時開啟",
     "ui.row.approveAria": "允許通知內核准一次",
-    "ui.tts.note": "注意：上方下拉式選單中的「迴圈來電2」「迴圈鬧鐘2」等是內建系統音效；若要使用自己的音訊檔案，請在下方對應類型的「本機音訊檔案」輸入框中填寫完整路徑。同時開啟語音播報與自訂音效時，只播放語音播報，自訂音效會被忽略（避免兩種聲音疊在一起）",
+    "ui.tts.note": "「一般與提醒」中的「迴圈來電2」「迴圈鬧鐘2」等為內建系統音效；若要使用自己的音訊檔案，請在下方「自訂本機音訊」中填寫完整路徑。同時開啟語音播報與自訂音效時，只播放語音播報，自訂音效會被忽略（避免兩種聲音疊在一起）。",
     "ui.tts.title": "語音播報",
     "ui.tts.desc": "通知時以中文朗讀摘要；開啟後系統音效不會重複播放",
     "ui.voice.title": "朗讀語音",
@@ -458,7 +507,7 @@ Object.assign(STRINGS_UI, {
     "ui.dnd.title": "系統請勿打擾模式時靜音語音/自訂音效",
     "ui.dnd.desc": "僅影響語音播報與自訂音效，不影響通知本身；讀取失敗時不會靜音",
     "ui.custom.rowTitle": "{kind}·本機音訊檔案",
-    "ui.custom.desc": "填寫自己的 .wav/.mp3 完整路徑（可含中文），例如 C:\\音效\\提示.wav；留空則使用上方下拉式選單內的內建音效，失去焦點時即儲存；開啟語音播報時此項不會生效",
+    "ui.custom.desc": "填寫自己的 .wav/.mp3 完整路徑（可含中文），例如 C:\\音效\\提示.wav；留空則使用「一般與提醒」中對應類型選擇的通知音效，失去焦點時即儲存；開啟語音播報時此項不會生效",
     "ui.custom.placeholder": "留空=系統音",
     "ui.custom.aria": "「{kind}」的本機音訊檔案路徑",
     "ui.custom.invalid": "路徑無效：必須為本機絕對路徑，且以 .wav/.mp3/.m4a/.wma/.aac/.flac 結尾",
@@ -518,6 +567,54 @@ Object.assign(STRINGS_UI, {
     "ui.history.copyFailed": "複製失敗",
     "ui.history.sessionFilter": "依會話篩選",
     "ui.history.allSessions": "全部會話",
+    "ui.tabs.aria": "設定分區",
+    "ui.tabs.general": "一般與提醒",
+    "ui.tabs.audio": "音訊與語音",
+    "ui.tabs.rules": "靜音與規則",
+    "ui.tabs.history": "歷史與備份",
+    "ui.minDuration.title": "最短回合耗時過濾",
+    "ui.minDuration.desc": "僅過濾耗時短於此秒數的「任務完成」提醒（0 = 關閉）；審批、提問與出錯始終立即提醒",
+    "ui.backup.sec": "設定備份與移轉",
+    "ui.backup.desc": "僅匯出可攜的偏好設定，不含憑證、歷史或聊天內容",
+    "ui.backup.export": "匯出 JSON",
+    "ui.backup.import": "匯入 JSON",
+    "ui.backup.exported": "設定 JSON 已複製並嘗試下載",
+    "ui.backup.exportFailed": "匯出設定失敗",
+    "ui.backup.pasteAria": "貼上設定 JSON",
+    "ui.backup.pastePlaceholder": "在此貼上匯出的 JSON…",
+    "ui.backup.chooseFile": "選擇 .json 檔案",
+    "ui.backup.apply": "套用匯入",
+    "ui.backup.importOk": "設定已匯入",
+    "ui.backup.importFailed": "匯入失敗：JSON 無效或不受支援",
+    "ui.footer.github": "GitHub 專案首頁 · 文件與更新日誌",
+    "ui.switch.on": "已開啟",
+    "ui.switch.off": "已關閉",
+    "ui.field.notifySubagentErrors": "子代理出錯提醒",
+    "ui.field.webhook": "Webhook 推送",
+    "ui.subagentErr.title": "子代理出錯時提醒（DSH 0.4+）",
+    "ui.subagentErr.desc": "僅當背景子代理遇到錯誤、被阻擋或耗盡 Token 時提醒；正常完成的子代理仍保持靜默，避免洗版",
+    "ui.sec.webhook": "離席 Webhook 推送",
+    "ui.webhook.privacyNote": "隱私說明：只推送經過清理的摘要中繼資料（類型、標題範本、時間等），絕不傳送聊天或模型原始文字；Webhook 位址會自動從「設定匯出」和「診斷報告」中移除。",
+    "ui.webhook.enabledTitle": "啟用 Webhook 推送",
+    "ui.webhook.enabledDesc": "把通知摘要推送到你自建的服務（如 Bark、ntfy、飛書、釘釘、企業微信、Discord、Slack）",
+    "ui.webhook.templateTitle": "推送範本",
+    "ui.webhook.templateDesc": "選擇目標服務能識別的訊息格式",
+    "ui.webhook.tpl.generic": "通用 JSON",
+    "ui.webhook.triggerTitle": "推送時機",
+    "ui.webhook.triggerDesc": "控制哪些通知會觸發 Webhook",
+    "ui.webhook.trigger.away": "僅離席/背景時推送",
+    "ui.webhook.trigger.urgent": "僅審批與出錯時推送",
+    "ui.webhook.trigger.always": "全部已啟用類型",
+    "ui.webhook.urlTitle": "Webhook 位址（HTTPS）",
+    "ui.webhook.urlDesc": "僅接受以 https:// 開頭的位址；留空表示不推送；位址不會寫入設定匯出或診斷報告",
+    "ui.webhook.urlPlaceholder": "https://example.com/hook",
+    "ui.webhook.urlAria": "Webhook 位址",
+    "ui.webhook.urlWarn": "位址必須以 https:// 開頭，目前輸入無效，未儲存",
+    "ui.webhook.show": "顯示",
+    "ui.webhook.hide": "隱藏",
+    "ui.webhook.testBtn": "測試 Webhook",
+    "ui.webhook.testOk": "測試成功：Webhook 已接受推送",
+    "ui.webhook.testFailed": "測試失敗：請檢查位址、網路或目標服務",
   },
   "ja": {
     "ui.loading": "読み込み中…",
@@ -721,7 +818,7 @@ Object.assign(STRINGS_UI, {
     "ui.row.approveDesc": "既定ではオフです。有効にすると、実際のコマンドを確認できる通知にのみ「一度だけ承認」ボタンが表示されます",
     "ui.row.approveRisk": "リスクに関する注意：承認トークンはシステム通知の記録に保存されます。同じアカウントの他のプログラムがそれを読み取ってクリックを偽装する可能性があります。信頼できる環境でのみ有効にしてください",
     "ui.row.approveAria": "通知内で「一度だけ承認」を許可（詳細設定）",
-    "ui.tts.note": "注意：上のドロップダウンにある「ループ着信音 2」「ループ目覚まし音 2」などは組み込みのシステムサウンドです。独自のオーディオファイルを使用する場合は、下の該当タイプの「ローカルオーディオファイル」ボックスに完全なパスを入力してください。音声読み上げとカスタムサウンドの両方が有効な場合は、音声読み上げのみが再生され、カスタムサウンドは無視されます（2 つの音声が重ならないようにするためです）",
+    "ui.tts.note": "「一般と通知」にある「ループ着信音 2」「ループ目覚まし音 2」などは組み込みのシステムサウンドです。独自のオーディオファイルを使用する場合は、下の「カスタムローカルオーディオ」に完全なパスを入力してください。音声読み上げとカスタムサウンドの両方が有効な場合は、音声読み上げのみが再生され、カスタムサウンドは無視されます（2 つの音声が重ならないようにするためです）。",
     "ui.tts.title": "音声読み上げ",
     "ui.tts.desc": "通知時に要約を読み上げます。有効にするとシステム通知音は再再生されません",
     "ui.voice.title": "読み上げ音声",
@@ -733,7 +830,7 @@ Object.assign(STRINGS_UI, {
     "ui.dnd.title": "システムが応答不可のときに音声読み上げとカスタムサウンドをミュートする",
     "ui.dnd.desc": "音声読み上げとカスタムサウンドにのみ影響し、通知自体には影響しません。状態を読み取れない場合はミュートしません",
     "ui.custom.rowTitle": "{kind}・ローカルオーディオファイル",
-    "ui.custom.desc": "独自の .wav／.mp3 ファイルの完全なパスを入力してください（日本語パスも使用できます）。例：C:\\Sounds\\alert.wav。空欄の場合は上のドロップダウンの組み込みサウンドを使用します。フォーカスを外れた時点で保存されます。音声読み上げが有効な場合は、この設定は有効になりません",
+    "ui.custom.desc": "独自の .wav／.mp3 ファイルの完全なパスを入力してください（日本語パスも使用できます）。例：C:\\Sounds\\alert.wav。空欄の場合は「一般と通知」でその種類に選んだ通知音を使用します。フォーカスを外れた時点で保存されます。音声読み上げが有効な場合は、この設定は有効になりません",
     "ui.custom.placeholder": "空欄の場合はシステムサウンド",
     "ui.custom.aria": "{kind}：ローカルオーディオファイルのパス",
     "ui.custom.invalid": "パスが無効です：ローカルの絶対パスで、.wav、.mp3、.m4a、.wma、.aac、.flac のいずれかで終わる必要があります",
@@ -793,6 +890,54 @@ Object.assign(STRINGS_UI, {
     "ui.history.copyFailed": "コピーに失敗しました",
     "ui.history.sessionFilter": "セッションで絞り込み",
     "ui.history.allSessions": "すべてのセッション",
+    "ui.tabs.aria": "設定セクション",
+    "ui.tabs.general": "一般と通知",
+    "ui.tabs.audio": "音声と読み上げ",
+    "ui.tabs.rules": "サイレントとルール",
+    "ui.tabs.history": "履歴とバックアップ",
+    "ui.minDuration.title": "最短ターン時間フィルター",
+    "ui.minDuration.desc": "この秒数より短いターンの「タスク完了」通知のみをスキップします（0 = オフ）。承認・質問・エラーは常に即時通知します",
+    "ui.backup.sec": "設定のバックアップと移行",
+    "ui.backup.desc": "移行可能な設定のみをエクスポートします。認証情報・履歴・チャット内容は含みません",
+    "ui.backup.export": "JSON をエクスポート",
+    "ui.backup.import": "JSON をインポート",
+    "ui.backup.exported": "設定 JSON をコピーし、ダウンロードを開始しました",
+    "ui.backup.exportFailed": "設定のエクスポートに失敗しました",
+    "ui.backup.pasteAria": "設定 JSON を貼り付け",
+    "ui.backup.pastePlaceholder": "エクスポートした JSON をここに貼り付け…",
+    "ui.backup.chooseFile": ".json ファイルを選択",
+    "ui.backup.apply": "インポートを適用",
+    "ui.backup.importOk": "設定をインポートしました",
+    "ui.backup.importFailed": "インポートに失敗しました：JSON が無効か未対応です",
+    "ui.footer.github": "GitHub リポジトリ · ドキュメントと変更履歴",
+    "ui.switch.on": "オン",
+    "ui.switch.off": "オフ",
+    "ui.field.notifySubagentErrors": "サブエージェントのエラー通知",
+    "ui.field.webhook": "Webhook プッシュ",
+    "ui.subagentErr.title": "サブエージェントのエラー時に通知（DSH 0.4+）",
+    "ui.subagentErr.desc": "バックグラウンドのサブエージェントがエラー・ブロック・トークン枯渇になったときだけ通知します。正常に完了したサブエージェントは通知せず、通知が溢れるのを防ぎます",
+    "ui.sec.webhook": "離席時の Webhook プッシュ",
+    "ui.webhook.privacyNote": "プライバシー: 送信するのは整理された要約メタデータ（種類・タイトルのテンプレート・時刻など）のみで、チャットやモデルの生テキストは一切送信しません。Webhook の URL は「設定のエクスポート」と「診断レポート」から自動的に除外されます。",
+    "ui.webhook.enabledTitle": "Webhook プッシュを有効にする",
+    "ui.webhook.enabledDesc": "通知の要約を自前のサービス（Bark、ntfy、Feishu、DingTalk、WeCom、Discord、Slack など）に送ります",
+    "ui.webhook.templateTitle": "ペイロードのテンプレート",
+    "ui.webhook.templateDesc": "送信先サービスが解釈できるメッセージ形式を選びます",
+    "ui.webhook.tpl.generic": "汎用 JSON",
+    "ui.webhook.triggerTitle": "プッシュするタイミング",
+    "ui.webhook.triggerDesc": "どの通知で Webhook を送るかを制御します",
+    "ui.webhook.trigger.away": "離席中・バックグラウンド時のみ",
+    "ui.webhook.trigger.urgent": "承認とエラーのみ",
+    "ui.webhook.trigger.always": "有効なすべての種類",
+    "ui.webhook.urlTitle": "Webhook URL（HTTPS）",
+    "ui.webhook.urlDesc": "https:// で始まる URL のみ使用できます。空欄にすると送信しません。URL は設定のエクスポートや診断レポートには含まれません",
+    "ui.webhook.urlPlaceholder": "https://example.com/hook",
+    "ui.webhook.urlAria": "Webhook URL",
+    "ui.webhook.urlWarn": "URL は https:// で始まる必要があります。現在の入力は無効なため保存しません",
+    "ui.webhook.show": "表示",
+    "ui.webhook.hide": "非表示",
+    "ui.webhook.testBtn": "Webhook をテスト",
+    "ui.webhook.testOk": "テスト成功: Webhook がプッシュを受け付けました",
+    "ui.webhook.testFailed": "テスト失敗: URL・ネットワーク・送信先サービスを確認してください",
   },
   "ru": {
     "ui.loading": "Загрузка…",
@@ -996,7 +1141,7 @@ Object.assign(STRINGS_UI, {
     "ui.row.approveDesc": "По умолчанию выключено; после включения кнопка «Одобрить один раз» появляется только в уведомлениях, где видно фактическую команду",
     "ui.row.approveRisk": "Уведомление о риске: токен для действия «Одобрить один раз» хранится в записи системного уведомления, и другие программы под той же учётной записью могут прочитать его и подделать щелчок; включайте только если доверяете окружению на этом компьютере.",
     "ui.row.approveAria": "Разрешить «Одобрить один раз» в уведомлениях",
-    "ui.tts.note": "Примечание: элементы «Циклический звонок 2» и «Циклический будильник 2» выше — встроенные системные звуки; чтобы использовать собственный аудиофайл, укажите его полный путь в поле «Локальный аудиофайл» для соответствующего типа ниже. Если одновременно включены голосовое оповещение и свой звук, воспроизводится только голосовое оповещение, а свой звук игнорируется (чтобы два звука не перекрывались)",
+    "ui.tts.note": "Встроенные системные звуки, такие как «Циклический звонок 2» и «Циклический будильник 2», находятся на вкладке «Общие»; чтобы использовать собственный аудиофайл, укажите его полный путь в разделе «Пользовательский локальный звук» ниже. Если одновременно включены голосовое оповещение и свой звук, воспроизводится только голосовое оповещение, а свой звук игнорируется (чтобы два звука не перекрывались).",
     "ui.tts.title": "Голосовое оповещение",
     "ui.tts.desc": "При уведомлении вслух зачитывать сводку; при включении системный звук не воспроизводится повторно",
     "ui.voice.title": "Голос озвучки",
@@ -1008,7 +1153,7 @@ Object.assign(STRINGS_UI, {
     "ui.dnd.title": "Отключение голосового оповещения и своего звука при системном режиме «Не беспокоить»",
     "ui.dnd.desc": "Влияет только на голосовые оповещения и собственные звуки, а не на сами уведомления; при ошибке чтения состояния звуки не отключаются",
     "ui.custom.rowTitle": "{kind}: локальный аудиофайл",
-    "ui.custom.desc": "Укажите полный путь к собственному файлу .wav/.mp3 (пути с китайскими символами допустимы), например C:\\Звуки\\оповещение.wav; пустое значение означает встроенный звук из раскрывающегося списка выше; сохранение происходит при потере фокуса; при включённом голосовом оповещении этот параметр не действует",
+    "ui.custom.desc": "Укажите полный путь к собственному файлу .wav/.mp3 (пути с китайскими символами допустимы), например C:\\Звуки\\оповещение.wav; пустое значение означает звук, выбранный для этого типа на вкладке «Общие»; сохранение происходит при потере фокуса; при включённом голосовом оповещении этот параметр не действует",
     "ui.custom.placeholder": "Пусто = системный звук",
     "ui.custom.aria": "{kind}: путь к локальному аудиофайлу",
     "ui.custom.invalid": "Недопустимый путь: требуется локальный абсолютный путь, заканчивающийся на .wav, .mp3, .m4a, .wma, .aac или .flac",
@@ -1068,6 +1213,54 @@ Object.assign(STRINGS_UI, {
     "ui.history.copyFailed": "Не удалось скопировать",
     "ui.history.sessionFilter": "Фильтр по сеансу",
     "ui.history.allSessions": "Все сеансы",
+    "ui.tabs.aria": "Разделы настроек",
+    "ui.tabs.general": "Общие",
+    "ui.tabs.audio": "Звук и речь",
+    "ui.tabs.rules": "Тишина и правила",
+    "ui.tabs.history": "История и резервная копия",
+    "ui.minDuration.title": "Минимальная длительность хода",
+    "ui.minDuration.desc": "Пропускать уведомления о завершении ходов короче указанного числа секунд (0 = выкл.); одобрения, вопросы и ошибки уведомляют всегда",
+    "ui.backup.sec": "Резервное копирование настроек",
+    "ui.backup.desc": "Экспортируются только переносимые настройки; без учётных данных, истории и переписки",
+    "ui.backup.export": "Экспорт JSON",
+    "ui.backup.import": "Импорт JSON",
+    "ui.backup.exported": "JSON настроек скопирован и скачивание запущено",
+    "ui.backup.exportFailed": "Не удалось экспортировать настройки",
+    "ui.backup.pasteAria": "Вставьте JSON настроек",
+    "ui.backup.pastePlaceholder": "Вставьте сюда экспортированный JSON…",
+    "ui.backup.chooseFile": "Выбрать файл .json",
+    "ui.backup.apply": "Применить импорт",
+    "ui.backup.importOk": "Настройки импортированы",
+    "ui.backup.importFailed": "Ошибка импорта: неверный или неподдерживаемый JSON",
+    "ui.footer.github": "GitHub проекта · Документация и изменения",
+    "ui.switch.on": "Вкл",
+    "ui.switch.off": "Выкл",
+    "ui.field.notifySubagentErrors": "Оповещения об ошибках субагентов",
+    "ui.field.webhook": "Webhook-отправка",
+    "ui.subagentErr.title": "Оповещать об ошибках субагентов (DSH 0.4+)",
+    "ui.subagentErr.desc": "Уведомлять только когда фоновый субагент столкнулся с ошибкой, заблокирован или исчерпал токены; нормально завершённые субагенты остаются без уведомлений, чтобы не засорять экран",
+    "ui.sec.webhook": "Webhook при отсутствии",
+    "ui.webhook.privacyNote": "Конфиденциальность: отправляются только очищенные метаданные сводки (тип, шаблон заголовка, время и т. п.), никогда не отправляется исходный текст чата или модели; URL webhook автоматически исключается из экспорта настроек и диагностических отчётов.",
+    "ui.webhook.enabledTitle": "Включить отправку Webhook",
+    "ui.webhook.enabledDesc": "Отправлять сводки уведомлений в ваш собственный сервис (Bark, ntfy, Feishu, DingTalk, WeCom, Discord, Slack)",
+    "ui.webhook.templateTitle": "Шаблон полезной нагрузки",
+    "ui.webhook.templateDesc": "Выберите формат сообщения, который понимает целевой сервис",
+    "ui.webhook.tpl.generic": "Универсальный JSON",
+    "ui.webhook.triggerTitle": "Когда отправлять",
+    "ui.webhook.triggerDesc": "Определяет, какие уведомления запускают webhook",
+    "ui.webhook.trigger.away": "Только при отсутствии или в фоне",
+    "ui.webhook.trigger.urgent": "Только одобрения и ошибки",
+    "ui.webhook.trigger.always": "Все включённые типы",
+    "ui.webhook.urlTitle": "URL Webhook (HTTPS)",
+    "ui.webhook.urlDesc": "Принимаются только адреса, начинающиеся с https://; оставьте поле пустым, чтобы отключить отправку; URL не попадает в экспорт настроек и диагностические отчёты",
+    "ui.webhook.urlPlaceholder": "https://example.com/hook",
+    "ui.webhook.urlAria": "URL Webhook",
+    "ui.webhook.urlWarn": "URL должен начинаться с https://; текущее значение недействительно и не сохранено",
+    "ui.webhook.show": "Показать",
+    "ui.webhook.hide": "Скрыть",
+    "ui.webhook.testBtn": "Проверить Webhook",
+    "ui.webhook.testOk": "Проверка успешна: webhook принял отправку",
+    "ui.webhook.testFailed": "Проверка не удалась: проверьте URL, сеть или целевой сервис",
   },
   "ko": {
     "ui.loading": "로딩 중…",
@@ -1271,7 +1464,7 @@ Object.assign(STRINGS_UI, {
     "ui.row.approveDesc": "기본값은 꺼져 있어요. 켜면 실제 명령을 볼 수 있는 알림에만 승인 버튼이 나타나요",
     "ui.row.approveRisk": "위험 안내: 승인 토큰은 시스템 알림 기록에 저장돼요. 같은 계정의 다른 프로그램이 읽어서 클릭을 위조할 수 있어요. 이 컴퓨터 환경을 신뢰할 때만 켜 주세요",
     "ui.row.approveAria": "알림 안에서 한 번 승인 허용",
-    "ui.tts.note": "주의: 위 드롭다운의 \"반복 전화벨 2\", \"반복 알람 2\" 등은 내장 시스템 소리예요. 내 오디오 파일을 쓰려면 아래 해당 유형의 \"로컬 오디오 파일\" 칸에 전체 경로를 입력해 주세요. 음성 안내와 사용자 지정 소리를 함께 켜면 음성 안내만 재생되고 사용자 지정 소리는 무시돼요 (두 소리가 겹치는 걸 막기 위해서예요)",
+    "ui.tts.note": "\"일반 및 알림\" 탭의 \"반복 전화벨 2\", \"반복 알람 2\" 등은 내장 시스템 소리예요. 내 오디오 파일을 쓰려면 아래 \"사용자 지정 로컬 오디오\"에 전체 경로를 입력해 주세요. 음성 안내와 사용자 지정 소리를 함께 켜면 음성 안내만 재생되고 사용자 지정 소리는 무시돼요 (두 소리가 겹치는 걸 막기 위해서예요).",
     "ui.tts.title": "음성 안내",
     "ui.tts.desc": "알림이 올 때 요약을 읽어 줘요. 켜면 시스템 알림 소리를 다시 재생하지 않아요",
     "ui.voice.title": "읽어 줄 음성",
@@ -1283,7 +1476,7 @@ Object.assign(STRINGS_UI, {
     "ui.dnd.title": "시스템 방해 금지 모드일 때 음성/사용자 지정 알림 소리 음소거",
     "ui.dnd.desc": "음성 안내와 사용자 지정 소리에만 영향을 주고 알림 자체에는 영향을 주지 않아요. 상태를 읽지 못할 때는 음소거하지 않아요",
     "ui.custom.rowTitle": "{kind} 알림의 로컬 오디오 파일",
-    "ui.custom.desc": "내 .wav/.mp3 파일의 전체 경로를 입력해 주세요 (중국어 경로도 가능해요), 예: C:\\소리\\알림.wav. 비워 두면 위 드롭다운의 내장 소리를 사용해요. 포커스를 잃으면 저장돼요. 음성 안내가 켜져 있을 때는 이 설정이 적용되지 않아요",
+    "ui.custom.desc": "내 .wav/.mp3 파일의 전체 경로를 입력해 주세요 (중국어 경로도 가능해요), 예: C:\\소리\\알림.wav. 비워 두면 \"일반 및 알림\"에서 이 유형에 선택한 알림음을 사용해요. 포커스를 잃으면 저장돼요. 음성 안내가 켜져 있을 때는 이 설정이 적용되지 않아요",
     "ui.custom.placeholder": "비우면 = 시스템 소리",
     "ui.custom.aria": "{kind} 알림의 로컬 오디오 파일 경로",
     "ui.custom.invalid": "경로가 올바르지 않아요. 로컬 절대 경로여야 하고 .wav/.mp3/.m4a/.wma/.aac/.flac으로 끝나야 해요",
@@ -1343,6 +1536,54 @@ Object.assign(STRINGS_UI, {
     "ui.history.copyFailed": "복사에 실패했어요",
     "ui.history.sessionFilter": "세션별로 필터",
     "ui.history.allSessions": "모든 세션",
+    "ui.tabs.aria": "설정 섹션",
+    "ui.tabs.general": "일반 및 알림",
+    "ui.tabs.audio": "소리 및 음성",
+    "ui.tabs.rules": "무음 및 규칙",
+    "ui.tabs.history": "기록 및 백업",
+    "ui.minDuration.title": "최소 턴 시간 필터",
+    "ui.minDuration.desc": "이 초보다 짧은 턴의 \"작업 완료\" 알림만 건너뜁니다(0 = 끔). 승인, 질문, 오류는 항상 즉시 알립니다",
+    "ui.backup.sec": "설정 백업 및 이전",
+    "ui.backup.desc": "이동 가능한 환경설정만 내보냅니다. 자격 증명, 기록, 대화 내용은 포함하지 않아요",
+    "ui.backup.export": "JSON 내보내기",
+    "ui.backup.import": "JSON 가져오기",
+    "ui.backup.exported": "설정 JSON을 복사하고 다운로드를 시작했어요",
+    "ui.backup.exportFailed": "설정 내보내기에 실패했어요",
+    "ui.backup.pasteAria": "설정 JSON 붙여넣기",
+    "ui.backup.pastePlaceholder": "내보낸 JSON을 여기에 붙여넣기…",
+    "ui.backup.chooseFile": ".json 파일 선택",
+    "ui.backup.apply": "가져오기 적용",
+    "ui.backup.importOk": "설정을 가져왔어요",
+    "ui.backup.importFailed": "가져오기 실패: JSON이 잘못되었거나 지원되지 않아요",
+    "ui.footer.github": "GitHub 프로젝트 · 문서 및 변경 기록",
+    "ui.switch.on": "켜짐",
+    "ui.switch.off": "꺼짐",
+    "ui.field.notifySubagentErrors": "하위 에이전트 오류 알림",
+    "ui.field.webhook": "Webhook 푸시",
+    "ui.subagentErr.title": "하위 에이전트 오류 시 알림 (DSH 0.4+)",
+    "ui.subagentErr.desc": "백그라운드 하위 에이전트가 오류를 겪거나 차단되거나 토큰을 모두 쓸 때만 알림을 보내요. 정상 완료된 하위 에이전트는 조용히 유지해서 알림이 넘치지 않게 해요",
+    "ui.sec.webhook": "자리 비움 Webhook 푸시",
+    "ui.webhook.privacyNote": "개인정보 안내: 정리된 요약 메타데이터(유형, 제목 템플릿, 시각 등)만 보내며 채팅이나 모델 원문 텍스트는 절대 보내지 않아요. Webhook 주소는 \"설정 내보내기\"와 \"진단 보고서\"에서 자동으로 빠져요.",
+    "ui.webhook.enabledTitle": "Webhook 푸시 사용",
+    "ui.webhook.enabledDesc": "알림 요약을 직접 운영하는 서비스(Bark, ntfy, Feishu, DingTalk, WeCom, Discord, Slack 등)로 보내요",
+    "ui.webhook.templateTitle": "전송 템플릿",
+    "ui.webhook.templateDesc": "대상 서비스가 이해하는 메시지 형식을 선택하세요",
+    "ui.webhook.tpl.generic": "범용 JSON",
+    "ui.webhook.triggerTitle": "푸시 시점",
+    "ui.webhook.triggerDesc": "어떤 알림이 Webhook을 발생시킬지 정해요",
+    "ui.webhook.trigger.away": "자리를 비우거나 백그라운드일 때만",
+    "ui.webhook.trigger.urgent": "승인과 오류일 때만",
+    "ui.webhook.trigger.always": "활성화된 모든 유형",
+    "ui.webhook.urlTitle": "Webhook 주소(HTTPS)",
+    "ui.webhook.urlDesc": "https://로 시작하는 주소만 받아요. 비워 두면 푸시하지 않아요. 주소는 설정 내보내기나 진단 보고서에 기록되지 않아요",
+    "ui.webhook.urlPlaceholder": "https://example.com/hook",
+    "ui.webhook.urlAria": "Webhook 주소",
+    "ui.webhook.urlWarn": "주소는 https://로 시작해야 해요. 현재 입력은 올바르지 않아 저장하지 않았어요",
+    "ui.webhook.show": "표시",
+    "ui.webhook.hide": "숨기기",
+    "ui.webhook.testBtn": "Webhook 테스트",
+    "ui.webhook.testOk": "테스트 성공: Webhook이 푸시를 받아들였어요",
+    "ui.webhook.testFailed": "테스트 실패: 주소, 네트워크 또는 대상 서비스를 확인해 주세요",
   },
 })
 const I18N_PACK_LANGS = [
@@ -1540,6 +1781,11 @@ const FIELD_LABELS = {
   get respectSystemDnd() { return tUi('ui.field.respectSystemDnd') },
   get language() { return tUi('ui.field.language') },
   get soundVolume() { return tUi('ui.field.soundVolume') },
+  get notifySubagentErrors() { return tUi('ui.field.notifySubagentErrors') },
+  get webhookEnabled() { return tUi('ui.field.webhook') },
+  get webhookUrl() { return tUi('ui.field.webhook') },
+  get webhookTemplate() { return tUi('ui.field.webhook') },
+  get webhookTrigger() { return tUi('ui.field.webhook') },
 }
 // 保存条「重试」按钮覆盖的错误码：只有这些可重发的保存错误才给出口（结构化 key，跟随语言切换）。
 const RETRYABLE_SAVE_ERRORS = ['ui.err.save', 'ui.err.savePersist', 'ui.err.custom', 'ui.err.customPersist', 'ui.err.muted', 'ui.err.mutedPersist']
@@ -2174,6 +2420,43 @@ function copyText(text) {
   return Promise.resolve(fallback())
 }
 
+// 导入配置：优先 Blob.text()，旧环境回退 FileReader；失败以 rejected Promise 交给调用方显示错误。
+function readTextFromFile(file) {
+  if (!file) return Promise.resolve('')
+  if (typeof file.text === 'function') return Promise.resolve(file.text())
+  return new Promise((resolve, reject) => {
+    try {
+      const Reader = typeof FileReader === 'function' ? FileReader : null
+      if (!Reader) { reject(new Error('FileReader unavailable')); return }
+      const reader = new Reader()
+      reader.onload = () => resolve(String(reader.result || ''))
+      reader.onerror = () => reject(reader.error || new Error('read failed'))
+      reader.readAsText(file)
+    } catch (err) { reject(err) }
+  })
+}
+
+// 导出配置：复制之外再尝试文件下载；任何下载环境缺失都静默跳过（复制已完成）。
+function downloadJsonFile(filename, text) {
+  try {
+    if (typeof Blob !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return false
+    const blob = new Blob([text], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    try {
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      try { if (a.style) a.style.display = 'none' } catch { /* ignore */ }
+      try { document.body.appendChild(a) } catch { /* ignore */ }
+      if (typeof a.click === 'function') a.click()
+      try { document.body.removeChild(a) } catch { /* ignore */ }
+      return true
+    } finally {
+      try { setTimeout(() => { try { URL.revokeObjectURL(url) } catch { /* ignore */ } }, 0) } catch { /* ignore */ }
+    }
+  } catch { return false }
+}
+
 // ── 悬浮健康横幅（0.4.3）──────────────────────────────────────────────────────
 // 用户遇到"通知不弹"的第一反应不是去设置页看状态，而是关掉插件（用户 2026-11-29 原话：
 // "用户不可能每个都来问，而是直接卸载"）。所以错误要出现在他正在看的地方：
@@ -2438,13 +2721,102 @@ const SOUND_LABELS = {
   get 'None'() { return tUi('ui.sound.none') },
 }
 
+// Tab layout constants/state: four stable sections with sessionStorage-persisted selection.
+const SETTINGS_TABS = ['general', 'audio', 'rules', 'history']
+const SETTINGS_TAB_LABELS = {
+  general: 'ui.tabs.general',
+  audio: 'ui.tabs.audio',
+  rules: 'ui.tabs.rules',
+  history: 'ui.tabs.history',
+}
+const ACTIVE_TAB_STORAGE_KEY = 'dsh-notification.active-tab'
+function readSettingsTab() {
+  try {
+    const saved = window.sessionStorage.getItem(ACTIVE_TAB_STORAGE_KEY)
+    return SETTINGS_TABS.includes(saved) ? saved : 'general'
+  } catch { return 'general' }
+}
+function writeSettingsTab(tab) {
+  try { window.sessionStorage.setItem(ACTIVE_TAB_STORAGE_KEY, String(tab)) } catch { /* ignore */ }
+}
+
+// 0.7.1: away-from-desk webhook + DSH 0.4 subagent error alert UI constants.
+const WEBHOOK_TEMPLATE_OPTIONS = ['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack']
+const WEBHOOK_TEMPLATE_LABELS = {
+  bark: 'Bark', ntfy: 'ntfy', feishu: 'Feishu', dingtalk: 'DingTalk', wecom: 'WeCom', discord: 'Discord', slack: 'Slack',
+}
+const WEBHOOK_TRIGGER_OPTIONS = ['away', 'urgent', 'always']
+const WEBHOOK_TRIGGER_LABEL_KEYS = {
+  away: 'ui.webhook.trigger.away', urgent: 'ui.webhook.trigger.urgent', always: 'ui.webhook.trigger.always',
+}
+function normalizeWebhookTemplate(v) {
+  return typeof v === 'string' && WEBHOOK_TEMPLATE_OPTIONS.includes(v) ? v : 'generic'
+}
+function normalizeWebhookTrigger(v) {
+  return typeof v === 'string' && WEBHOOK_TRIGGER_OPTIONS.includes(v) ? v : 'away'
+}
+function webhookTemplateLabel(v) {
+  return v === 'generic' ? tUi('ui.webhook.tpl.generic') : (WEBHOOK_TEMPLATE_LABELS[v] || v)
+}
+function webhookUrlValid(v) {
+  return typeof v === 'string' && /^https:\/\/\S+/i.test(v.trim())
+}
+
+// macOS native sound names: keep the localized meaning alongside the native name;
+// win32/linux/unknown return the exact classic label unchanged.
+const MACOS_NATIVE_SOUND_NAMES = {
+  'Notification.Default': 'Glass',
+  'Notification.IM': 'Pop',
+  'Notification.Mail': 'Ping',
+  'Notification.Reminder': 'Hero',
+  'Notification.LoopingCall': 'Submarine',
+  'Notification.LoopingAlarm': 'Funk',
+  'Notification.LoopingAlarm2': 'Sosumi',
+  'Notification.LoopingCall2': 'Morse',
+}
+function soundChoiceLabel(choice, platform) {
+  const base = SOUND_LABELS[choice] || choice
+  if (platform !== 'darwin' || choice === 'None') return base
+  const nativeName = MACOS_NATIVE_SOUND_NAMES[choice]
+  return nativeName ? nativeName + ' · ' + base : base
+}
+
 // 试听：在下拉里选中某个音效时让它立刻响一次，用户不用等真的通知才知道是什么声音。
 // 内置音效优先走 Web Audio 合成（零 PowerShell、按 soundVolume 缩放）；
 // AudioContext 不可用/未知音效才回退宿主 /preview。失败静默，绝不影响保存设置。
 // 签名保持 previewSound(sound)：既有调用方只传一个参数，音量走 arguments[1] 可选参。
 let uiPreviewVolume = 100 // 设置页音量滑杆的镜像：下拉试听保持 previewSound(sound) 单参签名
+let uiPreviewPlatform = '' // 设置页 /status 的当前平台镜像：macOS 原生试听优先走宿主 afplay
+let uiPreviewChannel = '' // 设置页 /status 的当前通道镜像：仅 macos-native 走宿主试听
 function previewSound(sound) {
   const volume = arguments[1] !== undefined ? arguments[1] : uiPreviewVolume
+  if (uiPreviewPlatform === 'darwin' && uiPreviewChannel === 'macos-native') {
+    // macOS 原生通道：先让宿主用系统声音（afplay）播放；POST 失败、非 2xx 或宿主跳过时回退 Web Audio。
+    let fellBack = false
+    const fallback = () => {
+      if (fellBack) return
+      fellBack = true
+      try { if (sound && sound !== 'None') playWebAudioChime(sound, volume) } catch { /* ignore */ }
+    }
+    try {
+      const req = fetch(PREVIEW_ROUTE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sound: String(sound) }) })
+      if (req && typeof req.then === 'function') {
+        req.then((r) => {
+          if (!r || r.ok === false) { fallback(); return null }
+          try {
+            const j = typeof r.json === 'function' ? r.json() : null
+            if (j && typeof j.then === 'function') {
+              return j.then((d) => {
+                if (!d || d.ok === false || d.played === false || d.skipped) fallback()
+              }).catch(() => {})
+            }
+          } catch { /* ignore */ }
+          return null
+        }).catch(fallback)
+      } else fallback()
+    } catch { fallback() }
+    return
+  }
   try {
     if (sound && sound !== 'None' && playWebAudioChime(sound, volume)) return
   } catch { /* ignore */ }
@@ -2574,7 +2946,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
 .dshnotify-statusdot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px}
 .dshnotify-note{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#81858c)}
 /* 2026-11-30 P2：保存反馈条提到 wrap 顶层（sticky top）。旧写法挂在 flex 行里，包含块只有行高，sticky 无效。 */
-.dshnotify-savebar{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:8px;min-height:32px;padding:6px 12px;border:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-2,#fff);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b);transition:background .18s ease,border-color .18s ease,color .18s ease}
+.dshnotify-savebar{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:8px;min-height:32px;padding:6px 10px;border:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-2,#fff);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b);transition:background .18s ease,border-color .18s ease,color .18s ease}
 /* 插件详情页内嵌表单挂在 bg-base 页面上（深色 #151517），保存条跟随该表面；全局设置页用上面的 bg-layer-2（深色 #2C2C2E）。两者都必须不透明，sticky 才能挡住滚动内容。 */
 .dshnotify-savebar-base{background:var(--dsw-alias-bg-base,#fff)}
 /* 错误态底色改为 color-mix 与表面混合（不再用半透明 rgba，避免 sticky 滚动时透出文字） */
@@ -2648,6 +3020,24 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
 .dshnotify-browse-row input{flex:1 1 auto;min-width:0;width:auto}
 .dshnotify-browse-row button{flex:none}
 .dshnotify-hactions{display:flex;align-items:center;gap:4px;flex:none}
+/* 0.7.1: four-tab settings layout (tabs sticky-free below always-visible status, panels hidden via [hidden]) */
+.dshnotify-tabs{display:flex;flex-wrap:wrap;gap:4px;padding:4px;margin:4px 0 2px;border:.5px solid var(--dsw-alias-border-l3,rgba(0,0,0,.08));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08))}
+.dshnotify-tab{flex:1 1 auto;min-width:0;min-height:32px;padding:6px 10px;border:.5px solid transparent;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font:inherit;font-size:13px;line-height:18px;font-weight:400;cursor:pointer;white-space:nowrap;text-align:center;transition:background .15s ease,color .15s ease,border-color .15s ease}
+@media (hover:hover){.dshnotify-tab:hover:not([aria-selected="true"]){background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));color:var(--dsw-alias-label-primary,#0f1115)}}
+.dshnotify-tab:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:2px}
+.dshnotify-tab[aria-selected="true"]{background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);border-color:var(--dsw-alias-border-l3,rgba(0,0,0,.08))}
+.dshnotify-tabs-base .dshnotify-tab[aria-selected="true"]{background:var(--dsw-alias-bg-layer-2,#fff)}
+.dshnotify-tab-panel{display:flex;flex-direction:column;gap:12px;min-width:0}
+.dshnotify-tab-panel[hidden]{display:none}
+.dshnotify-switch{flex:none;min-width:52px;height:28px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:14px;background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08));color:var(--dsw-alias-label-secondary,#61666b);font:inherit;font-size:12px;line-height:18px;font-weight:400;cursor:pointer;transition:background .15s ease,border-color .15s ease,color .15s ease}
+.dshnotify-switch[aria-checked="true"]{background:var(--dsw-alias-state-business-primary,#4176e6);border-color:transparent;color:var(--dsw-alias-label-primary-foreground,#fff)}
+.dshnotify-switch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:2px}
+.dshnotify-urlrow{display:flex;align-items:center;gap:8px;flex:1 1 260px;min-width:0;max-width:100%;justify-content:flex-end;flex-wrap:wrap}
+.dshnotify-urlrow input{flex:1 1 220px;min-width:0;width:auto}
+.dshnotify-inline-ok{font-size:12px;line-height:18px;color:var(--dsw-alias-state-success-primary,#1a7f37)}
+.dshnotify-import-textarea{width:100%;min-height:96px;box-sizing:border-box;resize:vertical;padding:8px 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:12px;line-height:18px}
+.dshnotify-gh-link{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#81858c);text-decoration:none;width:fit-content}
+@media (hover:hover){.dshnotify-gh-link:hover{color:var(--dsw-alias-state-business-primary,#4176e6);text-decoration:underline}}
 `
       if (!style.isConnected) document.head.appendChild(style)
     }
@@ -2826,11 +3216,13 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
     // （深色 = --dsw-alias-bg-base #151517）上。保存条跟随入口表面，避免深色下出现偏亮横带。
     function SettingsView(props = {}) {
       const surface = props && props.surface === 'base' ? 'base' : 'panel'
-    const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, soundVolume: 100, choices: [], idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: true, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], voicesLoadFailed: false, customSounds: {}, historyEnabled: true, historyItems: [], historyReadFailed: false, settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', saveErrorKey: '', configLoadFailed: false, clearPending: false, autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', historySessionFilter: 'all', copiedHistoryKey: '', copiedHistoryFailed: false, pickingAudio: '', sectionOpen: {}, muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null, webPermission: null })
+    const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, soundVolume: 100, choices: [], minDurationSec: 0, notifySubagentErrors: false, idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: true, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], voicesLoadFailed: false, customSounds: {}, historyEnabled: true, historyItems: [], historyReadFailed: false, settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', saveErrorKey: '', configLoadFailed: false, clearPending: false, autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', historySessionFilter: 'all', copiedHistoryKey: '', copiedHistoryFailed: false, pickingAudio: '', sectionOpen: {}, muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null, webPermission: null, activeTab: readSettingsTab(), importOpen: false, importText: '', importError: '', importing: false, webhookEnabled: false, webhookUrl: '', webhookTemplate: 'generic', webhookTrigger: 'away', webhookUrlVisible: false, webhookTestStatus: '', webhookTestFailed: false, webhookTesting: false })
       // WS-2：从 status 读取 channel/platform（缺省按 Windows 原生渲染，保证既有 Windows 初始渲染零变化）。
       const statusSnap = state && state.selfCheck && typeof state.selfCheck === 'object' ? state.selfCheck : null
       const uiPlatform = statusSnap && typeof statusSnap.platform === 'string' && statusSnap.platform ? statusSnap.platform : 'win32'
       const uiChannel = statusSnap && typeof statusSnap.channel === 'string' && statusSnap.channel ? statusSnap.channel : 'winrt'
+      uiPreviewPlatform = uiPlatform
+      uiPreviewChannel = uiChannel
       const crossPlatformUi = uiPlatform !== 'win32' || uiChannel === 'web'
       const winNative = uiPlatform === 'win32' && uiChannel === 'winrt'
       // Native picker: Windows uses the WinForms dialog; macOS has osascript built in;
@@ -2890,6 +3282,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       const conflictReloadRef = React.useRef(null)
       const dndSamplePollRef = React.useRef(null) // F14：开启门控后待首探针结果到达再刷新一次 /status
       const noticeTimer = React.useRef(null)
+      const importFileRef = React.useRef(null)
       const feedbackTimer = React.useRef(null) // 保存成功反馈 2.5s 自动隐
       const graceNoticeTimer = React.useRef(null) // 审批秒数超界提示 2.5s 自动隐
       const timeNoticeTimer = React.useRef(null) // 静音时段非法输入提示 4s 自动隐
@@ -3011,6 +3404,8 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             idleEnabled: d.idleEnabled === true, idleSeconds: Math.max(1, Math.min(86400, Math.round(Number(d.idleMs) / 1000) || 60)),
             quietStart: d.quietStart || '', quietEnd: d.quietEnd || '',
             graceSeconds: Math.max(0, Math.min(60, Math.round(Number(d.approvalGraceMs) / 1000) || 0)),
+            minDurationSec: Math.max(0, Math.min(3600, Math.round(Number(d.minDurationSec) || 0))),
+            notifySubagentErrors: d.notifySubagentErrors === true,
             alwaysNotify: d.alwaysNotify === true, clickEnabled: d.clickEnabled !== false, pauseButtons: false,
             approvalButtons: d.approvalButtons === true, approveEnabled: d.approveEnabled === true,
             ttsEnabled: d.ttsEnabled === true, ttsVoice: d.ttsVoice || '', customSounds: d.customSounds || {},
@@ -3018,6 +3413,10 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             // B5 系统免打扰静音：Host 只回 boolean；字段缺失/旧 Host → 默认关（fail-open）
             respectSystemDnd: d.respectSystemDnd === true,
             language: normalizeUiLanguage(d.language),
+            webhookEnabled: d.webhookEnabled === true,
+            webhookUrl: typeof d.webhookUrl === 'string' ? d.webhookUrl : '',
+            webhookTemplate: normalizeWebhookTemplate(d.webhookTemplate),
+            webhookTrigger: normalizeWebhookTrigger(d.webhookTrigger),
             // 🔔 免打扰列表随配置一起读回；合并式 setState 不能丢掉 voices/historyItems
             mutedSessions: Array.isArray(d.mutedSessions) ? d.mutedSessions : (Array.isArray(s.mutedSessions) ? s.mutedSessions : []),
             // B10：Host 最近一次读设置文件失败时会带可选字段 settingsLoadFailure → 显示常驻提示；
@@ -3170,6 +3569,8 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       const configFields = (s) => ({
         enabled: s.enabled, types: s.types, typesMode: s.typesMode, sounds: s.sounds, soundVolume: normalizeSoundVolume(s.soundVolume),
         idleEnabled: s.idleEnabled, idleMs: Math.max(1000, Math.min(86400000, Math.round(s.idleSeconds) * 1000)),
+        minDurationSec: Math.max(0, Math.min(3600, Math.round(Number(s.minDurationSec) || 0))),
+        notifySubagentErrors: s.notifySubagentErrors === true,
         quietStart: s.quietStart, quietEnd: s.quietEnd,
         approvalGraceMs: Math.max(0, Math.min(60000, Math.round(s.graceSeconds) * 1000)),
         alwaysNotify: s.alwaysNotify, clickEnabled: s.clickEnabled,
@@ -3178,6 +3579,10 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         historyEnabled: s.historyEnabled, mutedSessions: s.mutedSessions,
         respectSystemDnd: s.respectSystemDnd,
         language: normalizeUiLanguage(s.language),
+        webhookEnabled: s.webhookEnabled === true,
+        webhookUrl: typeof s.webhookUrl === 'string' ? s.webhookUrl.trim() : '',
+        webhookTemplate: normalizeWebhookTemplate(s.webhookTemplate),
+        webhookTrigger: normalizeWebhookTrigger(s.webhookTrigger),
       })
       const configSignature = (s) => JSON.stringify(configFields(s))
       // F15：取 POST 发出时的完整配置快照，作为 409 冲突边界（不能等 409 回执到达再取——请求 RTT 内
@@ -3233,6 +3638,8 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             if (remove.length) changed.mutedRemove = remove
             continue
           }
+          // 0.7.1: non-empty non-HTTPS webhook URLs stay local with an inline warning and never enter a save diff.
+          if (k === 'webhookUrl' && now.webhookUrl && !webhookUrlValid(now.webhookUrl)) continue
           if (JSON.stringify(now[k]) !== JSON.stringify(base[k])) changed[k] = now[k]
         }
         return changed
@@ -3393,8 +3800,9 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       // 不再每次都做全量序列化）。last === '' 是 409 收敛的强制重排信号，必须绕过指纹短路。
       const autoSaveFields = (s) => [
         s.enabled, s.types, s.typesMode, s.sounds, s.soundVolume, s.idleEnabled, s.idleSeconds, s.quietStart, s.quietEnd,
-        s.graceSeconds, s.alwaysNotify, s.clickEnabled, s.approvalButtons, s.approveEnabled, s.ttsEnabled,
+        s.graceSeconds, s.minDurationSec, s.alwaysNotify, s.clickEnabled, s.approvalButtons, s.approveEnabled, s.ttsEnabled,
         s.ttsVoice, s.customSounds, s.historyEnabled, s.mutedSessions, s.respectSystemDnd, s.language,
+        s.notifySubagentErrors, s.webhookEnabled, s.webhookUrl, s.webhookTemplate, s.webhookTrigger,
       ]
       const sameAutoSaveFields = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
       React.useEffect(() => {
@@ -3630,6 +4038,143 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         const labelKey = name === 'always' ? 'ui.preset.always' : name === 'approvalsOnly' ? 'ui.preset.approvalsOnly' : 'ui.preset.standard'
         setState(s => ({ ...s, ...patch, saved: false, autoStatus: tUi('ui.preset.applied', { name: tUi(labelKey) }) }))
       }
+      const selectTab = (tab) => {
+        if (!SETTINGS_TABS.includes(tab)) return
+        writeSettingsTab(tab)
+        setState(s => (s.activeTab === tab ? s : { ...s, activeTab: tab }))
+      }
+      const exportConfigJson = () => {
+        void fetch(CONFIG_EXPORT_ROUTE, { method: 'GET', headers: { accept: 'application/json' } })
+          .then(r => {
+            if (!r || !r.ok) throw new Error('HTTP ' + (r && r.status))
+            return r.json()
+          })
+          .then(async (data) => {
+            if (!aliveFlag.current) return
+            const text = JSON.stringify(data, null, 2)
+            await copyText(text)
+            if (!aliveFlag.current) return
+            downloadJsonFile('dsh-notification-settings.json', text)
+            setState(s => ({
+              ...s,
+              saveError: '',
+              saveErrorKey: '',
+              autoStatus: tUi('ui.backup.exported'),
+            }))
+          })
+          .catch(() => {
+            if (aliveFlag.current) setState(s => ({ ...s, saveError: tUi('ui.backup.exportFailed'), saveErrorKey: '' }))
+          })
+      }
+      const handleImportFile = (e) => {
+        const input = e && e.target
+        const file = input && input.files && input.files[0]
+        if (!file) return
+        void readTextFromFile(file)
+          .then(text => {
+            if (!aliveFlag.current) return
+            setState(s => ({ ...s, importText: String(text || ''), importError: '' }))
+          })
+          .catch(() => {
+            if (aliveFlag.current) setState(s => ({ ...s, importError: tUi('ui.backup.importFailed') }))
+          })
+        try { if (input) input.value = '' } catch { /* ignore */ }
+      }
+      const applyImportJson = () => {
+        if (stateRef.current && stateRef.current.importing) return
+        const raw = String((stateRef.current && stateRef.current.importText) || '')
+        setState(s => ({ ...s, importing: true, importError: '' }))
+        void fetch(CONFIG_IMPORT_ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ json: raw }),
+        })
+          .then(async (r) => {
+            const d = await r.json().catch(() => ({}))
+            return { r, d }
+          })
+          .then(({ r, d }) => {
+            if (!aliveFlag.current) return
+            if (r && r.ok && d && d.ok === true && d.config && typeof d.config === 'object') {
+              const cfg = d.config
+              if (typeof d.rev === 'number') revRef.current = d.rev
+              else if (typeof cfg.rev === 'number') revRef.current = cfg.rev
+              const msg = (typeof d.message === 'string' && d.message.trim()) ? d.message : tUi('ui.backup.importOk')
+              const prevLang = normalizeUiLanguage(stateRef.current && stateRef.current.language)
+              const nextLang = normalizeUiLanguage(cfg.language)
+              setState(s => {
+                const quietStart = typeof cfg.quietStart === 'string'
+                  ? cfg.quietStart
+                  : (cfg.quiet && typeof cfg.quiet.start === 'string' ? cfg.quiet.start : s.quietStart)
+                const quietEnd = typeof cfg.quietEnd === 'string'
+                  ? cfg.quietEnd
+                  : (cfg.quiet && typeof cfg.quiet.end === 'string' ? cfg.quiet.end : s.quietEnd)
+                const next = {
+                  ...s,
+                  enabled: cfg.enabled !== false,
+                  types: Array.isArray(cfg.types) ? cfg.types.slice() : [],
+                  typesMode: cfg.typesMode === 'custom' ? 'custom' : 'all',
+                  sounds: (cfg.sounds && typeof cfg.sounds === 'object' && !Array.isArray(cfg.sounds)) ? { ...cfg.sounds } : {},
+                  soundVolume: normalizeSoundVolume(cfg.soundVolume),
+                  choices: Array.isArray(cfg.choices) ? cfg.choices : s.choices,
+                  minDurationSec: Math.max(0, Math.min(3600, Math.round(Number(cfg.minDurationSec) || 0))),
+                  notifySubagentErrors: cfg.notifySubagentErrors === true,
+                  idleEnabled: cfg.idleEnabled === true,
+                  idleSeconds: Math.max(1, Math.min(86400, Math.round(Number(cfg.idleMs) / 1000) || 60)),
+                  quietStart,
+                  quietEnd,
+                  graceSeconds: Math.max(0, Math.min(60, Math.round(Number(cfg.approvalGraceMs) / 1000) || 0)),
+                  alwaysNotify: cfg.alwaysNotify === true,
+                  clickEnabled: cfg.clickEnabled !== false,
+                  pauseButtons: false,
+                  approvalButtons: cfg.approvalButtons === true,
+                  approveEnabled: cfg.approveEnabled === true,
+                  ttsEnabled: cfg.ttsEnabled === true,
+                  ttsVoice: typeof cfg.ttsVoice === 'string' ? cfg.ttsVoice : '',
+                  customSounds: (cfg.customSounds && typeof cfg.customSounds === 'object' && !Array.isArray(cfg.customSounds)) ? { ...cfg.customSounds } : {},
+                  historyEnabled: cfg.historyEnabled !== false,
+                  respectSystemDnd: cfg.respectSystemDnd === true,
+                  webhookEnabled: cfg.webhookEnabled === true,
+                  webhookUrl: typeof cfg.webhookUrl === 'string' ? cfg.webhookUrl : '',
+                  webhookTemplate: normalizeWebhookTemplate(cfg.webhookTemplate),
+                  webhookTrigger: normalizeWebhookTrigger(cfg.webhookTrigger),
+                  language: nextLang,
+                  mutedSessions: Array.isArray(cfg.mutedSessions) ? cfg.mutedSessions.slice() : [],
+                  settingsLoadFailure: (cfg.settingsLoadFailure && typeof cfg.settingsLoadFailure.reason === 'string')
+                    ? { reason: cfg.settingsLoadFailure.reason, at: Number(cfg.settingsLoadFailure.at) || 0 } : null,
+                  settingsApplyFailed: cfg.settingsApplyFailed === true,
+                  firstRunWriteFailed: cfg.firstRunWriteFailed === true,
+                  importOpen: false,
+                  importText: '',
+                  importError: '',
+                  importing: false,
+                  webhookTestStatus: '',
+                  webhookTestFailed: false,
+                  webhookTesting: false,
+                  saved: false,
+                  saveError: '',
+                  saveErrorKey: '',
+                  stickyNote: '',
+                  autoStatus: msg,
+                }
+                baselineRef.current = configFields(next)
+                autoSaveRef.current.last = configSignature(next)
+                autoSaveRef.current.fields = autoSaveFields(next)
+                autoSaveRef.current.ready = true
+                return next
+              })
+              if (nextLang !== prevLang) {
+                try { uiManualLanguage = nextLang; refreshUiEffectiveLocale() } catch { /* ignore */ }
+              }
+              return
+            }
+            const msg = (d && typeof d.message === 'string' && d.message.trim()) ? d.message : tUi('ui.backup.importFailed')
+            setState(s => ({ ...s, importing: false, importError: msg }))
+          })
+          .catch(() => {
+            if (aliveFlag.current) setState(s => ({ ...s, importing: false, importError: tUi('ui.backup.importFailed') }))
+          })
+      }
       const focusStatusSection = () => {
         try {
           const node = document.getElementById('dshnotify-status-section')
@@ -3682,6 +4227,8 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       // 状态沿用 SettingsView 现有 state（openSelect / selectActive），不新增子组件或 hooks。
       const TTS_SELECT = 'tts'
       const LANG_SELECT = 'language'
+      const WEBHOOK_TEMPLATE_SELECT = 'webhookTemplate'
+      const WEBHOOK_TRIGGER_SELECT = 'webhookTrigger'
       const chooseSound = (kind, sound) => {
         // 试听/静音选择给一行可见反馈（体验官 P3-3：以前选中后界面无任何变化）
         const note = sound === 'None' ? tUi('ui.preview.muted') : tUi('ui.preview.listened', { label: SOUND_LABELS[sound] || sound })
@@ -3696,8 +4243,16 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         refreshUiEffectiveLocale()
         setState(s => ({ ...s, language: v, openSelect: null, saved: false }))
       }
-      const commitSelect = (key, value) => { if (key === TTS_SELECT) chooseVoice(value); else if (key === LANG_SELECT) chooseLanguage(value); else chooseSound(key, value) }
-      // 选项来自现有数据源：提示音 = state.choices + SOUND_LABELS；TTS = 系统默认 + state.voices；语言 = auto + 六语
+      const chooseWebhookTemplate = (value) => setState(s => ({ ...s, webhookTemplate: normalizeWebhookTemplate(value), openSelect: null, webhookTestStatus: '', webhookTestFailed: false, saved: false }))
+      const chooseWebhookTrigger = (value) => setState(s => ({ ...s, webhookTrigger: normalizeWebhookTrigger(value), openSelect: null, saved: false }))
+      const commitSelect = (key, value) => {
+        if (key === TTS_SELECT) chooseVoice(value)
+        else if (key === LANG_SELECT) chooseLanguage(value)
+        else if (key === WEBHOOK_TEMPLATE_SELECT) chooseWebhookTemplate(value)
+        else if (key === WEBHOOK_TRIGGER_SELECT) chooseWebhookTrigger(value)
+        else chooseSound(key, value)
+      }
+      // 选项来自现有数据源：提示音 = state.choices + SOUND_LABELS（macOS 附原生音效名）；TTS = 系统默认 + state.voices；语言 = auto + 六语
       const selectOptions = (key) => key === TTS_SELECT
         ? [{ value: '', label: tUi('ui.voice.systemDefault') }].concat(state.voices.map(v => ({ value: v, label: v })))
         : key === LANG_SELECT
@@ -3710,8 +4265,16 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             { value: 'ru', label: tUi('ui.lang.name.ru') },
             { value: 'ko', label: tUi('ui.lang.name.ko') },
           ]
-          : state.choices.map(c => ({ value: c, label: SOUND_LABELS[c] || c }))
-      const selectValue = (key) => key === TTS_SELECT ? (state.ttsVoice || '') : key === LANG_SELECT ? normalizeUiLanguage(state.language) : (state.sounds[key] || 'Notification.IM')
+          : key === WEBHOOK_TEMPLATE_SELECT
+            ? WEBHOOK_TEMPLATE_OPTIONS.map(v => ({ value: v, label: webhookTemplateLabel(v) }))
+            : key === WEBHOOK_TRIGGER_SELECT
+              ? WEBHOOK_TRIGGER_OPTIONS.map(v => ({ value: v, label: tUi(WEBHOOK_TRIGGER_LABEL_KEYS[v]) }))
+              : state.choices.map(c => ({ value: c, label: SOUND_LABELS[c] || c })).map(o => ({ ...o, label: soundChoiceLabel(o.value, uiPlatform) }))
+      const selectValue = (key) => key === TTS_SELECT ? (state.ttsVoice || '')
+        : key === LANG_SELECT ? normalizeUiLanguage(state.language)
+          : key === WEBHOOK_TEMPLATE_SELECT ? normalizeWebhookTemplate(state.webhookTemplate)
+            : key === WEBHOOK_TRIGGER_SELECT ? normalizeWebhookTrigger(state.webhookTrigger)
+              : (state.sounds[key] || 'Notification.IM')
       const selectActiveIndex = (key) => {
         const options = selectOptions(key)
         const i = options.findIndex(o => o.value === selectValue(key))
@@ -3877,6 +4440,14 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       const toggleSwitch = (checked, onChange, label) => Switch
         ? h(Switch, { checked, label: label || '', onChange })
         : h('input', { type: 'checkbox', className: 'dshnotify-check', checked, onChange, 'aria-label': label || undefined })
+      // 0.7.1: new toggles use DSH Switch when present and an accessible role=switch button in fallback.
+      const toggleSwitchAlt = (checked, onChange, label) => Switch
+        ? h(Switch, { checked, label: label || '', onChange })
+        : h('button', {
+          type: 'button', role: 'switch', className: 'dshnotify-switch',
+          'aria-checked': checked ? 'true' : 'false', 'aria-label': label || '',
+          onClick: () => onChange(!checked), onChange: () => onChange(!checked),
+        }, checked ? tUi('ui.switch.on') : tUi('ui.switch.off'))
       // 2026-11-30 P2：安装自检横幅按报告 token 记忆（localStorage）。新报告（新 testedAt）→ token 变 → 再显示。
       const installToken = installDismissToken(state.selfCheck && state.selfCheck.install)
       const showInstall = winNative && Boolean(state.enabled && state.selfCheck && state.selfCheck.install &&
@@ -3912,6 +4483,211 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         if (req && typeof req.then === 'function') void Promise.resolve(req).then(applyNow, () => applyNow(null))
         else applyNow(req)
       }
+      const languageRow = h('div', { className: 'dshnotify-row' },
+        h('div', null,
+          h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.lang.title')),
+          h('div', { className: 'dshnotify-rowdesc' },
+            normalizeUiLanguage(state.language) === 'auto'
+              ? tUi('ui.lang.descAuto', { name: tUi(uiLangNameKey(uiEffectiveLocale)) })
+              : tUi('ui.lang.descManual', { name: tUi(uiLangNameKey(uiEffectiveLocale)) }))),
+        selectControl(LANG_SELECT, { label: tUi('ui.lang.title') }))
+      const tabBar = h('div', {
+        className: 'dshnotify-tabs' + (surface === 'base' ? ' dshnotify-tabs-base' : ''),
+        role: 'tablist',
+        'aria-label': tUi('ui.tabs.aria'),
+        'data-surface': surface,
+      }, ...SETTINGS_TABS.map((tab) => h('button', {
+        type: 'button',
+        key: 'tab-' + tab,
+        role: 'tab',
+        id: 'dshnotify-tab-' + tab,
+        'data-tab': tab,
+        className: 'dshnotify-tab',
+        'aria-selected': state.activeTab === tab ? 'true' : 'false',
+        'aria-controls': 'dshnotify-tabpanel-' + tab,
+        tabIndex: state.activeTab === tab ? 0 : -1,
+        onClick: () => selectTab(tab),
+      }, tUi(SETTINGS_TAB_LABELS[tab]))))
+      const tabPanelProps = (tab) => ({
+        className: 'dshnotify-tab-panel',
+        role: 'tabpanel',
+        id: 'dshnotify-tabpanel-' + tab,
+        'aria-labelledby': 'dshnotify-tab-' + tab,
+        'data-tab': tab,
+        hidden: state.activeTab !== tab,
+      })
+      const minDurationRow = state.enabled && h('div', { className: 'dshnotify-row' },
+        h('div', null,
+          h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.minDuration.title')),
+          h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.minDuration.desc'))),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' } },
+          h('input', {
+            type: 'number', min: 0, max: 3600, className: 'dshnotify-select',
+            'aria-label': tUi('ui.minDuration.title'),
+            value: state.minDurationSec,
+            onChange: (e) => setState(s => ({
+              ...s,
+              minDurationSec: Math.max(0, Math.min(3600, Math.round(Number(e.target.value) || 0))),
+              saved: false,
+            })),
+          }),
+          ...[0, 10, 30].map((sec) => h('button', {
+            type: 'button', key: 'min-duration-' + sec, className: 'dshnotify-mini',
+            'data-min-duration': String(sec),
+            'aria-pressed': Math.round(Number(state.minDurationSec) || 0) === sec ? 'true' : 'false',
+            onClick: () => setState(s => ({ ...s, minDurationSec: sec, saved: false })),
+          }, sec + 's'))))
+      const subagentErrRow = state.enabled && h('div', { className: 'dshnotify-row' },
+        h('div', null,
+          h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.subagentErr.title')),
+          h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.subagentErr.desc'))),
+        toggleSwitchAlt(state.notifySubagentErrors === true, () => setState(s => ({ ...s, notifySubagentErrors: !s.notifySubagentErrors, saved: false })), tUi('ui.subagentErr.title')))
+      const backupSection = [
+        h('div', { className: 'dshnotify-sec' }, tUi('ui.backup.sec')),
+        h('div', { className: 'dshnotify-row' },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.backup.desc'))),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' } },
+            h('button', { type: 'button', className: 'dshnotify-save dshnotify-save-plain', onClick: exportConfigJson }, tUi('ui.backup.export')),
+            h('button', {
+              type: 'button', className: 'dshnotify-save dshnotify-save-plain',
+              'aria-expanded': state.importOpen ? 'true' : 'false',
+              onClick: () => setState(s => ({ ...s, importOpen: !s.importOpen, importError: '' })),
+            }, tUi('ui.backup.import')))),
+        state.importOpen && h('div', {
+          className: 'dshnotify-row dshnotify-import-panel',
+          style: { flexDirection: 'column', alignItems: 'stretch', gap: 8 },
+        },
+          h('textarea', {
+            className: 'dshnotify-import-textarea',
+            'aria-label': tUi('ui.backup.pasteAria'),
+            placeholder: tUi('ui.backup.pastePlaceholder'),
+            rows: 5,
+            value: state.importText,
+            onChange: (e) => setState(s => ({ ...s, importText: e.target.value, importError: '' })),
+          }),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('input', {
+              type: 'file', accept: '.json,application/json', ref: importFileRef,
+              'aria-label': tUi('ui.backup.chooseFile'), style: { display: 'none' }, onChange: handleImportFile,
+            }),
+            h('button', {
+              type: 'button', className: 'dshnotify-mini',
+              onClick: () => {
+                try {
+                  const el = importFileRef.current
+                  if (el && typeof el.click === 'function') el.click()
+                } catch { /* ignore */ }
+              },
+            }, tUi('ui.backup.chooseFile')),
+            h('span', { style: { flex: '1 1 auto' } }),
+            h('button', {
+              type: 'button', className: 'dshnotify-save',
+              disabled: state.importing === true,
+              onClick: applyImportJson,
+            }, tUi('ui.backup.apply'))),
+          state.importError ? h('div', { className: 'dshnotify-inline-error', role: 'alert' }, state.importError) : null),
+      ]
+      const webhookUrl = typeof state.webhookUrl === 'string' ? state.webhookUrl : ''
+      const webhookUrlTrimmed = webhookUrl.trim()
+      const webhookUrlInvalid = webhookUrlTrimmed.length > 0 && !webhookUrlValid(webhookUrlTrimmed)
+      const testWebhook = () => {
+        if (stateRef.current && stateRef.current.webhookTesting) return
+        const s0 = stateRef.current || {}
+        setState(s => ({ ...s, webhookTesting: true, webhookTestStatus: '', webhookTestFailed: false }))
+        void fetch(WEBHOOK_TEST_ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ url: typeof s0.webhookUrl === 'string' ? s0.webhookUrl : '', template: normalizeWebhookTemplate(s0.webhookTemplate) }),
+        })
+          .then(async (r) => {
+            const d = await r.json().catch(() => ({}))
+            return { r, d }
+          })
+          .then(({ r, d }) => {
+            if (!aliveFlag.current) return
+            const ok = !!(r && r.ok) && (!d || d.ok !== false)
+            const rawDetail = d && (typeof d.message === 'string' && d.message.trim()
+              ? d.message.trim()
+              : (typeof d.error === 'string' && d.error.trim() ? d.error.trim() : ''))
+            const detail = rawDetail || (!ok && r && typeof r.status === 'number' ? 'HTTP ' + r.status : '')
+            const label = ok ? tUi('ui.webhook.testOk') : tUi('ui.webhook.testFailed')
+            setState(s => ({
+              ...s,
+              webhookTesting: false,
+              webhookTestFailed: !ok,
+              webhookTestStatus: detail ? label + ' · ' + detail : label,
+            }))
+          })
+          .catch((e) => {
+            if (!aliveFlag.current) return
+            const msg = String((e && e.message) || '').trim().slice(0, 80)
+            setState(s => ({
+              ...s,
+              webhookTesting: false,
+              webhookTestFailed: true,
+              webhookTestStatus: msg ? tUi('ui.webhook.testFailed') + ' · ' + msg : tUi('ui.webhook.testFailed'),
+            }))
+          })
+      }
+      const webhookSection = [
+        collapsibleHeader('webhook', tUi('ui.sec.webhook'), Boolean(state.webhookEnabled)),
+        sectionIsOpen('webhook') && h('div', { className: 'dshnotify-note' }, tUi('ui.webhook.privacyNote')),
+        sectionIsOpen('webhook') && h('div', { className: 'dshnotify-row' },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.enabledTitle')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.enabledDesc'))),
+          toggleSwitchAlt(state.webhookEnabled === true, () => setState(s => ({ ...s, webhookEnabled: !s.webhookEnabled, saved: false })), tUi('ui.webhook.enabledTitle'))),
+        sectionIsOpen('webhook') && h('div', { className: 'dshnotify-row' },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.templateTitle')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.templateDesc'))),
+          selectControl(WEBHOOK_TEMPLATE_SELECT, { label: tUi('ui.webhook.templateTitle') })),
+        sectionIsOpen('webhook') && h('div', { className: 'dshnotify-row' },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.triggerTitle')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.triggerDesc'))),
+          selectControl(WEBHOOK_TRIGGER_SELECT, { label: tUi('ui.webhook.triggerTitle') })),
+        sectionIsOpen('webhook') && h('div', { className: 'dshnotify-row' },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.urlTitle')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.urlDesc')),
+            webhookUrlInvalid ? h('div', { className: 'dshnotify-inline-warn', role: 'alert' }, tUi('ui.webhook.urlWarn')) : null),
+          h('div', { className: 'dshnotify-urlrow' },
+            h('input', {
+              type: state.webhookUrlVisible ? 'text' : 'password',
+              className: 'dshnotify-select',
+              autoComplete: 'off', spellCheck: false,
+              'aria-label': tUi('ui.webhook.urlAria'),
+              'aria-invalid': webhookUrlInvalid ? 'true' : undefined,
+              placeholder: tUi('ui.webhook.urlPlaceholder'),
+              value: webhookUrl,
+              onChange: (e) => setState(s => ({ ...s, webhookUrl: e.target.value, webhookTestStatus: '', webhookTestFailed: false, saved: false })),
+            }),
+            h('button', {
+              type: 'button', className: 'dshnotify-mini',
+              'aria-label': state.webhookUrlVisible ? tUi('ui.webhook.hide') : tUi('ui.webhook.show'),
+              'aria-pressed': state.webhookUrlVisible ? 'true' : 'false',
+              onClick: () => setState(s => ({ ...s, webhookUrlVisible: !s.webhookUrlVisible })),
+            }, state.webhookUrlVisible ? tUi('ui.webhook.hide') : tUi('ui.webhook.show')))),
+        sectionIsOpen('webhook') && h('div', { className: 'dshnotify-row' },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('button', {
+              type: 'button', className: 'dshnotify-save dshnotify-save-plain',
+              disabled: state.webhookTesting === true,
+              onClick: testWebhook,
+            }, tUi('ui.webhook.testBtn')),
+            state.webhookTestStatus
+              ? h('div', { className: state.webhookTestFailed ? 'dshnotify-inline-error' : 'dshnotify-inline-ok', role: 'status' }, state.webhookTestStatus)
+              : null)),
+      ]
+      const ghFooter = h('div', { className: 'dshnotify-footer' },
+        h('a', {
+          className: 'dshnotify-gh-link',
+          href: 'https://github.com/chaot363/dsh-notification-focus',
+          target: '_blank',
+          rel: 'noopener noreferrer',
+        }, tUi('ui.footer.github')))
       return h('div', { className: 'dshnotify-wrap' },
         // 2026-11-30 P2：保存反馈条搬到 wrap 顶层 sticky（旧位置在 flex 行里，sticky 无包含块高度 = 实际不粘）。
         // 三态：失败红字常驻 → 成功灰字 2.5s 自动回默认 → 默认"设置改动会自动保存"。
@@ -3953,15 +4729,6 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
           h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.enabled')),
           toggleSwitch(state.enabled, () => setState(s => ({ ...s, enabled: !s.enabled, saved: false })), tUi('ui.row.enabled'))),
         !state.enabled && h('div', { className: 'dshnotify-note', style: { color: 'var(--dsw-alias-state-warn-primary,#b26a00)' } }, tUi('ui.status.enabledOff')),
-        // 界面语言：默认跟随 DSH 全局；auto 时说明行显示当前解析出的生效语言名
-        h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.lang.title')),
-            h('div', { className: 'dshnotify-rowdesc' },
-              normalizeUiLanguage(state.language) === 'auto'
-                ? tUi('ui.lang.descAuto', { name: tUi(uiLangNameKey(uiEffectiveLocale)) })
-                : tUi('ui.lang.descManual', { name: tUi(uiLangNameKey(uiEffectiveLocale)) }))),
-          selectControl(LANG_SELECT, { label: tUi('ui.lang.title') })),
         // 自检入口：新用户装完不用等真实任务，点一下就能确认通知链路是否通
         // 安装自检报告（装的时候已经自动配好什么，只显示一次）
         // 安装自检报告：只要报告存在且（通过 或 真做过改动）就显示。
@@ -4129,6 +4896,9 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
                   .catch(() => finishInflight('report', { saveError: tUi('ui.err.report') }))
               },
             }, controlLabel('report', busyMarker('report', state.inflight))))),
+        tabBar,
+        h('div', tabPanelProps('general'),
+          languageRow,
         // 测试入口：发一条示例提醒，并把真实结果（成功 / 失败原因）回显出来
         state.enabled && h('div', { className: 'dshnotify-row' },
           h('div', null,
@@ -4164,6 +4934,9 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, flex: 'none' } },
             selectControl(k, { label: KIND_LABELS[k] || k }),
             toggleSwitch(typesSelection(state, ALL_KINDS).has(k), () => toggle(k), KIND_LABELS[k] || k)))) : []),
+        minDurationRow,
+        subagentErrRow),
+        h('div', tabPanelProps('audio'),
         // 音量（0–100%）：滑杆 + 立即试听（Web Audio 按当前值缩放；自定义文件回退宿主 preview）
         state.enabled && h('div', { className: 'dshnotify-row', key: 'sound-volume' },
           h('div', null,
@@ -4184,6 +4957,87 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
                 previewSound(snd, normalizeSoundVolume(state.soundVolume))
               },
             }, tUi('ui.volume.preview')))),
+        // 缺口 6：语音播报 + 本地自定义音效（都不改系统通知的声音标识，失败静默降级）
+        h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.tts')),
+        h('div', { className: 'dshnotify-note' }, tUi('ui.tts.note')),
+        state.previewNote ? h('div', { className: 'dshnotify-note', role: 'status' }, state.previewNote) : null,
+        h('div', { className: 'dshnotify-row' },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.tts.title')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.tts.desc'))),
+          toggleSwitch(state.ttsEnabled, () => setState(s => ({ ...s, ttsEnabled: !s.ttsEnabled, saved: false })), tUi('ui.tts.title'))),
+        winNative && h('div', { className: 'dshnotify-row' },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.voice.title')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.voice.desc'))),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' } },
+            selectControl(TTS_SELECT, {
+              // 候选 U12：语音播报关闭时此项不生效 → 置灰禁用，并说明原因（不要给一个点了没效果的下拉）
+              disabled: !state.ttsEnabled,
+              label: tUi('ui.voice.title'),
+            }),
+            !state.ttsEnabled ? h('div', { className: 'dshnotify-note' }, tUi('ui.voice.disabledHint')) : null)),
+        winNative && state.voicesLoadFailed ? h('div', { className: 'dshnotify-note', role: 'alert' }, tUi('ui.voice.listFailed')) : null,
+        state.enabled && collapsibleHeader('customAudio', tUi('ui.sec.customAudio'), Boolean(state.customSounds && Object.keys(state.customSounds).some((k) => state.customSounds[k]))),
+        ...(sectionIsOpen('customAudio') && state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row dshnotify-custom-row', key: 'custom-' + k },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.custom.rowTitle', { kind: KIND_LABELS[k] || k })),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.custom.desc'))),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: '1 1 auto', maxWidth: '100%' } },
+            h('div', { className: 'dshnotify-browse-row' },
+              h('input', {
+              type: 'text', className: 'dshnotify-select', placeholder: tUi('ui.custom.placeholder'), 'aria-label': tUi('ui.custom.aria', { kind: KIND_LABELS[k] || k }),
+              'aria-invalid': state.customSoundError && state.customSoundError.kind === k ? 'true' : undefined,
+              style: { flex: '1 1 auto', width: 'auto', minWidth: 0, boxSizing: 'border-box' },
+              value: state.customSounds[k] || '',
+              onChange: (e) => {
+                const v = e.target.value
+                setState(s => ({
+                  ...s,
+                  customSounds: { ...s.customSounds, [k]: v },
+                  // 2026-11-30 P2：非法路径错误只挂在这一行输入框下面（就近红字），不污染全局反馈条
+                  customSoundError: null,
+                  saved: false,
+                }))
+              },
+              onBlur: (e) => {
+                // 先 trim 再校验：路径首尾空格（复制粘贴常见）不该被判成非法，也不该原样存进配置
+                const v = String(e.target.value || '').trim()
+                try { if (e.target.value !== v) e.target.value = v } catch { /* ignore */ }
+                if (!v) {
+                  const next = { ...state.customSounds }; delete next[k]
+                  setState(s => ({ ...s, customSounds: next, customSoundError: null }))
+                  saveCustomSounds(next)
+                  return
+                }
+                if (!validAudioPath(v)) {
+                  setState(s => ({ ...s, customSoundError: { kind: k, msg: tUi('ui.custom.invalid') } }))
+                  return
+                }
+                const next = { ...state.customSounds, [k]: v }
+                // 必须把 trim 后的值写回 state：否则 400ms 后的自动保存会拿 onChange 留下的未 trim 旧值再发一次
+                setState(s => ({ ...s, customSounds: { ...s.customSounds, [k]: v }, customSoundError: null }))
+                saveCustomSounds(next)
+              },
+            }),
+              nativePickerAvailable && h('button', {
+                type: 'button', className: 'dshnotify-mini', 'data-kind': k,
+                'aria-label': tUi('ui.custom.browse') + ' ' + (KIND_LABELS[k] || k),
+                disabled: Boolean(state.pickingAudio),
+                onClick: () => pickAudioFor(k),
+              }, state.pickingAudio === k ? tUi('ui.custom.browsing') : tUi('ui.custom.browse'))),
+            state.customSoundError && state.customSoundError.kind === k
+              ? h('div', { className: 'dshnotify-inline-error', role: 'alert' }, state.customSoundError.msg)
+              : null))) : []),
+        // B5 系统免打扰：只静音插件自播的语音/自定义音，toast 与审批通知不受影响；
+        // 读取系统状态失败时 Host 返回 unknown → 这里照常发声（fail-open）。
+        collapsibleHeader('systemDnd', tUi('ui.sec.systemDnd'), Boolean(state.respectSystemDnd)),
+        sectionIsOpen('systemDnd') && h('div', { className: 'dshnotify-row' },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.dnd.title')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.dnd.desc'))),
+          toggleSwitch(state.respectSystemDnd, () => setState(s => ({ ...s, respectSystemDnd: !s.respectSystemDnd, saved: false })), tUi('ui.dnd.title')))),
+        h('div', tabPanelProps('rules'),
         // 静音时段 / 审批等待 / 在场也提醒：原来是环境变量，普通用户根本用不了，现在直接可配。
         collapsibleHeader('timing', tUi('ui.sec.timing'), Boolean(state.quietStart || state.quietEnd || state.alwaysNotify)),
         sectionIsOpen('timing') && h('div', { className: 'dshnotify-row' },
@@ -4245,6 +5099,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             value: state.idleSeconds,
             onChange: (e) => setState(s => ({ ...s, idleSeconds: Math.max(1, Math.min(86400, Number(e.target.value) || 1)), saved: false })),
           }))] : []),
+        ...webhookSection,
         // 🔔 按会话免打扰：只做在设置页，不给 toast 加任何按钮
         // （用户明确反对全局药丸控件和 toast 按钮太多）。
         h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.mute')),
@@ -4411,86 +5266,9 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.approveDesc')),
             h('div', { className: 'dshnotify-risk' }, tUi('ui.row.approveRisk'))),
           toggleSwitch(state.approveEnabled, () => setState(s => ({ ...s, approveEnabled: !s.approveEnabled, saved: false })), tUi('ui.row.approveAria'))),
-        // 缺口 6：语音播报 + 本地自定义音效（都不改系统通知的声音标识，失败静默降级）
-        h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.tts')),
-        h('div', { className: 'dshnotify-note' }, tUi('ui.tts.note')),
-        state.previewNote ? h('div', { className: 'dshnotify-note', role: 'status' }, state.previewNote) : null,
-        h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.tts.title')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.tts.desc'))),
-          toggleSwitch(state.ttsEnabled, () => setState(s => ({ ...s, ttsEnabled: !s.ttsEnabled, saved: false })), tUi('ui.tts.title'))),
-        winNative && h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.voice.title')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.voice.desc'))),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' } },
-            selectControl(TTS_SELECT, {
-              // 候选 U12：语音播报关闭时此项不生效 → 置灰禁用，并说明原因（不要给一个点了没效果的下拉）
-              disabled: !state.ttsEnabled,
-              label: tUi('ui.voice.title'),
-            }),
-            !state.ttsEnabled ? h('div', { className: 'dshnotify-note' }, tUi('ui.voice.disabledHint')) : null)),
-        winNative && state.voicesLoadFailed ? h('div', { className: 'dshnotify-note', role: 'alert' }, tUi('ui.voice.listFailed')) : null,
-        // B5 系统免打扰：只静音插件自播的语音/自定义音，toast 与审批通知不受影响；
-        // 读取系统状态失败时 Host 返回 unknown → 这里照常发声（fail-open）。
-        collapsibleHeader('systemDnd', tUi('ui.sec.systemDnd'), Boolean(state.respectSystemDnd)),
-        sectionIsOpen('systemDnd') && h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.dnd.title')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.dnd.desc'))),
-          toggleSwitch(state.respectSystemDnd, () => setState(s => ({ ...s, respectSystemDnd: !s.respectSystemDnd, saved: false })), tUi('ui.dnd.title'))),
-        state.enabled && collapsibleHeader('customAudio', tUi('ui.sec.customAudio'), Boolean(state.customSounds && Object.keys(state.customSounds).some((k) => state.customSounds[k]))),
-        ...(sectionIsOpen('customAudio') && state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row dshnotify-custom-row', key: 'custom-' + k },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.custom.rowTitle', { kind: KIND_LABELS[k] || k })),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.custom.desc'))),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: '1 1 auto', maxWidth: '100%' } },
-            h('div', { className: 'dshnotify-browse-row' },
-              h('input', {
-              type: 'text', className: 'dshnotify-select', placeholder: tUi('ui.custom.placeholder'), 'aria-label': tUi('ui.custom.aria', { kind: KIND_LABELS[k] || k }),
-              'aria-invalid': state.customSoundError && state.customSoundError.kind === k ? 'true' : undefined,
-              style: { flex: '1 1 auto', width: 'auto', minWidth: 0, boxSizing: 'border-box' },
-              value: state.customSounds[k] || '',
-              onChange: (e) => {
-                const v = e.target.value
-                setState(s => ({
-                  ...s,
-                  customSounds: { ...s.customSounds, [k]: v },
-                  // 2026-11-30 P2：非法路径错误只挂在这一行输入框下面（就近红字），不污染全局反馈条
-                  customSoundError: null,
-                  saved: false,
-                }))
-              },
-              onBlur: (e) => {
-                // 先 trim 再校验：路径首尾空格（复制粘贴常见）不该被判成非法，也不该原样存进配置
-                const v = String(e.target.value || '').trim()
-                try { if (e.target.value !== v) e.target.value = v } catch { /* ignore */ }
-                if (!v) {
-                  const next = { ...state.customSounds }; delete next[k]
-                  setState(s => ({ ...s, customSounds: next, customSoundError: null }))
-                  saveCustomSounds(next)
-                  return
-                }
-                if (!validAudioPath(v)) {
-                  setState(s => ({ ...s, customSoundError: { kind: k, msg: tUi('ui.custom.invalid') } }))
-                  return
-                }
-                const next = { ...state.customSounds, [k]: v }
-                // 必须把 trim 后的值写回 state：否则 400ms 后的自动保存会拿 onChange 留下的未 trim 旧值再发一次
-                setState(s => ({ ...s, customSounds: { ...s.customSounds, [k]: v }, customSoundError: null }))
-                saveCustomSounds(next)
-              },
-            }),
-              nativePickerAvailable && h('button', {
-                type: 'button', className: 'dshnotify-mini', 'data-kind': k,
-                'aria-label': tUi('ui.custom.browse') + ' ' + (KIND_LABELS[k] || k),
-                disabled: Boolean(state.pickingAudio),
-                onClick: () => pickAudioFor(k),
-              }, state.pickingAudio === k ? tUi('ui.custom.browsing') : tUi('ui.custom.browse'))),
-            state.customSoundError && state.customSoundError.kind === k
-              ? h('div', { className: 'dshnotify-inline-error', role: 'alert' }, state.customSoundError.msg)
-              : null))) : []),
+        ),
+        h('div', tabPanelProps('history'),
+        ...backupSection,
         // 缺口 4：通知历史（只存固定模板结果，不存原文；仅本机可见）
         h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.history') + ' (' + (Array.isArray(state.historyItems) ? state.historyItems.length : 0) + ')'),
         h('div', { className: 'dshnotify-row' },
@@ -4613,7 +5391,8 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
                   })
                   .catch(() => setState(s => ({ ...s, saveError: tUi('ui.err.clear'), saveErrorKey: '' })))
               },
-            }, state.clearPending ? tUi('ui.history.clearConfirm') : tUi('ui.history.clear'))))
+            }, state.clearPending ? tUi('ui.history.clearConfirm') : tUi('ui.history.clear')))),
+        ghFooter),
       )
     }
 

@@ -11,7 +11,7 @@
 
 **DeepSeek Harness를 위한 집중 인식 알림 — 화면을 보고 있을 때는 조용히, 자리를 떠나면 바로 알려줍니다: Windows는 네이티브 WinRT toast, macOS와 Linux는 네이티브 알림, DSH Web / 헤드리스 / 원격 세션은 표준 브라우저 알림으로 폴백합니다.**
 
-> **모든 데스크톱에서 네이티브로 전달하며 범용 폴백을 함께 제공합니다:** Windows 10/11은 네이티브 WinRT toast, macOS는 `terminal-notifier` / `osascript`(`afplay`, `say`, `choose file`, 집중 모드 DND), Linux는 네이티브 Freedesktop D-Bus 알림(PipeWire/PulseAudio, `spd-say` / `espeak-ng`, `zenity` / `kdialog`, GNOME / dunst / KDE DND), DSH Web·헤드리스·원격 세션은 표준 브라우저 `Notification` API로 폴백합니다. **DSH Desktop 0.3 / 0.4** (`>=0.3.0-rc.1`)와 호환되며 관리자 권한이 필요 없고 원격 휴대폰 푸시는 지원하지 않습니다.
+> **모든 데스크톱에서 네이티브로 전달하며 범용 폴백을 함께 제공합니다:** Windows 10/11은 네이티브 WinRT toast, macOS는 `terminal-notifier` / `osascript`(`afplay`, `say`, `choose file`, 집중 모드 DND), Linux는 네이티브 Freedesktop D-Bus 알림(PipeWire/PulseAudio, `spd-say` / `espeak-ng`, `zenity` / `kdialog`, GNOME / dunst / KDE DND), DSH Web·헤드리스·원격 세션은 표준 브라우저 `Notification` API로 폴백합니다. **DSH Desktop 0.3 / 0.4** (`>=0.3.0-rc.1`)와 호환되며 관리자 권한이 필요 없고 원격 휴대폰 푸시는 지원하지 않습니다. 명시적으로 선택형 '자리 비움 메타데이터 Webhook'(기본 OFF)을 켜기 전까지는 기본적으로 외부 네트워크 요청이 없습니다.
 
 [English](./README.md#english) | [简体中文](./README.md#简体中文) | [繁體中文](./README.zh-TW.md) | [日本語](./README.ja.md) | [한국어](#한국어) | [Русский](./README.ru.md)
 
@@ -82,11 +82,11 @@ DSH Desktop을 위해 만들어진, 언제 조용해야 할지 아는 Windows �
 - 음소거 시간대는 `HH:mm` 형식이며 자정을 넘는 범위(예: `22:00–07:00`)도 지원합니다.
 - 로컬 기록에는 알림 요약만 저장됩니다: 최대 200건 / 7일 보관, 목록에는 최근 20건 표시, 유형별 필터·검색·전체 삭제 가능.
 
-**관리자 권한 불필요·외부 네트워크 없는 개인정보 및 진단**
+**관리자 권한 불필요·기본 외부 네트워크 없는 개인정보 및 진단**
 
-- 관리자 권한이 필요 없고, 외부 네트워크 호출이 전혀 없으며, npm 런타임 의존성도 0개입니다. DSH 알림 ID가 이미 있으면 재사용하고, 플러그인이 직접 등록해야 할 때는 `HKCU`에만 씁니다(시작 메뉴 바로가기 및 설치 표식 포함). `DSH_NOTIFICATION_NO_AUTOREG=1`로 자동 등록을 끌 수 있습니다.
+- 관리자 권한이 필요 없고, 기본적으로 외부 네트워크 호출이 없으며, npm 런타임 의존성도 0개입니다. DSH 알림 ID가 이미 있으면 재사용하고, 플러그인이 직접 등록해야 할 때는 `HKCU`에만 씁니다(시작 메뉴 바로가기 및 설치 표식 포함). `DSH_NOTIFICATION_NO_AUTOREG=1`로 자동 등록을 끌 수 있습니다.
 - Windows 전역 알림 스위치가 꺼져 있으면, 한 번도 성공적으로 전달된 적이 없고 자동 수리도 하지 않은 첫 설치 때만 한 번 켭니다. 이후에는 설정 화면의 버튼으로만 가능합니다.
-- 유일한 `fetch` 대상은 DSH 자체 로컬 플러그인 라우트(동일 출처)입니다.
+- 기본적으로 유일한 `fetch` 대상은 DSH 자체 로컬 플러그인 라우트(동일 출처)입니다. 유일한 명시적 선택 예외는 **자리 비움 메타데이터 Webhook**(기본 OFF)으로, 8개 템플릿(`Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`), 3개 트리거(`away`, `urgent`, `always`), 엄격한 공개 HTTPS + SSRF 보호(`redirect: 'error'`), URL 입력 마스킹, **Webhook 테스트** 버튼을 제공하며 **원본 대화/모델 텍스트를 절대 전송하지 않습니다**. `webhookUrl` / `webhookEnabled`는 **설정 내보내기와 진단 보고서**에서 자동으로 제거됩니다.
 - 로컬 상태는 플랫폼 상태 폴더(Windows `%LOCALAPPDATA%\dsh-notification`, macOS `~/Library/Application Support/dsh-notification`, Linux `${XDG_CONFIG_HOME:-~/.config}/dsh-notification`)에 설정·기록·설치 표식을 저장하며, 전달 스크립트와 로그는 임시 폴더로 제한됩니다. Windows 레지스트리 쓰기는 `HKCU`만이며 macOS와 Linux는 레지스트리를 쓰지 않습니다.
 - 설정 화면의 원클릭 상태 확인, 개인정보를 제거한 진단 내보내기(알림 본문·세션 id 없음), 수동 수집용 `diagnose.ps1` 동봉.
 
@@ -103,6 +103,17 @@ DSH Desktop을 위해 만들어진, 언제 조용해야 할지 아는 Windows �
 - **Linux TTS 및 네이티브 선택기:** `spd-say` / `espeak-ng` / `espeak` 음성과 `zenity` / `kdialog` 오디오 선택기를 Freedesktop D-Bus 전달, fail-open DND와 함께 제공합니다.
 - **명시적 전달 채널:** `DSH_NOTIFICATION_CHANNEL`을 `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`으로 지정할 수 있습니다(아래 환경 변수 레퍼런스 참조).
 
+**0.7.1 하이라이트**
+
+- **4개 탭 설정 레이아웃:** **일반 및 알림**, **오디오 및 음성**, **조용한 시간 및 규칙**, **기록 및 백업**. 라이트/다크 표면 계층을 다듬었습니다.
+- **최소 턴 시간 필터:** `minDurationSec`, 빠른 선택 `0s / 10s / 30s`, 완료 알림에만 적용됩니다.
+- **휴대용 JSON 설정 내보내기 및 가져오기:** 변동성 스누즈 상태와 민감한 `webhookUrl` / `webhookEnabled` 필드를 제거합니다.
+- **자리 비움 메타데이터 Webhook(기본 OFF):** 8개 템플릿(`Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`), 3개 트리거(`away`, `urgent`, `always`), 엄격한 공개 HTTPS + SSRF 보호(`redirect: 'error'`), URL 입력 마스킹, **Webhook 테스트** 버튼을 제공하며 **원본 대화/모델 텍스트를 절대 전송하지 않습니다**.
+- **macOS 네이티브 시스템 사운드:** 14개 내장 사운드, `say -v` 음성, 즉시 미리듣기.
+- **Linux `ActionInvoked` 모니터:** Freedesktop D-Bus 알림을 클릭해 해당 세션으로 이동합니다.
+- **선택형 DSH 0.4+ 하위 에이전트 오류 알림:** 하위 에이전트 오류만 알리고 정상 완료 시에는 조용합니다.
+- **Windows 11 `DisabledForApplication` 진단 개선:** WPN과 HKCU 분석을 명확히 하고 설정으로 바로 가는 안내를 추가했습니다.
+
 ### 빠른 시작 (30초)
 
 요구 사항: **DSH Desktop 0.3 / 0.4**(`>=0.3.0-rc.1`, `0.6.2`부터 0.2.x 미지원). **Windows 10/11**은 네이티브 WinRT toast, **macOS**는 `osascript` / `terminal-notifier` 기반 네이티브 알림(`afplay`, `say`, `choose file`, Focus DND), **Linux**는 Freedesktop 알림(`gdbus` / `notify-send`)에 PipeWire/PulseAudio, `spd-say` / `espeak-ng`, `zenity` / `kdialog`를 조합, **DSH Web**·헤드리스·원격 세션은 표준 브라우저 Notification API로 자동 폴백합니다. 관리자 권한이 필요 없습니다.
@@ -110,7 +121,7 @@ DSH Desktop을 위해 만들어진, 언제 조용해야 할지 아는 Windows �
 **CLI 빠른 설치:**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.0
+dsh.cmd plugin add dsh-notification-focus@0.7.1
 ```
 
 **또는 DSH UI에서 설치:**
@@ -118,7 +129,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.0
 1. DSH에서 **플러그인 → 플러그인 추가**를 열고 다음을 입력합니다:
 
 ```
-dsh-notification-focus@0.7.0
+dsh-notification-focus@0.7.1
 ```
 
 > 버전을 반드시 고정하세요. DSH에 포함된 pnpm은 출시 후 최소 24시간의 유예 기간을 두므로, 방금 업데이트한 뒤 패키지 이름만 적으면 이전 버전이 설치될 수 있습니다. 설치 후 플러그인 페이지에서 버전을 확인하세요.
@@ -140,8 +151,8 @@ dsh-notification-focus@0.7.0
 | **집중 인식 및 시스템 방해 금지** | 예 — 활성 세션을 보고 있으면 억제. Windows 집중 지원, macOS Focus, Linux DND 시 음성·사용자 지정 소리 음소거 가능(승인 제외). 모든 DND 프로브는 fail-open | 앱 내 존재 인식만. 네이티브 toast/DND 오디오 제어 없음 | 드묾. 브라우저 권한과 OS 설정에 의존 |
 | **인자에 묶인 승인 동작** | 예(선택) — 실제 도구 호출 및 인자에 묶인 120초 이하 1회용 토큰. `ctx.approval.decide/request` 미호출 | 앱 내 카드가 공식 경로. Windows 알림 기록에 토큰을 노출하지 않음 | DSH 승인 파이프라인에 직접 연결 불가 |
 | **TTS + 사용자 지정 소리 + 6개 UI 언어** | 예 — Windows 기본 8음 + 무음, Windows 6가지 / Linux·macOS 8+가지 로컬 오디오 형식(≤ 25 MB), 음성 선택(Windows SAPI / macOS `say` / Linux `spd-say` 또는 `espeak-ng`), 6개 언어 | toast용 TTS/사용자 지정 소리/다국어 팩 없음 | 플러그인마다 다름. 대개 브라우저 오디오만 |
-| **외부 네트워크 없음** | 예 — 외부 HTTP 요청 전혀 없음. `HKCU`에만 기록, 관리자 권한 불필요 | 예(로컬 데스크톱) | 전달에 중계/푸시 서비스가 필요한 경우가 많음 |
-| **정직한 트레이드오프** | Windows 10/11은 WinRT 구현 플래그십. macOS는 `terminal-notifier` / `osascript`와 `afplay` / `say` 기반 네이티브 구현, Linux는 Freedesktop 알림. DSH Web과 헤드리스 환경은 브라우저 Notification API로 폴백. DSH Desktop 0.3 / 0.4(`>=0.3.0-rc.1`) 지원; **원격 휴대폰 푸시 없음**; Wayland 포커스 가져오기는 컴포지터 정책에 의존 | 네이티브 Windows toast 스타일이나 오디오 제어 없음 | 브라우저에서 크로스 플랫폼이지만 OS 연동 및 개인정보 경계가 약함 |
+| **기본 외부 네트워크 없음** | 기본은 예 — 명시적으로 선택하기 전에는 외부 HTTP 요청이 없습니다. 선택형 '자리 비움 메타데이터 Webhook'은 기본 OFF(8개 템플릿, 공개 HTTPS + SSRF 보호, 원본 대화/모델 텍스트 전송 안 함). `HKCU`에만 기록, 관리자 권한 불필요 | 예(로컬 데스크톱) | 전달에 중계/푸시 서비스가 필요한 경우가 많음 |
+| **정직한 트레이드오프** | Windows 10/11은 WinRT 구현 플래그십. macOS는 `terminal-notifier` / `osascript`와 `afplay` / `say` 기반 네이티브 구현, Linux는 Freedesktop 알림. DSH Web과 헤드리스 환경은 브라우저 Notification API로 폴백. DSH Desktop 0.3 / 0.4(`>=0.3.0-rc.1`) 지원; **원격 휴대폰 푸시 없음**; 선택형 자리 비움 메타데이터 Webhook(기본 OFF); Wayland 포커스 가져오기는 컴포지터 정책에 의존 | 네이티브 Windows toast 스타일이나 오디오 제어 없음 | 브라우저에서 크로스 플랫폼이지만 OS 연동 및 개인정보 경계가 약함 |
 
 ### DSH Desktop 버전 호환성
 
@@ -155,13 +166,18 @@ dsh-notification-focus@0.7.0
 
 | 영역 | 변경 가능 항목 |
 |---|---|
+| 레이아웃 | 4개 탭: **일반 및 알림**, **오디오 및 음성**, **조용한 시간 및 규칙**, **기록 및 백업**(라이트/다크 표면 계층 다듬기) |
 | 빠른 프리셋 | 표준 / 항상 알림 / 승인만; 고급 설정 접기/펼치기 |
 | 알림 유형 | 마스터 스위치, 작업 완료 / 승인 필요 / 입력 대기 / 오류 개별 스위치, 유형별 소리(기본 8음 + 무음 = 9개 또는 직접 지정 파일) |
 | 집중 및 클릭 | 집중 중에도 알림, 알림 클릭 시 DSH로 이동(기본 ON) |
 | 승인 동작 | 거절 / DSH에서 확인 버튼, 한 번만 승인(고급, 기본 OFF), 승인 대기 0–60초 |
 | 유휴 알림 | ON/OFF 및 대기 시간(1–86400초) |
-| 시간 | 음소거 시간대 |
+| 시간 | 음소거 시간대; 최소 턴 시간 필터(`minDurationSec`, 빠른 선택 `0s / 10s / 30s`, 완료 알림 전용) |
+| 하위 에이전트 오류 알림 | 선택형 DSH 0.4+ 하위 에이전트 오류 알림(정상 완료 시 조용) |
+| 자리 비움 Webhook | 기본 OFF; 메타데이터만; 8개 템플릿; 3개 트리거(`away` / `urgent` / `always`); 공개 HTTPS + SSRF 보호(`redirect: 'error'`); URL 마스킹; **Webhook 테스트**; 원본 대화/모델 텍스트 전송 안 함 |
+| 설정 및 백업 | 휴대용 JSON 설정 내보내기 및 가져오기(변동성 스누즈 상태와 민감한 `webhookUrl` / `webhookEnabled` 필드 제거) |
 | 음성 및 소리 | TTS ON/OFF 및 음성 선택(`speak.ps1` / `say` / `spd-say` / `espeak-ng`), 사용자 지정 오디오 선택(`Browse…` / `choose file` / `zenity` / `kdialog`), 볼륨 슬라이더 `0–100%` + 즉시 미리듣기, 시스템 DND 시 음성/사용자 지정 소리 음소거 |
+| macOS 사운드 | 14개 macOS 네이티브 시스템 사운드, `say -v` 음성, 즉시 미리듣기 |
 | 전달 및 피드백 | 전달 채널(`DSH_NOTIFICATION_CHANNEL`, `macos-native` 포함), 비활성 탭 제목 마커, App Badge, 전달 실패 상태 칩 |
 | 기록 | 알림 기록 ON/OFF, 전체 개수, 원클릭 복사, 유형별 필터, 세션 필터 칩, 검색, 삭제 |
 | 세션 | 작업 공간별 음소거 목록, 검색, 개별/그룹 음소거, 현재 세션 이름 변경 |
@@ -172,7 +188,7 @@ dsh-notification-focus@0.7.0
 - 알림 문구, 세션 이름, 명령 미리보기는 OS 알림 센터(Windows 알림 센터, macOS 알림 센터 또는 Linux Freedesktop 데몬)를 거쳐 시스템 설정에 따라 보관됩니다. 플러그인 자체 기록에는 요약만 저장되며(200건 / 7일) 언제든 지울 수 있습니다.
 - 「한 번만 승인」 토큰은 Windows 알림 기록에 함께 보관되므로, 같은 계정의 동일 권한 프로세스가 120초 안에 읽어 재사용할 수 있습니다. 그래서 기본적으로 꺼져 있으며, 중요한 승인은 DSH 카드에서 확인하는 것이 좋습니다.
 - DSH ID를 재사용하므로 알림은 **DeepSeek Harness** 이름으로 전송되며, DSH 자체 알림과 시스템 한도 및 「모두 지우기」를 공유합니다. 다른 앱의 ID를 빌리지 않습니다.
-- 진단 내보내기에는 알림 상태, 프로브 결과, 최근 오류만 포함되며 알림 본문, 세션 id, 네트워크 요청은 포함되지 않습니다.
+- 진단 내보내기에는 알림 상태, 프로브 결과, 최근 오류만 포함되며 알림 본문, 세션 id, 네트워크 요청은 포함되지 않습니다. `webhookUrl`과 `webhookEnabled`는 자동으로 제거됩니다. 설정 내보내기에서도 같은 민감한 Webhook 필드와 변동성 스누즈 상태가 제거됩니다. 기본적으로는 외부 네트워크 요청이 전혀 없습니다. 선택형 자리 비움 Webhook을 명시적으로 켜더라도 메타데이터만 나가며, 8개 템플릿·3개 트리거·공개 HTTPS + SSRF 보호·URL 마스킹을 적용하고 원본 대화/모델 텍스트는 전송하지 않습니다.
 
 ### 플랫폼별 알려진 제한 및 FAQ
 
@@ -200,7 +216,7 @@ dsh-notification-focus@0.7.0
 버튼은 보통 `wscript.exe`로 숨겨진 VBScript 실행기를 실행합니다(콘솔 깜빡임 없음). 그룹 정책이 WSH를 끄면 설치 스크립트가 자동으로 숨겨진 `powershell.exe` 직접 호출로 전환됩니다(`-FallbackPowerShell`로 강제 가능). 동작은 동일합니다. 기업 정책이 PowerShell까지 차단하면 버튼을 사용할 수 없으니 관리자에게 문의하세요.
 
 **관리자 권한이 필요한가요? 권한 검사는 무엇을 뜻하나요?**
-관리자 권한은 필요 없습니다. DSH가 보여주는 검사는 플러그인이 건드릴 수 있는 범위입니다: 파일(`%LOCALAPPDATA%\dsh-notification` 및 `%TEMP%`의 스크립트/로그만), 환경 변수(`LOCALAPPDATA`/`TEMP`/`PATH` 등 경로 참조만. 수집·업로드 없음), 네트워크(외부 요청 없음. `fetch`는 DSH 자체 로컬 라우트만), 명령 실행(toast/음성/DND 프로브/ID 등록용으로 동봉된 고정 PowerShell 스크립트만. 임의 셸 입력 없음. 레지스트리 쓰기는 `HKCU`만).
+관리자 권한은 필요 없습니다. DSH가 보여주는 검사는 플러그인이 건드릴 수 있는 범위입니다: 파일(`%LOCALAPPDATA%\dsh-notification` 및 `%TEMP%`의 스크립트/로그만), 환경 변수(`LOCALAPPDATA`/`TEMP`/`PATH` 등 경로 참조만. 수집·업로드 없음), 네트워크(기본적으로 외부 요청 없음. `fetch`는 DSH 자체 로컬 라우트만이며, 유일한 예외는 명시적으로 선택한 자리 비움 메타데이터 Webhook), 명령 실행(toast/음성/DND 프로브/ID 등록용으로 동봉된 고정 PowerShell 스크립트만. 임의 셸 입력 없음. 레지스트리 쓰기는 `HKCU`만).
 
 **버그 보고용 증거는 어떻게 모으나요?**
 설정 화면의 **진단 내보내기**가 판정 결과, 프로브 결과, 최근 전달 오류를 클립보드에 복사합니다. 동봉된 `diagnose.ps1`도 실행할 수 있습니다(`-NoToast`를 붙이면 실제 알림을 보내지 않습니다). `pwsh`가 아닌 `powershell.exe`(5.1)로 실행하세요.

@@ -561,7 +561,7 @@ test('index: macos-native 注入 hooks.macosNotify —— /status macos_ready、
     assert.ok(typeof t1j.note === 'string' && t1j.note.length > 0)
     assert.equal(calls.deliver.length, 1)
     assert.equal(calls.deliver[0].kind, 'success')
-    assert.equal(calls.deliver[0].soundName, 'Ping')
+    assert.equal(calls.deliver[0].soundName, 'Pop')
     assert.equal(calls.deliver[0].clickUrl, '')
     const evAfterOk = JSON.parse((await callRoute(fx.routes, '/api/dsh-notify/web-events', 'GET', undefined, '/api/dsh-notify/web-events?since=0')).body)
     assert.equal(evAfterOk.events.length, 0, 'macos-native 成功投递不得写 web 队列')

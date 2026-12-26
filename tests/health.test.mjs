@@ -318,13 +318,15 @@ test('诊断报告包含系统抑制状态：横幅 OFF / 全局 not-set / quns 
   assert.ok(/系统状态\(quns\): 6 QUIET_TIME/.test(text))
 })
 
-test('探针完全没有新字段时报告也不崩，三项都写 not-set', () => {
+test('探针完全没有新字段时报告也不崩，四项都写 not-set', () => {
   const text = buildDiagnosticReport({
     health: { code: 'ok', level: 'ok', title: '' },
     probe: { aumid: 'DshNotification' }, psOk: true, lastDelivery: null,
   })
   assert.ok(text.includes('== 系统抑制状态 =='))
-  assert.equal((text.match(/not-set/g) || []).length, 3, '三个值都缺失 → 三个 not-set')
+  // issue #5：appSwitch 也改为三态（BG/状态报告与 appBanner 同口径），缺失写 not-set；
+  // 本段 appBanner / globalNotifications / appSwitch / quns 共四项。
+  assert.equal((text.match(/not-set/g) || []).length, 4, '四个值都缺失 → 四个 not-set')
 })
 
 test('qunsName 缺失时用枚举表补，抑制段不含正文/会话 id', () => {
@@ -816,7 +818,8 @@ test('issue3: 探针 Unknown + stderr=DisabledForApplication → os_disabled_app
     lastDelivery: { ok: false, code: 3, suppressed: true, stderrTail: 'toast suppressed by Windows: Setting=DisabledForApplication' },
   })
   assert.equal(h.code, 'os_disabled_app', '实际：' + JSON.stringify(h))
-  assert.deepEqual(h.actions, [ACTIONS.REPAIR])
+  // issue #5：非 WPN 漂移场景保留 REPAIR 首选，同时给 OPEN_SETTINGS 与 EXPORT 出口
+  assert.deepEqual(h.actions, [ACTIONS.REPAIR, ACTIONS.OPEN_SETTINGS, ACTIONS.EXPORT])
 })
 
 test('issue3: 诊断报告输出探针时刻/osBuild/投递 AUMID 与拒发 Setting；缺失时写 unknown 不写 not-set', () => {

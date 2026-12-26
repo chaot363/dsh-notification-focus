@@ -1,8 +1,8 @@
 {
   "name": "dsh-notification-focus",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "type": "module",
-  "description": "Focus-aware native Windows toast notifications for DSH with six UI languages (Simplified Chinese, English, Japanese, Korean, Russian, Traditional Chinese): alerts for completed tasks, approvals, needs-input and errors, optional idle reminders, sound preview, TTS, local notification history and opt-in in-toast actions (reject / approve-once bound to the actual tool call).",
+  "description": "Focus-aware desktop notifications for DSH across Windows, macOS, Linux and Web with six UI languages (Simplified Chinese, English, Japanese, Korean, Russian, Traditional Chinese): alerts for completed tasks, approvals, needs-input, errors and optional idle/subagent-error reminders, 4-tab settings, min-duration filter, config JSON backup, optional metadata-only away Webhook, sound preview, TTS, local history and opt-in in-toast actions.",
   "license": "MIT",
   "author": {
     "name": "chaot363",
@@ -32,7 +32,11 @@
     "chinese",
     "approval",
     "human-in-the-loop",
-    "aumid"
+    "aumid",
+    "macos",
+    "linux",
+    "cross-platform",
+    "webhook"
   ],
   "exports": {
     ".": "./index.js",
@@ -58,6 +62,7 @@
     "approval-actions.js",
     "idle-prompt.js",
     "system-dnd.js",
+    "webhook.js",
     "cordis.patch.yml",
     "resolve-identity.ps1",
     "notify-state.ps1",

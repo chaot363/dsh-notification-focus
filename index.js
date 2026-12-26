@@ -10,7 +10,7 @@ import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // 并行路线集成：全部默认关闭，未开时原有四类通知路径不变。
-import { createStateStore } from './state-store.js'
+import { createStateStore, exportConfigSnapshot, parseImportedConfig } from './state-store.js'
 import { createHistoryStore } from './history-store.js'
 import {
   isPauseButtonsEnabled, buildToastActions, formatActionXml,
@@ -38,6 +38,12 @@ import { OWN_AUMID, HOST_AUMID_HINTS, pickIdentity, describeIdentity, parseResol
 import { resolveStateDir, resolveChannel, createWebEventQueue } from './channel.js'
 import * as defaultLinuxNotify from './linux-notify.js'
 import * as defaultMacosNotify from './macos-notify.js'
+import { MACOS_SYSTEM_SOUNDS, mapSoundToMacosName } from './macos-notify.js'
+import {
+  WEBHOOK_TEMPLATES, WEBHOOK_TRIGGERS,
+  validateWebhookUrl, redactWebhookUrl, shouldSendWebhook,
+  sendWebhookNotification, createWebhookSender,
+} from './webhook.js'
 
 // 子进程 spawn 包装：默认走 node:child_process；测试可用 hooks.spawn 捕获/替换（生产恒为 null）。
 let spawnOverride = null
@@ -216,6 +222,18 @@ let APPROVE_ENABLED = process.env.DSH_NOTIFICATION_APPROVE === '1'
 let LANGUAGE_SETTING = 'auto'
 let effectiveLanguage = 'zh'
 
+// 离席 Webhook（0.7.1）：默认全关；URL 常含第三方密钥，绝不进日志/导出/诊断摘要。
+let WEBHOOK_ENABLED = false
+let WEBHOOK_URL = ''
+let WEBHOOK_TEMPLATE = 'generic'
+let WEBHOOK_TRIGGER = 'away'
+// DSH 0.4.0 子代理出错提醒（默认关）：只报 error/max-tokens/blocked，正常完成与普通中止不报。
+let NOTIFY_SUBAGENT_ERRORS = false
+const webhookSender = createWebhookSender({ maxConcurrent: 2, maxQueue: 8 })
+// 测试注入：webhookFetch 替换 fetch（零真实网络）；allowLoopbackWebhook 仅测试/本地调试允许回环 HTTP。
+let webhookFetchOverride = null
+let webhookAllowLoopbackOverride = false
+
 // 空闲提醒（默认关）：60s 无用户活动且无后台任务才提醒；阈值可用 env 改小便于验证。
 let idleEnabled = process.env.DSH_NOTIFICATION_IDLE === '1'
 let idleMs = (() => {
@@ -289,6 +307,20 @@ let APPROVAL_GRACE_MS = (() => {
   // 死角审查：与落盘/POST 同口径加 <=60000 上界——env 无界时误填毫秒数能把 toast 推迟数天
   return Number.isFinite(v) && v >= 0 && v <= 60000 ? v : 6000
 })()
+
+// 最短完成时长过滤（0.7.1，秒；0 = 关闭）：完成通知耗时低于该值时静默跳过。
+// 可选 env DSH_NOTIFICATION_MIN_DURATION_SEC（0..3600 整数）作为初始值；
+// 仅影响完成通知，错误/审批/提问/空闲/测试通知永不受影响。
+function parseMinDurationEnv() {
+  const raw = process.env.DSH_NOTIFICATION_MIN_DURATION_SEC
+  if (typeof raw !== 'string') return 0
+  const trimmed = raw.trim()
+  if (!/^\d{1,4}(?:\.\d+)?$/.test(trimmed)) return 0
+  const n = Number(trimmed)
+  return Number.isFinite(n) && n >= 0 && n <= 3600 ? Math.round(n) : 0
+}
+let MIN_DURATION_SEC = 0
+MIN_DURATION_SEC = parseMinDurationEnv()
 
 // snooze：临时静音截止时间（毫秒时间戳）。随设置落盘、重启后保留至到期（设置页会显示剩余时间）。
 let snoozeUntil = 0
@@ -636,7 +668,7 @@ function markDirtyFieldsFromConfigBody(body) {
   if (has('sounds')) dirtySettingFields.add('sounds')
   if (has('quietStart') || has('quietEnd') || has('quiet')) dirtySettingFields.add('quiet')
   if (has('mutedSessions') || has('mutedAdd') || has('mutedRemove')) dirtySettingFields.add('mutedSessions')
-  for (const k of ['enabled', 'idleEnabled', 'idleMs', 'approvalGraceMs', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd']) {
+  for (const k of ['enabled', 'idleEnabled', 'idleMs', 'approvalGraceMs', 'minDurationSec', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'webhookEnabled', 'webhookUrl', 'webhookTemplate', 'webhookTrigger', 'notifySubagentErrors']) {
     if (has(k)) dirtySettingFields.add(k)
   }
 }
@@ -661,6 +693,7 @@ const persistSettings = (opts = {}) => {
         idleEnabled,
         idleMs,
         approvalGraceMs: APPROVAL_GRACE_MS,
+        minDurationSec: MIN_DURATION_SEC,
         alwaysNotify: ALWAYS_NOTIFY,
         clickEnabled: CLICK_ENABLED,
         pauseButtons: PAUSE_BUTTONS,
@@ -673,6 +706,11 @@ const persistSettings = (opts = {}) => {
         historyEnabled: HISTORY_ENABLED,
         mutedSessions: MUTED_SESSIONS.slice(),
         respectSystemDnd: RESPECT_SYSTEM_DND,
+        webhookEnabled: WEBHOOK_ENABLED,
+        webhookUrl: WEBHOOK_URL,
+        webhookTemplate: WEBHOOK_TEMPLATE,
+        webhookTrigger: WEBHOOK_TRIGGER,
+        notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
         language: LANGUAGE_SETTING,
       })
     } catch { return false /* fail-open：落盘失败不影响通知 */ }
@@ -768,6 +806,7 @@ let linuxNotifyMod = defaultLinuxNotify
 let linuxNotifyLoadPromise = null
 let linuxNotifyHook = null
 let linuxDndTimer = null
+let linuxActionMonitor = null
 let macosEnv = null
 let macosNotifyHook = null
 let macosDndTimer = null
@@ -792,6 +831,51 @@ function activeLinuxNotify() {
 
 function activeMacosNotify() {
   return macosNotifyHook || defaultMacosNotify
+}
+
+function stopLinuxActionMonitor() {
+  if (!linuxActionMonitor) return
+  const mon = linuxActionMonitor
+  linuxActionMonitor = null
+  try { mon.stop() } catch { /* ignore */ }
+}
+
+function syncLinuxActionMonitor() {
+  if (activeChannel !== 'linux-freedesktop' || !CLICK_ENABLED || applyDisposed) {
+    stopLinuxActionMonitor()
+    return
+  }
+  // 单测（NO_TOAST）下只有注入的显式 hook 才能起 monitor，绝不 spawn 真实 gdbus monitor。
+  if (process.env.DSH_NOTIFICATION_NO_TOAST === '1'
+    && !(linuxNotifyHook && typeof linuxNotifyHook.createLinuxActionMonitor === 'function')) {
+    stopLinuxActionMonitor()
+    return
+  }
+  try {
+    if (linuxActionMonitor && linuxActionMonitor.status?.().running) return
+  } catch { /* ignore status failure and recreate */ }
+  if (linuxActionMonitor) stopLinuxActionMonitor()
+  const mod = activeLinuxNotify() || defaultLinuxNotify
+  if (typeof mod?.createLinuxActionMonitor !== 'function') return
+  try {
+    const mon = mod.createLinuxActionMonitor({
+      env: process.env,
+      onAction: ({ id, actionKey, meta } = {}) => {
+        if (applyDisposed || !CLICK_ENABLED) return
+        if (actionKey !== 'default') return
+        const sid = meta && typeof meta.sessionId === 'string' ? meta.sessionId : ''
+        if (!sid || !SESSION_ID_RE.test(sid)) return
+        pendingNavigation.sessionId = sid
+        pendingNavigation.at = Date.now()
+        lastClickAction = { event: 'linux-open', at: Date.now() }
+        actionDiag('linux action invoked -> queued navigation id=' + id)
+      },
+      logger: (msg) => diag('linux-monitor: ' + String(msg || '').slice(0, 200)),
+    })
+    const started = mon.start()
+    if (started && started.ok) linuxActionMonitor = mon
+    else try { mon.stop() } catch { /* ignore */ }
+  } catch { /* fail-open：monitor 起不来不影响通知投递 */ }
 }
 
 function pickerAvailableNow() {
@@ -1154,10 +1238,13 @@ const STATE_PATH = '/api/dsh-notify/state'
 const DIAG_PATH = '/api/dsh-notify/diag'
 const SNOOZE_PATH = '/api/dsh-notify/snooze'
 const CONFIG_PATH = '/api/dsh-notify/config'
+const CONFIG_EXPORT_PATH = '/api/dsh-notify/config/export'
+const CONFIG_IMPORT_PATH = '/api/dsh-notify/config/import'
+const WEBHOOK_TEST_PATH = '/api/dsh-notify/webhook/test'
 const IDLE_PATH = '/api/dsh-notify/idle'
 // config POST 里会真正改动设置快照、需要落盘的字段（report-only 的 languageEffective 不在列）。
 // F15：放在模块级供「首个 await 前预约版本号」与「是否调用 persistSettings」共用同一份名单。
-const SETTING_FIELDS = ['enabled', 'types', 'typesMode', 'typesDelta', 'sounds', 'idleEnabled', 'idleMs', 'quietStart', 'quietEnd', 'approvalGraceMs', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'mutedSessions', 'mutedAdd', 'mutedRemove']
+const SETTING_FIELDS = ['enabled', 'types', 'typesMode', 'typesDelta', 'sounds', 'idleEnabled', 'idleMs', 'quietStart', 'quietEnd', 'approvalGraceMs', 'minDurationSec', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'mutedSessions', 'mutedAdd', 'mutedRemove', 'webhookEnabled', 'webhookUrl', 'webhookTemplate', 'webhookTrigger', 'notifySubagentErrors']
 const clientDiag = [] // client 上报的诊断（ring buffer，最多 50 条）
 const FOCUS_FRESH_MS = 5 * 60 * 1000 // 上报超过 5 分钟视为陈旧，退化为 fail-open
 
@@ -1839,6 +1926,9 @@ async function deliverLinuxFreedesktop(formatted, opts = {}) {
   const dndGated = isDndGated({ settingEnabled: RESPECT_SYSTEM_DND, dndState, kind: formatted.kind })
   const sound = audioFor(formatted.kind)
   const soundVolume = clampSoundVolume(opts.soundVolume !== undefined ? opts.soundVolume : SOUND_VOLUME)
+  const sid = typeof opts.sessionId === 'string' && SESSION_ID_RE.test(opts.sessionId) ? opts.sessionId : ''
+  const wantAction = Boolean(CLICK_ENABLED && sid)
+  const clickUrl = wantAction ? ('dshnotify://act?op=open&k=' + encodeURIComponent(sid)) : ''
   let res = null
   const mod = activeLinuxNotify() || await loadLinuxNotify()
   if (!mod || typeof mod.deliverLinuxNotification !== 'function') {
@@ -1856,6 +1946,8 @@ async function deliverLinuxFreedesktop(formatted, opts = {}) {
         sound,
         audioFile: customPath || undefined,
         soundVolume,
+        includeDefaultAction: wantAction,
+        clickUrl,
       })
     } catch (e) {
       res = { ok: false, error: String(e?.message || e).slice(0, 300), code: null }
@@ -1866,6 +1958,7 @@ async function deliverLinuxFreedesktop(formatted, opts = {}) {
     activeChannel = 'web'
     activeChannelInfo = { ...activeChannelInfo, channel: 'web', fallbackReason: res.error || 'linux-backend-unavailable' }
     stopLinuxDndWatcher()
+    stopLinuxActionMonitor()
     setSyntheticNonWinrtState('degraded')
     const fallback = enqueueWebEvent(formatted, opts)
     return { ...fallback, channel: 'linux-freedesktop', degraded: true }
@@ -1878,6 +1971,10 @@ async function deliverLinuxFreedesktop(formatted, opts = {}) {
     fallback: false, suppressed: false, timeout: Boolean(res?.timeout),
     stderr: String(res?.stderrTail || res?.error || '').slice(0, 800),
     error: String(res?.error || '').slice(0, 300),
+  }
+  if (res?.ok === true && Number.isSafeInteger(res.id) && res.id > 0 && wantAction) {
+    syncLinuxActionMonitor()
+    try { linuxActionMonitor?.track(res.id, { sessionId: sid, kind: formatted.kind }) } catch { /* ignore */ }
   }
   const ttsWanted = TTS_ENABLED && !dndGated
   const ttsText = ttsWanted ? buildTtsText(formatted) : ''
@@ -1898,19 +1995,6 @@ async function deliverLinuxFreedesktop(formatted, opts = {}) {
     ...(res?.timeout ? { timeout: true } : {}),
     ...(res?.error ? { error: lastDelivery.error } : {}),
   }
-}
-
-// Windows 音效名 → macOS 系统提示音（terminal-notifier -sound 白名单内）
-const MACOS_SOUND_NAMES = {
-  'Notification.Default': 'Glass',
-  'Notification.IM': 'Ping',
-  'Notification.Mail': 'Submarine',
-  'Notification.Reminder': 'Glass',
-  'Notification.LoopingCall': 'Glass',
-  'Notification.LoopingAlarm': 'Sosumi',
-  'Notification.LoopingAlarm2': 'Sosumi',
-  'Notification.LoopingCall2': 'Glass',
-  'None': '',
 }
 
 async function deliverMacosNative(formatted, opts = {}) {
@@ -1937,7 +2021,9 @@ async function deliverMacosNative(formatted, opts = {}) {
   const ttsText = ttsWanted ? buildTtsText(formatted) : ''
   const canSpeak = Boolean(ttsText && typeof mod?.speakMacosText === 'function')
   const canPlayCustom = Boolean(customPath && !dndGated && !canSpeak && typeof mod?.playMacosAudio === 'function')
-  const soundName = (!canSpeak && !canPlayCustom) ? (MACOS_SOUND_NAMES[sound] || '') : ''
+  const soundName = (!canSpeak && !canPlayCustom)
+    ? (typeof mod?.mapSoundToMacosName === 'function' ? mod.mapSoundToMacosName(sound) : mapSoundToMacosName(sound))
+    : ''
 
   let res = null
   if (!mod || typeof mod.deliverMacosNotification !== 'function') {
@@ -2138,6 +2224,31 @@ async function deliverTyped(formatted, opts = {}) {
         if (!ok) actionDiag('history add failed (dropped): kind=' + formatted.kind + ' readFailed=' + String(historyStore.readFailed))
       }).catch(() => { /* ignore */ })
     } catch { /* fail-open */ }
+  }
+  // 离席 Webhook（0.7.1）：通过免打扰、类型白名单与出错治理后的通知才外发（全平台通道共用）。
+  // fire-and-forget：绝不 await，不阻塞桌面 toast；URL 绝不写日志，只用 redactWebhookUrl。
+  {
+    const freshFocus = isFocusFresh(Date.now(), focusState)
+    const isAway = !freshFocus || focusState.away === true
+    if (shouldSendWebhook({ enabled: WEBHOOK_ENABLED, url: WEBHOOK_URL, trigger: WEBHOOK_TRIGGER, kind: formatted.kind, isAway })
+      && (process.env.DSH_NOTIFICATION_NO_TOAST !== '1' || Boolean(webhookFetchOverride))) {
+      const targetUrl = WEBHOOK_URL
+      const targetTemplate = WEBHOOK_TEMPLATE
+      void webhookSender.send({
+        url: targetUrl,
+        template: targetTemplate,
+        kind: formatted.kind,
+        title: formatted.title,
+        subtitle: formatted.subtitle,
+        body: formatted.body,
+        fetchFn: webhookFetchOverride || undefined,
+        allowLoopbackHttp: webhookAllowLoopbackOverride,
+      }).then((r) => {
+        if (r && !r.ok && !r.dropped) {
+          actionDiag('webhook failed: host=' + redactWebhookUrl(targetUrl) + ' err=' + String(r.error || r.status || 'unknown').slice(0, 60))
+        }
+      }).catch(() => { /* fail-open */ })
+    }
   }
   // WS-2：非 winrt 通道走各自路由，绝不落入 Windows toast / PowerShell 音频分支。
   if (activeChannel !== 'winrt') {
@@ -3870,6 +3981,18 @@ export function identityFailureReason(state, locale = 'zh') {
 }
 
 export function apply(ctx, hooks = {}) {
+  MIN_DURATION_SEC = parseMinDurationEnv()
+  // 顺序 apply()（热重载/测试）绝不继承上一次的 Webhook / 子代理设置；磁盘保存值随后由
+  // settingsStore.load(envBaseline) 恢复（缺失/损坏时保持默认基线）。
+  dirtySettingFields.clear()
+  WEBHOOK_ENABLED = false
+  WEBHOOK_URL = ''
+  WEBHOOK_TEMPLATE = 'generic'
+  WEBHOOK_TRIGGER = 'away'
+  NOTIFY_SUBAGENT_ERRORS = false
+  webhookFetchOverride = hooks && typeof hooks.webhookFetch === 'function' ? hooks.webhookFetch : null
+  webhookAllowLoopbackOverride = Boolean(hooks && hooks.allowLoopbackWebhook === true)
+  try { webhookSender.clear() } catch { /* ignore */ }
   // 测试可注入假 DND watcher 工厂（不注入时用生产 createDndWatcher）
   dndWatcherFactory = hooks && typeof hooks.createDndWatcher === 'function' ? hooks.createDndWatcher : null
   // task-27：测试注入只读 /test 探针与语音枚举结果；生产不传时走真实实现
@@ -3884,6 +4007,7 @@ export function apply(ctx, hooks = {}) {
   const channelOverride = hooks && typeof hooks.channel === 'string' && hooks.channel ? hooks.channel : null
   stopLinuxDndWatcher()
   stopMacosDndWatcher()
+  stopLinuxActionMonitor()
   linuxEnv = null
   macosEnv = null
   let linuxAvailable = false
@@ -4033,6 +4157,7 @@ export function apply(ctx, hooks = {}) {
     idleEnabled,
     idleMs,
     approvalGraceMs: APPROVAL_GRACE_MS,
+    minDurationSec: MIN_DURATION_SEC,
     alwaysNotify: ALWAYS_NOTIFY,
     clickEnabled: CLICK_ENABLED,
     pauseButtons: PAUSE_BUTTONS,
@@ -4045,6 +4170,11 @@ export function apply(ctx, hooks = {}) {
     historyEnabled: HISTORY_ENABLED,
     mutedSessions: MUTED_SESSIONS.slice(),
     respectSystemDnd: RESPECT_SYSTEM_DND,
+    webhookEnabled: WEBHOOK_ENABLED,
+    webhookUrl: WEBHOOK_URL,
+    webhookTemplate: WEBHOOK_TEMPLATE,
+    webhookTrigger: WEBHOOK_TRIGGER,
+    notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
     language: LANGUAGE_SETTING,
   }
   settingsReady = settingsStore.load(envBaseline)
@@ -4074,6 +4204,7 @@ export function apply(ctx, hooks = {}) {
         if (useDisk('idleEnabled') && typeof s.idleEnabled === 'boolean') idleEnabled = s.idleEnabled
         if (useDisk('idleMs') && Number.isFinite(s.idleMs)) idleMs = clampIdleMs(s.idleMs)
         if (useDisk('approvalGraceMs') && Number.isFinite(s.approvalGraceMs) && s.approvalGraceMs >= 0 && s.approvalGraceMs <= 60000) APPROVAL_GRACE_MS = s.approvalGraceMs
+        if (useDisk('minDurationSec') && typeof s.minDurationSec === 'number' && Number.isFinite(s.minDurationSec)) MIN_DURATION_SEC = Math.max(0, Math.min(3600, Math.round(s.minDurationSec)))
         if (useDisk('alwaysNotify') && typeof s.alwaysNotify === 'boolean') ALWAYS_NOTIFY = s.alwaysNotify
         if (useDisk('clickEnabled') && typeof s.clickEnabled === 'boolean') CLICK_ENABLED = s.clickEnabled
         PAUSE_BUTTONS = false // 用户认为 5 个按钮太丑：界面已撤掉，配置文件也不能打开它（既有强制口径，合并时同样强制）
@@ -4088,6 +4219,12 @@ export function apply(ctx, hooks = {}) {
         if (useDisk('mutedSessions') && Array.isArray(s.mutedSessions)) MUTED_SESSIONS = normalizeMutedSessions(s.mutedSessions, false)
         // B5 系统免打扰开关：默认关，只有磁盘里显式开过才起常驻探针
         if (useDisk('respectSystemDnd') && typeof s.respectSystemDnd === 'boolean') RESPECT_SYSTEM_DND = s.respectSystemDnd
+        // 离席 Webhook 与 DSH 0.4 子代理出错提醒（0.7.1）：按白名单恢复
+        if (useDisk('webhookEnabled') && typeof s.webhookEnabled === 'boolean') WEBHOOK_ENABLED = s.webhookEnabled
+        if (useDisk('webhookUrl') && typeof s.webhookUrl === 'string') WEBHOOK_URL = s.webhookUrl
+        if (useDisk('webhookTemplate') && typeof s.webhookTemplate === 'string' && WEBHOOK_TEMPLATES.includes(s.webhookTemplate)) WEBHOOK_TEMPLATE = s.webhookTemplate
+        if (useDisk('webhookTrigger') && typeof s.webhookTrigger === 'string' && WEBHOOK_TRIGGERS.includes(s.webhookTrigger)) WEBHOOK_TRIGGER = s.webhookTrigger
+        if (useDisk('notifySubagentErrors') && typeof s.notifySubagentErrors === 'boolean') NOTIFY_SUBAGENT_ERRORS = s.notifySubagentErrors
         // 界面语言设置从磁盘恢复（state-store 已白名单归一；生效语言仍只认 client 上报）
         if (useDisk('language') && typeof s.language === 'string' && SETTING_VALUES.includes(s.language)) LANGUAGE_SETTING = s.language
         // 🔴 持久化恢复后必须同步 watcher：否则重启后按钮在、但没人消费动作文件（对抗审查 P0）
@@ -4586,6 +4723,7 @@ export function apply(ctx, hooks = {}) {
       // F10：安装失败不再零留痕——补一行常开诊断，后续按钮点击无反应时能先查到监听没起来。
       try { actionDiag('action watcher install failed: ' + String((e && e.message) || e).slice(0, 200)) } catch { /* ignore */ }
     }
+    syncLinuxActionMonitor()
   }
   syncActionWatcher()
 
@@ -4648,6 +4786,35 @@ export function apply(ctx, hooks = {}) {
     },
   }), 'dsh-notification: idle route')
 
+  // 当前设置快照（config GET/POST 与 config import 响应共用）。
+  // B10：只新增一个可选字段，仅在最近一次 load 失败时出现；既有字段名/语义一个不变。
+  // client 读到后显示常驻提示（设置文件已按默认值加载，保存会重建文件）。
+  const snapshot = () => {
+    // 每次取快照时现读：POST 内部落盘成功后失败态已清除，响应里不能再带旧失败。
+    const loadFailure = settingsStore.loadFailure
+    return {
+      enabled, types: ALLOWED_TYPES ? [...ALLOWED_TYPES] : [], typesMode: TYPES_MODE, sounds: { ...AUDIO_MAP },
+      choices: SOUND_CHOICES, snoozeUntil, idleMs, idleEnabled,
+      quietStart: QUIET_START, quietEnd: QUIET_END,
+      approvalGraceMs: APPROVAL_GRACE_MS, minDurationSec: MIN_DURATION_SEC, alwaysNotify: ALWAYS_NOTIFY,
+      clickEnabled: CLICK_ENABLED, pauseButtons: PAUSE_BUTTONS, approvalButtons: APPROVAL_BUTTONS,
+      approveEnabled: APPROVE_ENABLED,
+      ttsEnabled: TTS_ENABLED, ttsVoice: TTS_VOICE, customSounds: { ...CUSTOM_SOUNDS },
+      soundVolume: SOUND_VOLUME,
+      historyEnabled: HISTORY_ENABLED, mutedSessions: [...MUTED_SESSIONS],
+      respectSystemDnd: RESPECT_SYSTEM_DND, language: LANGUAGE_SETTING,
+      webhookEnabled: WEBHOOK_ENABLED, webhookUrl: WEBHOOK_URL,
+      webhookTemplate: WEBHOOK_TEMPLATE, webhookTrigger: WEBHOOK_TRIGGER,
+      notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
+      // 并发版本号（F15）：client 每次 POST 带回它看到的 rev；不匹配即 409，不让旧视图的差量覆盖新值。
+      rev: settingsGeneration,
+      ...(loadFailure ? { settingsLoadFailure: { reason: loadFailure.reason, at: loadFailure.at } } : {}),
+      // F12 合同字段（仅失败时出现）：设置应用失败 / first-run 写失败，客户端按名消费。
+      ...(settingsApplyFailed ? { settingsApplyFailed: true } : {}),
+      ...(firstRunWriteFailed ? { firstRunWriteFailed: true } : {}),
+    }
+  }
+
   // 配置：设置页读写类型白名单 + 音效（内存态，重启失效）。带 gateRequest 围栏。
   ctx.effect(() => routeRegister({
     kind: 'exact',
@@ -4659,30 +4826,6 @@ export function apply(ctx, hooks = {}) {
           actionDiag('config req method=POST rejection=' + (rejection === undefined ? 'none' : rejection))
         }
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
-        // B10：只新增一个可选字段，仅在最近一次 load 失败时出现；既有字段名/语义一个不变。
-        // client 读到后显示常驻提示（设置文件已按默认值加载，保存会重建文件）。
-        const snapshot = () => {
-          // 每次取快照时现读：POST 内部落盘成功后失败态已清除，响应里不能再带旧失败。
-          const loadFailure = settingsStore.loadFailure
-          return {
-            enabled, types: ALLOWED_TYPES ? [...ALLOWED_TYPES] : [], typesMode: TYPES_MODE, sounds: { ...AUDIO_MAP },
-            choices: SOUND_CHOICES, snoozeUntil, idleMs, idleEnabled,
-            quietStart: QUIET_START, quietEnd: QUIET_END,
-            approvalGraceMs: APPROVAL_GRACE_MS, alwaysNotify: ALWAYS_NOTIFY,
-            clickEnabled: CLICK_ENABLED, pauseButtons: PAUSE_BUTTONS, approvalButtons: APPROVAL_BUTTONS,
-            approveEnabled: APPROVE_ENABLED,
-            ttsEnabled: TTS_ENABLED, ttsVoice: TTS_VOICE, customSounds: { ...CUSTOM_SOUNDS },
-            soundVolume: SOUND_VOLUME,
-            historyEnabled: HISTORY_ENABLED, mutedSessions: [...MUTED_SESSIONS],
-            respectSystemDnd: RESPECT_SYSTEM_DND, language: LANGUAGE_SETTING,
-            // 并发版本号（F15）：client 每次 POST 带回它看到的 rev；不匹配即 409，不让旧视图的差量覆盖新值。
-            rev: settingsGeneration,
-            ...(loadFailure ? { settingsLoadFailure: { reason: loadFailure.reason, at: loadFailure.at } } : {}),
-            // F12 合同字段（仅失败时出现）：设置应用失败 / first-run 写失败，客户端按名消费。
-            ...(settingsApplyFailed ? { settingsApplyFailed: true } : {}),
-            ...(firstRunWriteFailed ? { firstRunWriteFailed: true } : {}),
-          }
-        }
         if (req.method === 'GET') {
           // F4：等启动加载链读完设置再快照（旧同步 snapshot 在慢盘窗口会先回 env 默认值）。
           // settingsReady 链自带失败处理（load fail-open / load-chain 留痕）；这里再加一层兜底，异常也按当前内存态回 200。
@@ -4789,6 +4932,7 @@ export function apply(ctx, hooks = {}) {
               const g = Number(body.approvalGraceMs)
               if (Number.isFinite(g) && g >= 0 && g <= 60000) APPROVAL_GRACE_MS = g
             }
+            if (typeof body.minDurationSec === 'number' && Number.isFinite(body.minDurationSec) && body.minDurationSec >= 0 && body.minDurationSec <= 3600) MIN_DURATION_SEC = Math.round(body.minDurationSec)
             if (typeof body.alwaysNotify === 'boolean') ALWAYS_NOTIFY = body.alwaysNotify
             if (typeof body.clickEnabled === 'boolean') CLICK_ENABLED = body.clickEnabled
             if (typeof body.approvalButtons === 'boolean') APPROVAL_BUTTONS = body.approvalButtons
@@ -4820,6 +4964,22 @@ export function apply(ctx, hooks = {}) {
             if (typeof body.historyEnabled === 'boolean') HISTORY_ENABLED = body.historyEnabled
             // B5 系统免打扰：默认关；只接受 boolean（坏值丢弃 = 保持当前值，绝不因坏值变成开）
             if (typeof body.respectSystemDnd === 'boolean') RESPECT_SYSTEM_DND = body.respectSystemDnd
+            // 离席 Webhook（0.7.1）：布尔/枚举严格校验；URL 走公网 HTTPS 校验，非法值绝不覆盖
+            // 已保存地址，只在 warnings 回报（绝不回显原始 URL，也不写任何日志）。
+            let webhookUrlInvalid = false
+            if (typeof body.webhookEnabled === 'boolean') WEBHOOK_ENABLED = body.webhookEnabled
+            if (typeof body.webhookTemplate === 'string' && WEBHOOK_TEMPLATES.includes(body.webhookTemplate)) WEBHOOK_TEMPLATE = body.webhookTemplate
+            if (typeof body.webhookTrigger === 'string' && WEBHOOK_TRIGGERS.includes(body.webhookTrigger)) WEBHOOK_TRIGGER = body.webhookTrigger
+            if (typeof body.webhookUrl === 'string') {
+              const trimmed = body.webhookUrl.trim()
+              if (trimmed === '') WEBHOOK_URL = ''
+              else {
+                const check = validateWebhookUrl(trimmed, { allowLoopbackHttp: webhookAllowLoopbackOverride })
+                if (check.ok) WEBHOOK_URL = check.url
+                else webhookUrlInvalid = true
+              }
+            }
+            if (typeof body.notifySubagentErrors === 'boolean') NOTIFY_SUBAGENT_ERRORS = body.notifySubagentErrors
             // 🔔 按会话免打扰：必须是数组；元素按 sessionId 形状严格过滤、去重、最多 200 个
             if (Array.isArray(body.mutedSessions)) MUTED_SESSIONS = normalizeMutedSessions(body.mutedSessions, false)
             // 免打扰差量（死角审查 P2）：只增删本次点过的会话，另一实例的免打扰名单不被整表冲掉
@@ -4840,6 +5000,7 @@ export function apply(ctx, hooks = {}) {
             // 界面在保存反馈里告诉用户「这条通知将改用默认声」。
             const KIND_KEY = { success: 'host.config.kindSuccess', approval: 'host.config.kindApproval', 'needs-input': 'host.config.kindNeedsInput', error: 'host.config.kindError' }
             const warnings = []
+            if (webhookUrlInvalid) warnings.push(th(effectiveLanguage, 'host.webhook.invalidUrl'))
             for (const k of Object.keys(CUSTOM_SOUNDS)) {
               if (!await validatePlayableFileAsync(CUSTOM_SOUNDS[k])) {
                 const kindLabel = KIND_KEY[k] ? th(effectiveLanguage, KIND_KEY[k]) : k
@@ -4868,6 +5029,223 @@ export function apply(ctx, hooks = {}) {
       } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
     },
   }), 'dsh-notification: config route')
+
+  // 可移植配置导出（0.7.1）：GET 返回当前设置快照（exportConfigSnapshot 剥掉 snoozeUntil/pauseButtons）。
+  ctx.effect(() => routeRegister({
+    kind: 'exact',
+    path: CONFIG_EXPORT_PATH,
+    handler: async (req, res) => {
+      try {
+        const rejection = gateRequest(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
+        try { await settingsReady } catch { /* fail-open：仍按当前内存快照导出 */ }
+        const currentState = {
+          enabled,
+          types: ALLOWED_TYPES ? [...ALLOWED_TYPES] : [],
+          typesMode: TYPES_MODE,
+          sounds: { ...AUDIO_MAP },
+          quiet: { start: QUIET_START, end: QUIET_END },
+          snoozeUntil,
+          idleEnabled,
+          idleMs,
+          approvalGraceMs: APPROVAL_GRACE_MS,
+          minDurationSec: MIN_DURATION_SEC,
+          alwaysNotify: ALWAYS_NOTIFY,
+          clickEnabled: CLICK_ENABLED,
+          pauseButtons: PAUSE_BUTTONS,
+          approvalButtons: APPROVAL_BUTTONS,
+          approveEnabled: APPROVE_ENABLED,
+          ttsEnabled: TTS_ENABLED,
+          ttsVoice: TTS_VOICE,
+          customSounds: { ...CUSTOM_SOUNDS },
+          soundVolume: SOUND_VOLUME,
+          historyEnabled: HISTORY_ENABLED,
+          mutedSessions: [...MUTED_SESSIONS],
+          respectSystemDnd: RESPECT_SYSTEM_DND,
+          webhookEnabled: WEBHOOK_ENABLED,
+          webhookUrl: WEBHOOK_URL,
+          webhookTemplate: WEBHOOK_TEMPLATE,
+          webhookTrigger: WEBHOOK_TRIGGER,
+          notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
+          language: LANGUAGE_SETTING,
+        }
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify(exportConfigSnapshot(currentState, { pluginVersion: PLUGIN_VERSION, platform: runtimePlatform })))
+      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+    },
+  }), 'dsh-notification: config export route')
+
+  // 应用导入的已验证设置（仅写入 parsed.settings 中实际出现的字段；绝不触碰 snoozeUntil）。
+  const applyImportedSettings = (s) => {
+    const has = (k) => Object.prototype.hasOwnProperty.call(s, k)
+    if (has('enabled') && typeof s.enabled === 'boolean') enabled = s.enabled
+    if (has('typesMode')) TYPES_MODE = s.typesMode === 'custom' ? 'custom' : 'all'
+    if (has('types') && Array.isArray(s.types)) ALLOWED_TYPES = s.types.length ? new Set(s.types) : null
+    if (has('sounds') && s.sounds && typeof s.sounds === 'object' && !Array.isArray(s.sounds)) {
+      for (const k of ['success', 'approval', 'needs-input', 'error', 'idle']) {
+        if (Object.prototype.hasOwnProperty.call(s.sounds, k) && SOUND_CHOICES.includes(s.sounds[k])) AUDIO_MAP[k] = s.sounds[k]
+      }
+    }
+    if (has('quiet') && s.quiet && typeof s.quiet === 'object') {
+      if (typeof s.quiet.start === 'string') QUIET_START = /^([01]?\d|2[0-3]):[0-5]\d$/.test(s.quiet.start) ? s.quiet.start : ''
+      if (typeof s.quiet.end === 'string') QUIET_END = /^([01]?\d|2[0-3]):[0-5]\d$/.test(s.quiet.end) ? s.quiet.end : ''
+    }
+    if (has('idleEnabled') && typeof s.idleEnabled === 'boolean') idleEnabled = s.idleEnabled
+    if (has('idleMs') && Number.isFinite(s.idleMs)) idleMs = clampIdleMs(s.idleMs)
+    if (has('approvalGraceMs') && Number.isFinite(s.approvalGraceMs) && s.approvalGraceMs >= 0 && s.approvalGraceMs <= 60000) APPROVAL_GRACE_MS = s.approvalGraceMs
+    if (has('minDurationSec') && typeof s.minDurationSec === 'number' && Number.isFinite(s.minDurationSec) && s.minDurationSec >= 0 && s.minDurationSec <= 3600) MIN_DURATION_SEC = Math.round(s.minDurationSec)
+    if (has('alwaysNotify') && typeof s.alwaysNotify === 'boolean') ALWAYS_NOTIFY = s.alwaysNotify
+    if (has('clickEnabled') && typeof s.clickEnabled === 'boolean') CLICK_ENABLED = s.clickEnabled
+    if (has('approvalButtons') && typeof s.approvalButtons === 'boolean') APPROVAL_BUTTONS = s.approvalButtons
+    if (has('approveEnabled') && typeof s.approveEnabled === 'boolean') APPROVE_ENABLED = s.approveEnabled
+    if (has('ttsEnabled') && typeof s.ttsEnabled === 'boolean') TTS_ENABLED = s.ttsEnabled
+    if (has('ttsVoice') && typeof s.ttsVoice === 'string' && /^[A-Za-z0-9 .()\-]{0,100}$/.test(s.ttsVoice)) TTS_VOICE = s.ttsVoice
+    if (has('customSounds') && s.customSounds && typeof s.customSounds === 'object' && !Array.isArray(s.customSounds)) {
+      const next = {}
+      for (const k of ['success', 'approval', 'needs-input', 'error', 'idle']) {
+        if (Object.prototype.hasOwnProperty.call(s.customSounds, k)
+          && typeof s.customSounds[k] === 'string' && isValidCustomAudioPath(s.customSounds[k])) next[k] = s.customSounds[k]
+      }
+      CUSTOM_SOUNDS = next
+    }
+    if (has('soundVolume') && typeof s.soundVolume === 'number' && Number.isFinite(s.soundVolume)) SOUND_VOLUME = clampSoundVolume(s.soundVolume)
+    if (has('historyEnabled') && typeof s.historyEnabled === 'boolean') HISTORY_ENABLED = s.historyEnabled
+    if (has('mutedSessions') && Array.isArray(s.mutedSessions)) MUTED_SESSIONS = normalizeMutedSessions(s.mutedSessions, false)
+    if (has('respectSystemDnd') && typeof s.respectSystemDnd === 'boolean') RESPECT_SYSTEM_DND = s.respectSystemDnd
+    if (has('webhookTemplate') && typeof s.webhookTemplate === 'string' && WEBHOOK_TEMPLATES.includes(s.webhookTemplate)) WEBHOOK_TEMPLATE = s.webhookTemplate
+    if (has('webhookTrigger') && typeof s.webhookTrigger === 'string' && WEBHOOK_TRIGGERS.includes(s.webhookTrigger)) WEBHOOK_TRIGGER = s.webhookTrigger
+    if (has('notifySubagentErrors') && typeof s.notifySubagentErrors === 'boolean') NOTIFY_SUBAGENT_ERRORS = s.notifySubagentErrors
+    // 🔒 安全红线：导入绝不应用 webhookUrl / webhookEnabled（parseImportedConfig 已剥离，这里纵深防御）。
+    if (has('language') && typeof s.language === 'string' && SETTING_VALUES.includes(s.language)) LANGUAGE_SETTING = s.language
+    // 暂停按钮已下线：导入绝不允许复活；snoozeUntil 永远不由导入写入。
+    PAUSE_BUTTONS = false
+  }
+
+  // 可移植配置导入（0.7.1）：POST 接受导出快照/扁平设置，或 { json: '<字符串>' }。
+  ctx.effect(() => routeRegister({
+    kind: 'exact',
+    path: CONFIG_IMPORT_PATH,
+    handler: (req, res) => {
+      try {
+        const rejection = gateRequest(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        const sendJson = (status, obj) => {
+          res.statusCode = status
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify(obj))
+        }
+        void readJsonBody(req, 65536).then((payload) => {
+          if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
+          void configPost(async () => {
+            try {
+              let body
+              try {
+                body = JSON.parse(payload.text)
+              } catch {
+                sendJson(400, { ok: false, error: 'invalid-json', message: th(effectiveLanguage, 'host.config.importInvalid') })
+                return
+              }
+              const input = body && typeof body === 'object' && !Array.isArray(body) && typeof body.json === 'string'
+                ? body.json
+                : body
+              const parsed = parseImportedConfig(input, { platform: runtimePlatform })
+              if (!parsed.ok) {
+                sendJson(400, { ok: false, error: parsed.error, message: th(effectiveLanguage, 'host.config.importInvalid') })
+                return
+              }
+              applyImportedSettings(parsed.settings || {})
+              for (const k of parsed.appliedKeys) dirtySettingFields.add(k)
+              rebuildIdleTracker()
+              syncActionWatcher()
+              syncDndWatcher()
+              syncLinuxActionMonitor()
+              // 版本号在首个 await（persistSettings）之前同步预约，避免并发写交错；reserved:true 防止二次 bump。
+              settingsGeneration++
+              const persisted = await persistSettings({ reserved: true })
+              sendJson(200, {
+                ok: true,
+                persisted,
+                appliedKeys: parsed.appliedKeys,
+                ignoredKeys: parsed.ignoredKeys,
+                message: th(effectiveLanguage, 'host.config.importOk', { count: parsed.appliedKeys.length }),
+                config: snapshot(),
+              })
+            } catch {
+              try { res.statusCode = 400; res.end() } catch { /* ignore */ }
+            }
+          })
+        })
+      } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
+    },
+  }), 'dsh-notification: config import route')
+
+  // 离席 Webhook 测试推送：显式 POST 才发，返回结构化结果；URL 永不回显/记录。
+  ctx.effect(() => routeRegister({
+    kind: 'exact',
+    path: WEBHOOK_TEST_PATH,
+    handler: async (req, res) => {
+      try {
+        const rejection = gateRequest(req)
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        const sendJson = (status, obj) => {
+          res.statusCode = status
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify(obj))
+        }
+        const payload = await readJsonBody(req, 4096)
+        if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
+        let body
+        try {
+          body = JSON.parse(payload.text)
+        } catch {
+          sendJson(400, { ok: false, error: 'invalid-json' })
+          return
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          sendJson(400, { ok: false, error: 'invalid-body' })
+          return
+        }
+        const targetUrl = (typeof body.url === 'string' && body.url.trim()) ? body.url.trim() : WEBHOOK_URL
+        const template = (typeof body.template === 'string' && WEBHOOK_TEMPLATES.includes(body.template)) ? body.template : WEBHOOK_TEMPLATE
+        const check = validateWebhookUrl(targetUrl, { allowLoopbackHttp: webhookAllowLoopbackOverride })
+        if (!check.ok) {
+          sendJson(200, { ok: false, status: 0, error: check.error, message: th(effectiveLanguage, 'host.webhook.invalidUrl') })
+          return
+        }
+        if (process.env.DSH_NOTIFICATION_NO_TOAST === '1' && !webhookFetchOverride) {
+          sendJson(200, { ok: true, skipped: true, status: 0, host: check.host, message: th(effectiveLanguage, 'host.test.noteNoToast') })
+          return
+        }
+        const result = await sendWebhookNotification({
+          url: check.url,
+          template,
+          kind: 'success',
+          title: th(effectiveLanguage, 'host.webhook.testTitle'),
+          subtitle: '',
+          body: th(effectiveLanguage, 'host.webhook.testBody'),
+          fetchFn: webhookFetchOverride || undefined,
+          allowLoopbackHttp: webhookAllowLoopbackOverride,
+        })
+        const ok = Boolean(result.ok)
+        const status = Number(result.status || 0)
+        sendJson(200, {
+          ok,
+          status,
+          host: result.host || check.host,
+          error: result.error || '',
+          message: ok
+            ? th(effectiveLanguage, 'host.webhook.testOk', { status: result.status || 200 })
+            : th(effectiveLanguage, 'host.webhook.testFailed', { reason: result.error || ('HTTP ' + (result.status || 0)) }),
+        })
+      } catch {
+        try { res.statusCode = 500; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: false })) } catch { /* ignore */ }
+      }
+    },
+  }), 'dsh-notification: webhook test route')
 
   // 「发送测试通知」：不只是"发一条"，而是**当场把链路查清楚**再发。
   // 2026-11-29 之前这里先回 ok:true 再异步发，失败也不告诉用户 —— 用户只能来问"为什么没弹"。
@@ -5206,7 +5584,15 @@ export function apply(ctx, hooks = {}) {
           checkedAt: selfCheckAt || null,
           osBuild: selfState?.state?.osBuild || null,
           // issue #4 诊断盲区：开关摘要 / 最近点击 / 身份来源都进报告（脱敏，不含 sessionId）。
-          settingsSummary: { clickEnabled: CLICK_ENABLED, approvalButtons: APPROVAL_BUTTONS, approveEnabled: APPROVE_ENABLED },
+          settingsSummary: {
+            clickEnabled: CLICK_ENABLED,
+            approvalButtons: APPROVAL_BUTTONS,
+            approveEnabled: APPROVE_ENABLED,
+            webhookEnabled: WEBHOOK_ENABLED,
+            webhookTemplate: WEBHOOK_TEMPLATE,
+            webhookTrigger: WEBHOOK_TRIGGER,
+            notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
+          },
           lastClickAction,
           identity: { mode: identity.mode, aumid: identity.aumid, source: identity.source, matched: identity.matched },
           dnd: RESPECT_SYSTEM_DND ? dndState : null,
@@ -5244,7 +5630,15 @@ export function apply(ctx, hooks = {}) {
           checkedAt: selfCheckAt || null,
           osBuild: selfState?.state?.osBuild || null,
           // issue #4 诊断盲区：开关摘要 / 最近点击 / 身份来源都进报告（脱敏，不含 sessionId）。
-          settingsSummary: { clickEnabled: CLICK_ENABLED, approvalButtons: APPROVAL_BUTTONS, approveEnabled: APPROVE_ENABLED },
+          settingsSummary: {
+            clickEnabled: CLICK_ENABLED,
+            approvalButtons: APPROVAL_BUTTONS,
+            approveEnabled: APPROVE_ENABLED,
+            webhookEnabled: WEBHOOK_ENABLED,
+            webhookTemplate: WEBHOOK_TEMPLATE,
+            webhookTrigger: WEBHOOK_TRIGGER,
+            notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
+          },
           lastClickAction,
           identity: { mode: identity.mode, aumid: identity.aumid, source: identity.source, matched: identity.matched },
           dnd: RESPECT_SYSTEM_DND ? dndState : null,
@@ -5267,19 +5661,34 @@ export function apply(ctx, hooks = {}) {
         const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
-        // WS-2：非 win32/非 winrt 通道不 spawn preview-sound.ps1。
-        if (runtimePlatform !== 'win32' || activeChannel !== 'winrt') {
+        const isMacosNative = runtimePlatform === 'darwin' && activeChannel === 'macos-native'
+        // WS-2：非 win32/非 winrt 通道不 spawn preview-sound.ps1（macOS 原生走原生试听）。
+        if (!isMacosNative && (runtimePlatform !== 'win32' || activeChannel !== 'winrt')) {
           res.statusCode = 200
           res.setHeader('content-type', 'application/json')
           res.end(JSON.stringify({ ok: true, sound: '', played: false, skipped: 'unsupported-platform' }))
           return
         }
-        void readJsonBody(req, 1024).then((payload) => {
+        void readJsonBody(req, 1024).then(async (payload) => {
           if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
           try {
             const body = JSON.parse(payload.text || '{}')
             const sound = String(body.sound || '')
-            if (!SOUND_CHOICES.includes(sound)) { res.statusCode = 400; res.end(); return }
+            if (!SOUND_CHOICES.includes(sound) && !(isMacosNative && MACOS_SYSTEM_SOUNDS.includes(sound))) { res.statusCode = 400; res.end(); return }
+            if (isMacosNative) {
+              const mod = activeMacosNotify()
+              let result = { ok: true, sound, played: false, skipped: 'unsupported-platform' }
+              if (typeof mod?.previewMacosSound === 'function') {
+                try {
+                  const r = await mod.previewMacosSound({ soundName: sound, soundVolume: SOUND_VOLUME, env: process.env })
+                  result = { ok: true, sound, played: Boolean(r?.ok && !r?.skipped), name: r?.name || '', ...(r?.skipped ? { skipped: true } : {}) }
+                } catch { /* fail-open: keep unsupported-platform shape */ }
+              }
+              res.statusCode = 200
+              res.setHeader('content-type', 'application/json')
+              res.end(JSON.stringify(result))
+              return
+            }
             const played = previewSound(sound)
             res.statusCode = 200
             res.setHeader('content-type', 'application/json')
@@ -5547,11 +5956,33 @@ export function apply(ctx, hooks = {}) {
   ctx.effect(() => routeRegister({
     kind: 'exact',
     path: VOICES_PATH,
-    handler: (req, res) => {
+    handler: async (req, res) => {
       try {
         const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
         if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
+        if (runtimePlatform === 'darwin' && activeChannel === 'macos-native') {
+          const mod = activeMacosNotify()
+          if (typeof mod?.listMacosVoices === 'function') {
+            let r = null
+            try { r = await mod.listMacosVoices({ env: process.env }) } catch { r = null }
+            if (r && r.ok === true) {
+              const list = Array.isArray(r.voices) ? r.voices : []
+              res.statusCode = 200
+              res.setHeader('content-type', 'application/json')
+              res.end(JSON.stringify({ voices: list.map((v) => v.name), voicesMeta: list }))
+              return
+            }
+            res.statusCode = 200
+            res.setHeader('content-type', 'application/json')
+            res.end(JSON.stringify({ voices: [], error: (r && r.error) || 'empty' }))
+            return
+          }
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify({ voices: [], error: 'unsupported-platform' }))
+          return
+        }
         // WS-2：非 win32/非 winrt 通道不 spawn PowerShell 枚举 Windows 语音。
         if (runtimePlatform !== 'win32' || activeChannel !== 'winrt') {
           res.statusCode = 200
@@ -5993,7 +6424,7 @@ export function apply(ctx, hooks = {}) {
       // 但 approval/asked 仍要处理：answerer 可能已为子代理建了 pending，
       // 不清掉的话 6s 宽限后会弹一条没有 sessionId 的 toast（焦点门控 fail-open → 在会话里也弹）。
       const subagent = isSubagent(session)
-      if (subagent && event.type !== 'approval/asked') return
+      if (subagent && event.type !== 'approval/asked' && !(NOTIFY_SUBAGENT_ERRORS && event.type === 'turn/end')) return
       if (event.type === 'turn/start') {
         const sid = session?.id
         if (typeof sid === 'string' && sid) {
@@ -6261,7 +6692,7 @@ export function apply(ctx, hooks = {}) {
         const sid = session?.id
         if (!sid) return
         // 一轮回复结束 = 新的空闲起点（对齐 Claude idle_prompt：完成回复后才计时）
-        if (idleEnabled && reason?.kind === 'completed') idleTracker.markActivity()
+        if (!subagent && idleEnabled && reason?.kind === 'completed') idleTracker.markActivity()
         const draft = drafts.get(sid)
         drafts.delete(sid) // 无论哪种 reason 都清草稿，避免串到下一轮
         const stats = turnStats.get(sid)
@@ -6274,7 +6705,18 @@ export function apply(ctx, hooks = {}) {
         const isProblem = kind === 'error' || kind === 'max-tokens' || kind === 'blocked'
           || (kind === 'aborted' && reason?.reason?.kind === 'hook')
           || !['completed', 'aborted', 'interrupted', 'forked'].includes(kind)
+        // 子代理（DSH 0.4.0）：只有显式开启且是异常结束才提醒；completed/aborted(user)/interrupted/forked 永不提醒。
+        if (subagent && (!NOTIFY_SUBAGENT_ERRORS || !isProblem)) return
         if (!isCompleted && !isProblem) return
+        // 最短完成时长过滤（0.7.1）：只影响 completed 完成通知；stats 缺失（如中途重载）fail-open 照常提醒。
+        // 错误/审批/提问/空闲/测试通知永不受此过滤影响。
+        if (isCompleted && MIN_DURATION_SEC > 0 && stats && Number.isFinite(stats.turnStartedAt)) {
+          const elapsedMs = Date.now() - stats.turnStartedAt
+          if (elapsedMs >= 0 && elapsedMs < MIN_DURATION_SEC * 1000) {
+            diag('completion skipped: duration ' + elapsedMs + 'ms < minDurationSec=' + MIN_DURATION_SEC)
+            return
+          }
+        }
         const key = dedupeKey(isCompleted ? 'done' : 'problem', sid, turn)
         if (isDuplicate(key)) return
         // 统一门控（静音 > 焦点 > ALWAYS_NOTIFY）；在场/静音时不弹，其余 fail-open 照弹。
@@ -6295,6 +6737,12 @@ export function apply(ctx, hooks = {}) {
         } else {
           // 错误类：高优先级，立即投递（不等待后台）
           const formatted = formatTurnProblem(reason, title, draft?.text)
+          if (subagent) {
+            const prefix = th(effectiveLanguage, 'host.subagent.titlePrefix')
+            if (prefix && !formatted.title.startsWith(prefix)) {
+              formatted.title = sanitizeForToast(prefix + ' · ' + formatted.title).slice(0, 40)
+            }
+          }
           void deliverTyped(formatted, { sessionId: sid })
         }
       }
@@ -6332,6 +6780,9 @@ export function apply(ctx, hooks = {}) {
     disposed = true
     applyDisposed = true
     applyEpoch += 1 // 让所有在飞的异步自检/安装体检判定为过期
+    try { webhookSender.clear() } catch { /* ignore */ }
+    webhookFetchOverride = null
+    webhookAllowLoopbackOverride = false
     // 单飞锁与排队修复：卸载后不再补跑
     selfRunning = null
     selfQueuedRepair = false
@@ -6366,6 +6817,7 @@ export function apply(ctx, hooks = {}) {
     try { if (dndWatcher) { dndWatcher.stop(); dndWatcher = null } } catch { /* ignore */ }
     stopLinuxDndWatcher()
     stopMacosDndWatcher()
+    stopLinuxActionMonitor()
     bg.clear() // 让所有待触发的后台重试回调失效
     for (const t of pendingGraceTimers) { try { clearTimeout(t) } catch { /* ignore */ } }
     pendingGraceTimers.clear()

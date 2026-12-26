@@ -11,7 +11,7 @@
 
 **DeepSeek Harness 向けのフォーカス対応通知——画面を見ているときは静かに、離れたときには確実に届けます：Windows はネイティブ WinRT toast、macOS と Linux はネイティブ通知、DSH Web／ヘッドレス／リモートセッションは標準のブラウザー通知へフォールバックします。**
 
-> **すべてのデスクトップでネイティブ配信し、汎用フォールバックも備えています：** Windows 10/11 はネイティブ WinRT toast、macOS は `terminal-notifier` / `osascript`（`afplay`、`say`、`choose file`、集中モード DND 対応）、Linux はネイティブ Freedesktop D-Bus 通知（PipeWire/PulseAudio、`spd-say` / `espeak-ng`、`zenity` / `kdialog`、GNOME / dunst / KDE DND 対応）、DSH Web・ヘッドレス・リモートセッションは標準ブラウザー `Notification` API にフォールバックします。**DSH Desktop 0.3 / 0.4**（`>=0.3.0-rc.1`）に対応。管理者権限は不要で、スマートフォンへのリモートプッシュには対応していません。
+> **すべてのデスクトップでネイティブ配信し、汎用フォールバックも備えています：** Windows 10/11 はネイティブ WinRT toast、macOS は `terminal-notifier` / `osascript`（`afplay`、`say`、`choose file`、集中モード DND 対応）、Linux はネイティブ Freedesktop D-Bus 通知（PipeWire/PulseAudio、`spd-say` / `espeak-ng`、`zenity` / `kdialog`、GNOME / dunst / KDE DND 対応）、DSH Web・ヘッドレス・リモートセッションは標準ブラウザー `Notification` API にフォールバックします。**DSH Desktop 0.3 / 0.4**（`>=0.3.0-rc.1`）に対応。管理者権限は不要で、スマートフォンへのリモートプッシュには対応していません。オプトインの「離席時メタデータ Webhook」（既定はオフ）を明示的に有効にするまで、外部へのネットワーク通信はありません。
 
 [English](./README.md#english) | [简体中文](./README.md#简体中文) | [繁體中文](./README.zh-TW.md) | [日本語](#日本語) | [한국어](./README.ko.md) | [Русский](./README.ru.md)
 
@@ -82,11 +82,11 @@ DSH Desktop のための Windows ネイティブ通知。見ているときに�
 - 静音時間帯は `HH:mm` 形式（`22:00–07:00` のような日付またぎも可）。
 - ローカル履歴には通知の要約のみを保存：最大 200 件／7 日間、一覧には最新 20 件を表示、種類別フィルタ・検索・全消去に対応。
 
-**管理者権限不要・外部通信ゼロのプライバシーと診断**
+**管理者権限不要・既定で外部通信ゼロのプライバシーと診断**
 
-- 管理者権限は不要、外部ネットワーク通信は一切なし、npm の実行時依存もゼロです。DSH の通知 ID が既に存在する場合は再利用し、プラグイン自身で登録する必要があるときは `HKCU` のみに書き込みます（スタートメニューショートカットとインストールマーカーを除く）。`DSH_NOTIFICATION_NO_AUTOREG=1` で自動登録を無効にできます。
+- 管理者権限は不要、既定で外部ネットワーク通信なし、npm の実行時依存もゼロです。DSH の通知 ID が既に存在する場合は再利用し、プラグイン自身で登録する必要があるときは `HKCU` のみに書き込みます（スタートメニューショートカットとインストールマーカーを除く）。`DSH_NOTIFICATION_NO_AUTOREG=1` で自動登録を無効にできます。
 - Windows の通知全体のスイッチがオフの場合、一度も正常に配信されたことがなく自動修復も未実施の初回インストール時にのみ 1 回だけ有効にします。それ以降は設定画面からボタンで操作します。
-- 唯一の `fetch` は DSH 自身のローカルプラグインルート（同一オリジン）宛です。
+- 既定で唯一の `fetch` は DSH 自身のローカルプラグインルート（同一オリジン）宛です。唯一の明示的なオプトイン例外は**離席時メタデータ Webhook**（既定はオフ）で、8 テンプレート（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`）、3 トリガー（`away`、`urgent`、`always`）、厳格なパブリック HTTPS + SSRF 保護（`redirect: 'error'`）、URL 入力のマスク表示、**Webhook をテスト**ボタンを備え、**生のチャット／モデル本文を送信しません**。`webhookUrl` / `webhookEnabled` は**設定エクスポートと診断レポート**から自動的に除去されます。
 - ローカル状態はプラットフォームの状態フォルダー（Windows `%LOCALAPPDATA%\dsh-notification`、macOS `~/Library/Application Support/dsh-notification`、Linux `${XDG_CONFIG_HOME:-~/.config}/dsh-notification`）に設定・履歴・インストールマーカーを保存し、配信スクリプト／ログは一時フォルダーに限定されます。レジストリ書き込みは Windows の `HKCU` のみで、macOS と Linux はレジストリを使いません。
 - 設定画面のワンクリック健全性チェック、個人情報を除去した診断エクスポート（通知本文・セッション id を含まない）、手動収集用の同梱 `diagnose.ps1` を備えています。
 
@@ -103,6 +103,17 @@ DSH Desktop のための Windows ネイティブ通知。見ているときに�
 - **Linux の TTS とネイティブピッカー：** `spd-say` / `espeak-ng` / `espeak` の読み上げと `zenity` / `kdialog` の音声ピッカーを、Freedesktop D-Bus 配信と fail-open DND と組み合わせます。
 - **配信チャネルの明示指定：** `DSH_NOTIFICATION_CHANNEL` に `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web` を指定できます（下の環境変数リファレンス参照）。
 
+**0.7.1 ハイライト**
+
+- **4 タブの設定レイアウト：** **一般と通知**、**オーディオと音声**、**静音とルール**、**履歴とバックアップ**。ライト／ダークの面の階層も磨き上げました。
+- **最小ターン時間フィルター：** `minDurationSec`（クイック選択 `0s / 10s / 30s`）。完了通知のみに適用されます。
+- **ポータブル JSON 設定のエクスポートとインポート：** 一時的なスヌーズ状態と秘密の `webhookUrl` / `webhookEnabled` フィールドを除去します。
+- **離席時メタデータ Webhook（既定はオフ）：** 8 テンプレート（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`）、3 トリガー（`away`、`urgent`、`always`）、厳格なパブリック HTTPS + SSRF 保護（`redirect: 'error'`）、URL 入力のマスク表示、**Webhook をテスト**ボタン、**生のチャット／モデル本文は送信しません**。
+- **macOS ネイティブサウンド：** 14 種類の内蔵システムサウンド、`say -v` 音声、即時プレビュー。
+- **Linux `ActionInvoked` モニター：** Freedesktop D-Bus 通知をクリックして該当セッションへ戻ります。
+- **任意の DSH 0.4+ サブエージェント エラー通知：** サブエージェントのエラーのみ通知し、通常完了時は静かにします。
+- **Windows 11 の `DisabledForApplication` 診断を改善：** WPN と HKCU の分析を明確化し、設定へのワンクリック案内を追加。
+
 ### クイックスタート（30 秒）
 
 動作要件：**DSH Desktop 0.3 / 0.4**（`>=0.3.0-rc.1`。`0.6.2` 以降は 0.2.x 非対応）。**Windows 10/11** はネイティブ WinRT toast、**macOS** は `osascript` / `terminal-notifier` によるネイティブ通知（`afplay`、`say`、`choose file`、Focus DND 対応）、**Linux** は Freedesktop 通知（`gdbus` / `notify-send`）に PipeWire/PulseAudio、`spd-say` / `espeak-ng`、`zenity` / `kdialog` を組み合わせ、**DSH Web**・ヘッドレス・リモート環境では標準のブラウザー Notification API へ自動フォールバックします。管理者権限は不要です。
@@ -110,7 +121,7 @@ DSH Desktop のための Windows ネイティブ通知。見ているときに�
 **CLI での簡易インストール：**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.0
+dsh.cmd plugin add dsh-notification-focus@0.7.1
 ```
 
 **または DSH の UI から：**
@@ -118,7 +129,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.0
 1. DSH で**プラグイン → プラグインを追加**を開き、次を入力します：
 
 ```
-dsh-notification-focus@0.7.0
+dsh-notification-focus@0.7.1
 ```
 
 > バージョンを固定してください。DSH 同梱の pnpm は公開から 24 時間の最短経過時間を必要とするため、直後のアップデートでパッケージ名のみだと古い版が選ばれることがあります。インストール後にプラグインページでバージョンを確認してください。
@@ -140,8 +151,8 @@ dsh-notification-focus@0.7.0
 | **フォーカス認識・システムの「おやすみモード」** | はい —— 対象セッション閲覧中は抑止。Windows 集中アシスト、macOS Focus、Linux DND 時に音声・カスタム音をミュート可能（承認は対象外）。すべての DND プローブは fail-open | アプリ内の在席認識のみ。ネイティブ toast／DND の音声制御なし | まれ。ブラウザ権限と OS の設定に依存 |
 | **引数に紐づく承認アクション** | はい（オプトイン）—— 実際のツール呼び出しと引数に紐づく 120 秒以下・1 回限りのトークン。`ctx.approval.decide/request` は呼ばない | アプリ内カードが正式経路。Windows 通知記録にトークンを露出させない | DSH の承認パイプラインへ直接接続できない |
 | **音声読み上げ＋カスタム音＋6 言語 UI** | はい —— Windows 内蔵 8 音＋無音、Windows 6 形式／Linux・macOS 8+ 形式のローカル音声（≤ 25 MB）、音声選択（Windows SAPI／macOS `say`／Linux `spd-say` または `espeak-ng`）、6 言語 | 通知向けの TTS／カスタム音／多言語パックなし | プラグイン次第。多くはブラウザ音声のみ |
-| **外部通信ゼロ** | はい —— 対外 HTTP なし。`HKCU` のみへ書き込み、管理者権限不要 | はい（ローカルデスクトップ） | 配信に中継／プッシュサービスが必要なことが多い |
-| **率直なトレードオフ** | Windows 10/11 が WinRT 実装のフラッグシップ。macOS は `terminal-notifier` / `osascript` と `afplay` / `say` によるネイティブ実装、Linux は Freedesktop 通知。DSH Web とヘッドレス環境はブラウザーの Notification API へフォールバック。DSH Desktop 0.3 / 0.4（`>=0.3.0-rc.1`）対応；**スマホへのリモートプッシュなし**；Wayland のフォーカス奪取はコンポジターのポリシーに依存 | ネイティブな Windows toast スタイルや音声制御なし | ブラウザ内でクロスプラットフォームだが、OS 連携とプライバシー境界は弱い |
+| **既定で外部通信ゼロ** | 既定でははい —— 明示的にオプトインするまで対外 HTTP リクエストなし。任意の「離席時メタデータ Webhook」は既定オフ（8 テンプレート、パブリック HTTPS + SSRF 保護、生のチャット／モデル本文は送信しません）。`HKCU` のみへ書き込み、管理者権限不要 | はい（ローカルデスクトップ） | 配信に中継／プッシュサービスが必要なことが多い |
+| **率直なトレードオフ** | Windows 10/11 が WinRT 実装のフラッグシップ。macOS は `terminal-notifier` / `osascript` と `afplay` / `say` によるネイティブ実装、Linux は Freedesktop 通知。DSH Web とヘッドレス環境はブラウザーの Notification API へフォールバック。DSH Desktop 0.3 / 0.4（`>=0.3.0-rc.1`）対応；**スマホへのリモートプッシュなし**；任意のオプトイン離席時メタデータ Webhook（既定オフ）；Wayland のフォーカス奪取はコンポジターのポリシーに依存 | ネイティブな Windows toast スタイルや音声制御なし | ブラウザ内でクロスプラットフォームだが、OS 連携とプライバシー境界は弱い |
 
 ### DSH Desktop 互換性一覧
 
@@ -155,13 +166,18 @@ dsh-notification-focus@0.7.0
 
 | 項目 | 変更できる内容 |
 |---|---|
+| レイアウト | 4 タブ：**一般と通知**、**オーディオと音声**、**静音とルール**、**履歴とバックアップ**（ライト／ダークの面の階層を磨き上げ） |
 | クイックプリセット | 標準 / 常に通知 / 承認のみ。詳細設定は折りたたみ可能 |
 | 通知の種類 | マスタースイッチ、完了／承認／入力待ち／エラーの個別スイッチ、種類ごとのサウンド（内蔵 8 音＋無音＝9、または自作ファイル） |
 | フォーカスとクリック | フォーカス中も通知する、通知をクリックして DSH に戻る（既定オン） |
 | 承認アクション | 「拒否／DSH で確認」ボタン、「1 回だけ承認」（上級・既定オフ）、承認待ち 0–60 秒 |
 | アイドル通知 | オン／オフと待機時間（1–86400 秒） |
-| 時間 | 静音時間帯 |
+| 時間 | 静音時間帯。最小ターン時間フィルター（`minDurationSec`、クイック `0s / 10s / 30s`、完了通知のみ） |
+| サブエージェント エラー通知 | 任意の DSH 0.4+ サブエージェント エラー通知（通常完了時は静か） |
+| 離席 Webhook | 既定オフ。メタデータのみ。8 テンプレート。3 トリガー（`away` / `urgent` / `always`）。パブリック HTTPS + SSRF 保護（`redirect: 'error'`）。URL マスク。**Webhook をテスト**。生のチャット／モデル本文は送信しません |
+| 設定とバックアップ | ポータブル JSON 設定のエクスポートとインポート（一時的なスヌーズ状態と秘密の `webhookUrl` / `webhookEnabled` フィールドを除去） |
 | 音声とサウンド | TTS オン／オフと読み上げ音声（`speak.ps1` / `say` / `spd-say` / `espeak-ng`）、カスタム音声の選択（`Browse…` / `choose file` / `zenity` / `kdialog`）、音量スライダー `0–100%` と即時プレビュー、システム DND 時の音声・カスタム音ミュート |
+| macOS サウンド | 14 種類の macOS ネイティブシステムサウンド、`say -v` 音声、即時プレビュー |
 | 配信とフィードバック | 配信チャネル（`DSH_NOTIFICATION_CHANNEL`、`macos-native` を含む）、非フォーカス時のタブタイトルマーカー、App Badge、配信失敗ステータスチップ |
 | 履歴 | 通知の記録オン／オフ、合計件数、ワンクリックコピー、種類別フィルタ、セッションフィルターチップ、検索、消去 |
 | セッション | ワークスペース別ミュート一覧、検索、個別／グループミュート、現在のセッション名変更 |
@@ -172,7 +188,7 @@ dsh-notification-focus@0.7.0
 - 通知本文、セッション名、コマンドプレビューは OS の通知センター（Windows、macOS 通知センター、Linux の Freedesktop デーモン）を経由し、システム設定に従って保持されます。プラグイン自身の履歴には要約のみを保存し（200 件／7 日）、いつでも消去できます。
 - 「1 回だけ承認」のトークンは Windows の通知記録に一緒に保存されるため、同一アカウントで同等の権限を持つプロセスが 120 秒以内に読み取って再利用する可能性があります。そのため既定でオフとしており、重要な承認は DSH のカードで確認することをお勧めします。
 - DSH の ID を再利用するため、通知は **DeepSeek Harness** 名義で送信され、DSH 自身の通知とシステム上限および「すべてクリア」を共有します。他アプリの ID を借用することはありません。
-- 診断エクスポートには通知の状態、プローブ結果、直近のエラーのみが含まれ、通知本文・セッション id・ネットワーク要求は含まれません。
+- 診断エクスポートには通知の状態、プローブ結果、直近のエラーのみが含まれ、通知本文・セッション id・ネットワーク要求は含まれません。`webhookUrl` と `webhookEnabled` は自動的に除去されます。設定エクスポートでも同じ秘密 Webhook フィールドと一時的なスヌーズ状態が除去されます。既定では外部ネットワーク通信は一切ありません。任意の離席 Webhook を明示的に有効にした場合もメタデータのみが送出され、8 テンプレート・3 トリガー・パブリック HTTPS + SSRF 保護・URL マスク・生のチャット／モデル本文は送信しません。
 
 ### プラットフォーム別の既知の制限と FAQ
 
@@ -200,7 +216,7 @@ dsh-notification-focus@0.7.0
 ボタンは既定で `wscript.exe` 経由の非表示 VBScript ランチャーで実行されます。グループポリシーで WSH が無効な場合、インストールスクリプトが自動で非表示の `powershell.exe` 直呼びにフォールバックします（`-FallbackPowerShell` で強制可）。動作は変わりません。企業ポリシーで PowerShell も禁止されている場合はボタンが動作しません。管理者にお問い合わせください。
 
 **管理者権限は必要ですか？権限スキャンは何を意味しますか？**
-管理者権限は不要です。DSH が表示するスキャンは、プラグインが触れる範囲を示しています：ファイル（`%LOCALAPPDATA%\dsh-notification` と `%TEMP%` のスクリプト／ログのみ）、環境変数（`LOCALAPPDATA`／`TEMP`／`PATH` などのパス参照のみ。収集・送信はしません）、ネットワーク（外部要求なし。`fetch` は DSH 自身のローカルルートのみ）、コマンド実行（toast／音声／DND プローブ／ID 登録用に同梱された固定の PowerShell スクリプトのみ。任意のシェル入力は受け付けません。レジストリ書き込みは `HKCU` のみ）。
+管理者権限は不要です。DSH が表示するスキャンは、プラグインが触れる範囲を示しています：ファイル（`%LOCALAPPDATA%\dsh-notification` と `%TEMP%` のスクリプト／ログのみ）、環境変数（`LOCALAPPDATA`／`TEMP`／`PATH` などのパス参照のみ。収集・送信はしません）、ネットワーク（既定では外部要求なし。`fetch` は DSH 自身のローカルルートのみで、唯一の例外は明示的にオプトインした離席時メタデータ Webhook）、コマンド実行（toast／音声／DND プローブ／ID 登録用に同梱された固定の PowerShell スクリプトのみ。任意のシェル入力は受け付けません。レジストリ書き込みは `HKCU` のみ）。
 
 **バグ報告用の証拠はどう集めればよいですか？**
 設定画面の**診断をエクスポート**で、判定結果・プローブ結果・直近の配信エラーがクリップボードにコピーされます。同梱の `diagnose.ps1` を実行することもできます（`-NoToast` を付けると実際の通知を送りません）。実行には `pwsh` ではなく `powershell.exe`（5.1）を使用してください。

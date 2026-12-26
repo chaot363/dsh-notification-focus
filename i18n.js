@@ -114,6 +114,8 @@ const ZH = Object.freeze({
   'host.config.kindNeedsInput': '等你回答',
   'host.config.kindError': '出错',
   'host.config.warningInvalidAudio': '「{kind}」的本地音频文件不存在或无效，通知将改用默认提示音',
+  'host.config.importInvalid': '导入的配置文件无效或格式不正确，未改动任何设置',
+  'host.config.importOk': '已导入配置并保存设置（共 {count} 项）',
   // 首启自检 toast 三句
   'host.firstRun.title': 'DSH 通知已接通',
   'host.firstRun.subtitle': '这是一次性安装自检',
@@ -133,6 +135,7 @@ const ZH = Object.freeze({
   'host.health.psConstrained.hint': '插件会用 reg.exe 直接改注册表绕开一部分；若仍失败，需要管理员放开 AppLocker/策略',
   'host.health.osApp.title': 'Windows 把「DSH」这个应用的通知关掉了',
   'host.health.osApp.hint': '点「自动修复」由插件直接打开这个开关（只改 HKCU，不需要管理员）',
+  'host.health.osAppWpn.hint': '注册表已设为开启，但 Windows 通知服务仍拦截本应用；请点「打开 Windows 通知设置」，在「系统 → 通知」找到「DSH」打开（若已是开启请先关再开），必要时重启资源管理器后重试',
   'host.health.osPolicy.title': '系统层面禁止了通知（{setting}）',
   'host.health.osPolicy.hint': '公司/学校电脑常见，需要 IT 放开策略；个人电脑可检查「设置 → 系统 → 通知」顶部开关',
   'host.health.osManifest.title': '系统以「应用清单不允许」为由拒绝了通知（{setting}）',
@@ -308,6 +311,12 @@ const ZH = Object.freeze({
   'host.test.webQueued': '已加入浏览器通知队列，稍后会由页面弹出',
   'host.test.linuxSent': '已通过 Linux 通知后端发送',
   'host.test.linuxFailed': 'Linux 通知发送失败：{reason}',
+  'host.webhook.testTitle': 'DSH 测试推送（Webhook）',
+  'host.webhook.testBody': '看到这条说明离席 Webhook 推送链路正常（仅含摘要元数据）。',
+  'host.webhook.testOk': 'Webhook 测试推送成功（HTTP {status}）',
+  'host.webhook.testFailed': 'Webhook 测试推送失败：{reason}',
+  'host.webhook.invalidUrl': 'Webhook 地址无效（仅支持公网 HTTPS 地址，且不含内嵌凭据）',
+  'host.subagent.titlePrefix': '子代理',
 })
 
 const EN = Object.freeze({
@@ -374,6 +383,8 @@ const EN = Object.freeze({
   'host.config.kindNeedsInput': 'Answer needed',
   'host.config.kindError': 'Error',
   'host.config.warningInvalidAudio': '{kind}: local audio file does not exist or is invalid; the default sound will be used instead',
+  'host.config.importInvalid': 'The imported configuration file is invalid or malformed; no settings were changed',
+  'host.config.importOk': 'Configuration imported and saved ({count} settings)',
   'host.firstRun.title': 'DSH notifications are connected',
   'host.firstRun.subtitle': 'One-time install self-check',
   'host.firstRun.body': 'You will be reminded like this when tasks finish or need approval',
@@ -390,6 +401,7 @@ const EN = Object.freeze({
   'host.health.psConstrained.hint': 'The plugin uses reg.exe to edit the registry directly to bypass part of this; if it still fails, an administrator needs to relax AppLocker/policy',
   'host.health.osApp.title': 'Windows has turned off notifications for the "DSH" app',
   'host.health.osApp.hint': 'Click "Auto-fix" and the plugin will turn this switch on directly (HKCU only, no administrator needed)',
+  'host.health.osAppWpn.hint': 'The HKCU registry switch is already enabled, but Windows notification service still blocks this app. Click "Open Windows notification settings", find "DSH" under System -> Notifications and turn it on (or toggle off then on), then retry.',
   'host.health.osPolicy.title': 'Notifications are blocked at the system level ({setting})',
   'host.health.osPolicy.hint': 'Common on company/school computers; IT needs to relax the policy. On a personal computer, check the master switch at "Settings → System → Notifications"',
   'host.health.osManifest.title': 'The system rejected notifications because the "app manifest does not allow it" ({setting})',
@@ -558,6 +570,12 @@ const EN = Object.freeze({
   'host.test.webQueued': 'Queued for browser notifications; the page will show it shortly',
   'host.test.linuxSent': 'Sent via the Linux notification backend',
   'host.test.linuxFailed': 'Linux notification failed: {reason}',
+  'host.webhook.testTitle': 'DSH Test Push (Webhook)',
+  'host.webhook.testBody': 'If you see this, your away Webhook push is working (metadata summary only).',
+  'host.webhook.testOk': 'Webhook test succeeded (HTTP {status})',
+  'host.webhook.testFailed': 'Webhook test failed: {reason}',
+  'host.webhook.invalidUrl': 'Invalid Webhook URL (public HTTPS only, no embedded credentials)',
+  'host.subagent.titlePrefix': 'Subagent',
 })
 
 const STRINGS_BASE = { zh: ZH, en: EN }

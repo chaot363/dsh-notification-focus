@@ -13,6 +13,8 @@ import {
   speakLinuxText,
   pickLinuxAudioFile,
   parseActionInvokedSignal,
+  parseNotificationClosedSignal,
+  createLinuxActionMonitor,
   probeLinuxDnd,
   resetLinuxNotifyState,
 } from '../linux-notify.js'
@@ -24,6 +26,9 @@ const BUS_ENV = {
   DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
   XDG_CURRENT_DESKTOP: 'GNOME',
 }
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const flush = () => new Promise((resolve) => setImmediate(resolve))
 
 function makeChild({ stdout = '', stderr = '', code = 0, neverClose = false, emitError = null } = {}) {
   const child = new EventEmitter()
@@ -68,6 +73,27 @@ function whichSet(names) {
     },
   })
 }
+
+async function waitFor(predicate, timeoutMs = 500) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return true
+    await sleep(5)
+  }
+  return Boolean(predicate())
+}
+
+const MONITOR_ENV_OPTS = {
+  env: BUS_ENV,
+  whichFn: whichSet(['gdbus']),
+  fsExistsFn: () => false,
+  getuidFn: () => 1000,
+}
+
+const actionLine = (id, key = 'default') =>
+  `/org/freedesktop/Notifications: org.freedesktop.Notifications.ActionInvoked (uint32 ${id}, '${key}')\n`
+const closedLine = (id, reason = 2) =>
+  `/org/freedesktop/Notifications: org.freedesktop.Notifications.NotificationClosed (uint32 ${id}, uint32 ${reason})\n`
 
 function makeSpawn(responder) {
   const calls = []
@@ -1936,6 +1962,565 @@ test('parseActionInvokedSignal: malformed / non-string input returns null withou
   for (const input of bad) {
     assert.equal(parseActionInvokedSignal(input), null, `input=${JSON.stringify(input)}`)
   }
+})
+
+// ---------------------------------------------------------------- parseNotificationClosedSignal
+
+test('parseNotificationClosedSignal: gdbus single-line, bare and trailing-comma forms', () => {
+  const cases = [
+    [
+      '/org/freedesktop/Notifications: org.freedesktop.Notifications.NotificationClosed (uint32 42, uint32 2)',
+      { id: 42, reason: 2 },
+    ],
+    [
+      '/org/freedesktop/Notifications: org.freedesktop.Notifications.NotificationClosed (uint32 42, uint32 2,)',
+      { id: 42, reason: 2 },
+    ],
+    ['NotificationClosed (uint32 42, uint32 2)', { id: 42, reason: 2 }],
+    ['NotificationClosed (uint32 0, uint32 0)', { id: 0, reason: 0 }],
+    ['NotificationClosed (uint32 4294967295, uint32 3)', { id: 4294967295, reason: 3 }],
+    ['NotificationClosed(uint32 12,uint32 1,)', { id: 12, reason: 1 }],
+  ]
+  for (const [input, expected] of cases) {
+    assert.deepEqual(parseNotificationClosedSignal(input), expected, `input=${input}`)
+  }
+})
+
+test('parseNotificationClosedSignal: dbus-monitor multi-line block', () => {
+  const block = [
+    'signal time=1735000000.123456 sender=:1.23 -> destination=(null destination) serial=43 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=NotificationClosed',
+    '   uint32 42',
+    '   uint32 2',
+  ].join('\n')
+  assert.deepEqual(parseNotificationClosedSignal(block), { id: 42, reason: 2 })
+  assert.deepEqual(parseNotificationClosedSignal(block + '\n'), { id: 42, reason: 2 })
+
+  const simplified = 'NotificationClosed\n   uint32 7\n   uint32 1\n'
+  assert.deepEqual(parseNotificationClosedSignal(simplified), { id: 7, reason: 1 })
+})
+
+test('parseNotificationClosedSignal: malformed / non-string input returns null without throwing', () => {
+  const bad = [
+    null,
+    undefined,
+    123,
+    {},
+    [],
+    '',
+    'random line without signal',
+    'ActionInvoked (uint32 42, uint32 2)',
+    '/org/freedesktop/Notifications: org.freedesktop.Notifications.ActionInvoked (uint32 42, uint32 2)',
+    'NotificationClosed',
+    'NotificationClosed (uint32 42)',
+    'NotificationClosed (uint32 42, uint32)',
+    'NotificationClosed (uint32 42, uint32 2',
+    'NotificationClosed (uint32 -1, uint32 2)',
+    'NotificationClosed (uint32 42, uint32 -2)',
+    'NotificationClosed (uint32 abc, uint32 2)',
+    'NotificationClosed (uint32 42, string "x")',
+    'NotificationClosed (uint32 999999999999999999999999999999, uint32 2)',
+    'NotificationClosed (uint32 42, uint32 999999999999999999999999999999)',
+    'member=NotificationClosed\n   uint32 42\n',
+    'member=NotificationClosed\n   string "x"\n   uint32 2\n',
+  ]
+  for (const input of bad) {
+    assert.equal(parseNotificationClosedSignal(input), null, `input=${JSON.stringify(input)}`)
+  }
+})
+
+// ---------------------------------------------------------------- createLinuxActionMonitor
+
+test('createLinuxActionMonitor: start fails cleanly without session bus or gdbus', () => {
+  const noBusSpawn = makeSpawn({ stdout: '' })
+  const noBusMon = createLinuxActionMonitor({
+    env: {},
+    spawnFn: noBusSpawn.spawnFn,
+    whichFn: whichSet([]),
+    fsExistsFn: () => false,
+    getuidFn: () => 1000,
+  })
+  assert.deepEqual(noBusMon.start(), {
+    ok: false,
+    started: false,
+    reason: 'no-session-bus',
+  })
+  assert.equal(noBusSpawn.calls.length, 0)
+  assert.equal(noBusMon.status().running, false)
+
+  const noGdbusSpawn = makeSpawn({ stdout: '' })
+  const noGdbusMon = createLinuxActionMonitor({
+    env: BUS_ENV,
+    spawnFn: noGdbusSpawn.spawnFn,
+    whichFn: whichSet(['notify-send']),
+    fsExistsFn: () => false,
+    getuidFn: () => 1000,
+  })
+  assert.deepEqual(noGdbusMon.start(), {
+    ok: false,
+    started: false,
+    reason: 'no-gdbus',
+  })
+  assert.equal(noGdbusSpawn.calls.length, 0)
+})
+
+test('createLinuxActionMonitor: start spawns gdbus monitor with exact argv, is idempotent, stop kills it', async () => {
+  const child = makeChild({ neverClose: true })
+  const { spawnFn, calls } = makeSpawn(() => child)
+  const mon = createLinuxActionMonitor({ ...MONITOR_ENV_OPTS, spawnFn })
+  assert.deepEqual(mon.status(), {
+    running: false,
+    stopped: false,
+    trackedCount: 0,
+    restarts: 0,
+    lastError: null,
+  })
+
+  assert.deepEqual(mon.start(), { ok: true, started: true })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].cmd, 'gdbus')
+  assert.equal(calls[0].options.shell, false)
+  assert.equal(calls[0].options.env, BUS_ENV)
+  assert.deepEqual(calls[0].options.stdio, ['ignore', 'pipe', 'pipe'])
+  assert.deepEqual(calls[0].args, [
+    'monitor',
+    '--session',
+    '--dest',
+    'org.freedesktop.Notifications',
+    '--object-path',
+    '/org/freedesktop/Notifications',
+  ])
+  assert.deepEqual(mon.status(), {
+    running: true,
+    stopped: false,
+    trackedCount: 0,
+    restarts: 0,
+    lastError: null,
+  })
+
+  // Idempotent while running: no second spawn.
+  assert.deepEqual(mon.start(), { ok: true, started: false, reason: 'already-running' })
+  assert.equal(calls.length, 1)
+
+  assert.equal(mon.track(11, { sessionId: 's' }), true)
+  mon.stop()
+  assert.equal(child.killed, true)
+  assert.equal(child.killSignal, 'SIGTERM')
+  assert.deepEqual(mon.status(), {
+    running: false,
+    stopped: true,
+    trackedCount: 0,
+    restarts: 0,
+    lastError: null,
+  })
+
+  // Emitting close after stop must not trigger a restart.
+  child.emit('close', null, 'SIGTERM')
+  await sleep(30)
+  assert.equal(calls.length, 1)
+  assert.equal(mon.status().restarts, 0)
+})
+
+test('createLinuxActionMonitor: track validates ids', () => {
+  const mon = createLinuxActionMonitor({ ...MONITOR_ENV_OPTS })
+  const invalid = [
+    0,
+    -1,
+    -42,
+    1.5,
+    NaN,
+    Infinity,
+    -Infinity,
+    '5',
+    null,
+    undefined,
+    Number.MAX_SAFE_INTEGER + 1,
+    {},
+    [],
+  ]
+  for (const id of invalid) {
+    assert.equal(mon.track(id, { sessionId: 'x' }), false, `id=${String(id)}`)
+  }
+  assert.equal(mon.status().trackedCount, 0)
+  assert.equal(mon.track(1, { sessionId: 'a' }), true)
+  assert.equal(mon.track(Number.MAX_SAFE_INTEGER, { sessionId: 'b' }), true)
+  assert.equal(mon.status().trackedCount, 2)
+})
+
+test('createLinuxActionMonitor: chunked ActionInvoked fires once with exact meta and consumes entry', async () => {
+  const child = makeChild({ neverClose: true })
+  const { spawnFn } = makeSpawn(() => child)
+  const events = []
+  const meta = { sessionId: 'sess-1', extra: { n: 1 } }
+  const mon = createLinuxActionMonitor({
+    ...MONITOR_ENV_OPTS,
+    spawnFn,
+    onAction: (event) => events.push(event),
+  })
+  assert.equal(mon.start().started, true)
+  assert.equal(mon.track(7, meta), true)
+
+  // Split the gdbus line across two stdout chunks, even mid-keyword.
+  child.stdout.write('/org/freedesktop/Notifications: org.freedesktop.Notifications.ActionInv')
+  await flush()
+  assert.equal(events.length, 0)
+  child.stdout.write("oked (uint32 7, 'default')\n")
+  await flush()
+
+  assert.equal(events.length, 1)
+  assert.equal(events[0].id, 7)
+  assert.equal(events[0].actionKey, 'default')
+  assert.equal(events[0].meta, meta)
+  assert.deepEqual(events[0], { id: 7, actionKey: 'default', meta })
+  assert.equal(mon.status().trackedCount, 0)
+
+  // Duplicate signal cannot double-fire (single-shot consumption).
+  child.stdout.write(actionLine(7))
+  await flush()
+  assert.equal(events.length, 1)
+  mon.stop()
+})
+
+test('createLinuxActionMonitor: untracked ids are ignored for both signals', async () => {
+  const child = makeChild({ neverClose: true })
+  const { spawnFn } = makeSpawn(() => child)
+  const actions = []
+  const closes = []
+  const mon = createLinuxActionMonitor({
+    ...MONITOR_ENV_OPTS,
+    spawnFn,
+    onAction: (event) => actions.push(event),
+    onClose: (event) => closes.push(event),
+  })
+  mon.start()
+  child.stdout.write(actionLine(99))
+  child.stdout.write(closedLine(98))
+  await flush()
+  assert.equal(actions.length, 0)
+  assert.equal(closes.length, 0)
+  assert.equal(mon.status().trackedCount, 0)
+
+  // Untracked close must not disturb another tracked id.
+  assert.equal(mon.track(7, { sessionId: 's' }), true)
+  child.stdout.write(closedLine(8))
+  await flush()
+  assert.equal(closes.length, 0)
+  assert.equal(mon.status().trackedCount, 1)
+  child.stdout.write(actionLine(7))
+  await flush()
+  assert.equal(actions.length, 1)
+  assert.equal(actions[0].id, 7)
+  assert.equal(mon.status().trackedCount, 0)
+  mon.stop()
+})
+
+test('createLinuxActionMonitor: NotificationClosed removes tracked entry and calls onClose', async () => {
+  const child = makeChild({ neverClose: true })
+  const { spawnFn } = makeSpawn(() => child)
+  const closes = []
+  const metaA = { sessionId: 'a' }
+  const metaB = { sessionId: 'b' }
+  const mon = createLinuxActionMonitor({
+    ...MONITOR_ENV_OPTS,
+    spawnFn,
+    onClose: (event) => closes.push(event),
+  })
+  mon.start()
+
+  assert.equal(mon.track(42, metaA), true)
+  child.stdout.write(closedLine(42, 2))
+  await flush()
+  assert.equal(closes.length, 1)
+  assert.equal(closes[0].id, 42)
+  assert.equal(closes[0].reason, 2)
+  assert.equal(closes[0].meta, metaA)
+  assert.deepEqual(closes[0], { id: 42, reason: 2, meta: metaA })
+  assert.equal(mon.status().trackedCount, 0)
+
+  // Duplicate close cannot double-fire.
+  child.stdout.write(closedLine(42, 2))
+  await flush()
+  assert.equal(closes.length, 1)
+
+  // Multi-line dbus-monitor NotificationClosed block.
+  assert.equal(mon.track(43, metaB), true)
+  child.stdout.write(
+    'signal time=1.2 sender=:1.2 -> destination=(null destination) serial=8 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=NotificationClosed\n   uint32 43\n',
+  )
+  await flush()
+  assert.equal(closes.length, 1)
+  child.stdout.write('   uint32 3\n')
+  await flush()
+  assert.equal(closes.length, 2)
+  assert.deepEqual(closes[1], { id: 43, reason: 3, meta: metaB })
+  assert.equal(mon.status().trackedCount, 0)
+  mon.stop()
+})
+
+test('createLinuxActionMonitor: multi-line dbus-monitor ActionInvoked block triggers onAction', async () => {
+  const child = makeChild({ neverClose: true })
+  const { spawnFn } = makeSpawn(() => child)
+  const actions = []
+  const meta = { sessionId: 'multi' }
+  const mon = createLinuxActionMonitor({
+    ...MONITOR_ENV_OPTS,
+    spawnFn,
+    onAction: (event) => actions.push(event),
+  })
+  mon.start()
+  mon.track(55, meta)
+  child.stdout.write(
+    'signal time=1.2 sender=:1.2 -> destination=(null destination) serial=9 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=ActionInvoked\n   uint32 55\n   string "default"\n',
+  )
+  await flush()
+  assert.deepEqual(actions, [{ id: 55, actionKey: 'default', meta }])
+  assert.equal(mon.status().trackedCount, 0)
+
+  // A blank-line separated block also works even when split mid-line.
+  mon.track(56, meta)
+  child.stdout.write(
+    'signal time=1.3 sender=:1.2 -> destination=(null destination) serial=10 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=ActionInvoked\n   uint32 5',
+  )
+  await flush()
+  assert.equal(actions.length, 1)
+  child.stdout.write('6\n   string "default"\n\n')
+  await flush()
+  assert.equal(actions.length, 2)
+  assert.equal(actions[1].id, 56)
+  mon.stop()
+})
+
+test('createLinuxActionMonitor: TTL expiration via injected nowFn prunes entries and suppresses callbacks', async () => {
+  const child = makeChild({ neverClose: true })
+  const { spawnFn } = makeSpawn(() => child)
+  const actions = []
+  const closes = []
+  let now = 1000000
+  const metaA = { sessionId: 'a' }
+  const metaB = { sessionId: 'b' }
+  const mon = createLinuxActionMonitor({
+    ...MONITOR_ENV_OPTS,
+    spawnFn,
+    ttlMs: 1000,
+    nowFn: () => now,
+    onAction: (event) => actions.push(event),
+    onClose: (event) => closes.push(event),
+  })
+  mon.start()
+
+  assert.equal(mon.track(1, metaA), true) // at 1000000
+  now = 1001000 // exactly ttlMs later -> not expired (strict >)
+  assert.equal(mon.track(2, metaB), true) // prunes 1 if expired (it is not), tracks 2 at 1001000
+  assert.equal(mon.status().trackedCount, 2)
+
+  now = 1001001 // 1 is now expired (1001 > 1000), 2 is still fresh
+  child.stdout.write(actionLine(1))
+  await flush()
+  assert.equal(actions.length, 0)
+  assert.equal(mon.status().trackedCount, 1)
+
+  child.stdout.write(actionLine(2))
+  await flush()
+  assert.equal(actions.length, 1)
+  assert.equal(actions[0].id, 2)
+  assert.equal(actions[0].meta, metaB)
+  assert.equal(mon.status().trackedCount, 0)
+
+  // Expired entry is also prune-on-track and ignored by NotificationClosed.
+  now = 1002001
+  assert.equal(mon.track(3, { sessionId: 'c' }), true)
+  now = 1003002 // 3 is now expired (1001 > 1000)
+  assert.equal(mon.track(4, { sessionId: 'd' }), true) // prunes 3
+  assert.equal(mon.status().trackedCount, 1)
+  now = 1004003 // 4 expired too (1001 > 1000)
+  child.stdout.write(closedLine(4, 2))
+  await flush()
+  assert.equal(closes.length, 0)
+  assert.equal(mon.status().trackedCount, 0)
+  mon.stop()
+})
+
+test('createLinuxActionMonitor: maxTracked FIFO eviction and re-track refresh order', async () => {
+  const child = makeChild({ neverClose: true })
+  const { spawnFn } = makeSpawn(() => child)
+  const actions = []
+  const mon = createLinuxActionMonitor({
+    ...MONITOR_ENV_OPTS,
+    spawnFn,
+    maxTracked: 2,
+    onAction: (event) => actions.push(event),
+  })
+  mon.start()
+
+  assert.equal(mon.track(1, { n: 1 }), true)
+  assert.equal(mon.track(2, { n: 2 }), true)
+  assert.equal(mon.track(3, { n: 3 }), true) // evicts 1
+  assert.equal(mon.status().trackedCount, 2)
+  assert.equal(mon.track(2, { n: 22 }), true) // refresh 2 -> order [3, 2]
+  assert.equal(mon.track(4, { n: 4 }), true) // evicts 3
+  assert.equal(mon.status().trackedCount, 2)
+
+  child.stdout.write(actionLine(1))
+  child.stdout.write(actionLine(3))
+  await flush()
+  assert.equal(actions.length, 0)
+
+  child.stdout.write(actionLine(4))
+  child.stdout.write(actionLine(2))
+  await flush()
+  assert.equal(actions.length, 2)
+  assert.equal(actions[0].id, 4)
+  assert.equal(actions[0].meta.n, 4)
+  assert.equal(actions[1].id, 2)
+  assert.equal(actions[1].meta.n, 22)
+  assert.equal(mon.status().trackedCount, 0)
+  mon.stop()
+})
+
+test('createLinuxActionMonitor: unexpected exit/error restarts are bounded by maxRestarts', async () => {
+  const children = []
+  const { spawnFn } = makeSpawn(() => {
+    const child = makeChild({ neverClose: true })
+    children.push(child)
+    return child
+  })
+  const logs = []
+  const mon = createLinuxActionMonitor({
+    ...MONITOR_ENV_OPTS,
+    spawnFn,
+    restartDelayMs: 15,
+    maxRestarts: 2,
+    logger: (msg) => logs.push(msg),
+  })
+  assert.equal(mon.start().started, true)
+  assert.equal(children.length, 1)
+  assert.equal(mon.status().running, true)
+
+  children[0].emit('close', 1, null)
+  assert.equal(mon.status().running, false)
+  assert.equal(mon.status().restarts, 1)
+  assert.match(String(mon.status().lastError), /exit-1/)
+  assert.ok(logs.length >= 1)
+
+  assert.equal(await waitFor(() => children.length === 2), true)
+  assert.equal(mon.status().running, true)
+  assert.equal(mon.status().restarts, 1)
+
+  children[1].emit('error', new Error('boom'))
+  assert.equal(mon.status().running, false)
+  assert.equal(mon.status().restarts, 2)
+  assert.match(String(mon.status().lastError), /boom/)
+
+  assert.equal(await waitFor(() => children.length === 3), true)
+  assert.equal(mon.status().running, true)
+  assert.equal(mon.status().restarts, 2)
+
+  children[2].emit('exit', 2, null)
+  assert.equal(mon.status().running, false)
+  assert.equal(mon.status().restarts, 2)
+  assert.match(String(mon.status().lastError), /exit-2/)
+  await sleep(60)
+  assert.equal(children.length, 3)
+  assert.equal(mon.status().restarts, 2)
+  assert.equal(mon.status().running, false)
+  mon.stop()
+})
+
+test('createLinuxActionMonitor: stop cancels pending restart timer and prevents restart', async () => {
+  const children = []
+  const { spawnFn } = makeSpawn(() => {
+    const child = makeChild({ neverClose: true })
+    children.push(child)
+    return child
+  })
+  const mon = createLinuxActionMonitor({
+    ...MONITOR_ENV_OPTS,
+    spawnFn,
+    restartDelayMs: 25,
+    maxRestarts: 5,
+  })
+  mon.start()
+  assert.equal(mon.track(9, { sessionId: 'z' }), true)
+  children[0].emit('close', 3, null)
+  assert.equal(mon.status().restarts, 1)
+  assert.equal(mon.status().trackedCount, 1)
+  assert.equal(mon.status().running, false)
+
+  mon.stop()
+  assert.equal(mon.status().stopped, true)
+  assert.equal(mon.status().trackedCount, 0)
+  assert.equal(mon.status().running, false)
+  await sleep(80)
+  assert.equal(children.length, 1)
+  assert.equal(mon.status().restarts, 1)
+})
+
+test('createLinuxActionMonitor: throwing callbacks and logger never crash the monitor', async () => {
+  const child = makeChild({ neverClose: true })
+  const { spawnFn } = makeSpawn(() => child)
+  let actionCalls = 0
+  let closeCalls = 0
+  const mon = createLinuxActionMonitor({
+    ...MONITOR_ENV_OPTS,
+    spawnFn,
+    logger: () => {
+      throw new Error('logger-boom')
+    },
+    onAction: () => {
+      actionCalls += 1
+      throw new Error('onAction-boom')
+    },
+    onClose: () => {
+      closeCalls += 1
+      throw new Error('onClose-boom')
+    },
+  })
+  mon.start()
+
+  mon.track(5, { sessionId: 'a' })
+  assert.doesNotThrow(() => child.stdout.write(actionLine(5)))
+  await flush()
+  assert.equal(actionCalls, 1)
+  assert.equal(mon.status().running, true)
+  assert.equal(mon.status().trackedCount, 0)
+
+  mon.track(6, { sessionId: 'b' })
+  assert.doesNotThrow(() => child.stdout.write(closedLine(6, 2)))
+  await flush()
+  assert.equal(closeCalls, 1)
+  assert.equal(mon.status().running, true)
+  assert.equal(mon.status().trackedCount, 0)
+
+  // Still processes subsequent signals after callback failures.
+  mon.track(7, { sessionId: 'c' })
+  assert.doesNotThrow(() => child.stdout.write(actionLine(7)))
+  await flush()
+  assert.equal(actionCalls, 2)
+  mon.stop()
+})
+
+test('createLinuxActionMonitor: oversized stdout line buffer stays bounded and still parses next signal', async () => {
+  const child = makeChild({ neverClose: true })
+  const { spawnFn } = makeSpawn(() => child)
+  const actions = []
+  const meta = { sessionId: 'big' }
+  const mon = createLinuxActionMonitor({
+    ...MONITOR_ENV_OPTS,
+    spawnFn,
+    onAction: (event) => actions.push(event),
+  })
+  mon.start()
+  mon.track(8, meta)
+
+  child.stdout.write('A'.repeat(70000))
+  await flush()
+  assert.equal(actions.length, 0)
+  assert.equal(mon.status().trackedCount, 1)
+
+  child.stdout.write(actionLine(8))
+  await flush()
+  assert.deepEqual(actions, [{ id: 8, actionKey: 'default', meta }])
+  assert.equal(mon.status().trackedCount, 0)
+  mon.stop()
 })
 
 // ---------------------------------------------------------------- optional live Linux

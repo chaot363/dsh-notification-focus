@@ -22,6 +22,8 @@ export const SOUND_CHOICES = Object.freeze([
   'Notification.Reminder', 'Notification.LoopingCall', 'Notification.LoopingAlarm',
   'Notification.LoopingAlarm2', 'Notification.LoopingCall2', 'None',
 ])
+export const WEBHOOK_TEMPLATES = Object.freeze(['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack'])
+export const WEBHOOK_TRIGGERS = Object.freeze(['away', 'urgent', 'always'])
 
 // 默认值与 index.js 进程内存默认一致：总开关开、类型全开、四种默认音效、无静音、无 snooze。
 export const DEFAULT_STATE = Object.freeze({
@@ -41,6 +43,9 @@ export const DEFAULT_STATE = Object.freeze({
   idleEnabled: false,
   idleMs: 60 * 1000,
   approvalGraceMs: 6000,
+  // 最短通知时长（秒，0 = 不启用）：完成任务耗时低于该值时提醒，整数秒。
+  // 旧配置缺字段由 mergeDefaults 补 0（完全等价旧行为，零破坏）。
+  minDurationSec: 0,
   alwaysNotify: false,
   // 点通知回到 DSH（issue #4 用户拍板 2026-12-23）：新用户默认开启。
   // 旧配置里显式保存的 false 仍原样保留（validateState 只认 boolean，mergeDefaults 优先用文件值），
@@ -60,6 +65,13 @@ export const DEFAULT_STATE = Object.freeze({
   // B5 系统免打扰（Windows「请勿打扰」）时静音语音/自定义音：默认关；
   // 只门控插件自播的旁路音频，toast 与审批通知不受影响；读取失败一律 fail-open。
   respectSystemDnd: false,
+  // 离席 Webhook（0.7.1+）：默认关闭；URL 常含第三方密钥，禁止导出/导入（见下方安全不变量）。
+  webhookEnabled: false,
+  webhookUrl: '',
+  webhookTemplate: 'generic',
+  webhookTrigger: 'away',
+  // DSH 0.4 子代理出错提醒：默认关，纯非敏感布尔。
+  notifySubagentErrors: false,
   // 界面语言设置（i18n P1）：auto=跟随 DSH 全局语言（默认，与旧行为等价），其余为六种手动语言。
   language: 'auto',
 })
@@ -84,6 +96,66 @@ export function validAudioPath(value, platform = process.platform) {
   }
   if (!POSIX_PATH_RE.test(value)) return false
   if (value.split('/').includes('..')) return false
+  return true
+}
+
+// Webhook URL 安全校验（离席推送）：只接受公网 HTTPS 地址。
+// 为什么严格：Webhook URL 常内嵌 Bark device key / Slack / Discord / 飞书 token（凭据），
+// 且 Host 会主动向该地址发请求（SSRF 面），所以拒绝 HTTP、内嵌凭据、内网/元数据/回环主机。
+const PRIVATE_HOST_SUFFIXES = Object.freeze(['.localhost', '.local', '.internal'])
+
+function isBlockedIpv4(a, b) {
+  return a === 0 || a === 10 || a === 127 ||
+    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+}
+
+export function validWebhookUrl(value) {
+  if (typeof value !== 'string') return false
+  if (value.length > 2048) return false
+  // 控制字符与任意空白一律拒绝，防止头注入/参数拆分
+  if (/[\u0000-\u001f\u007f\s]/.test(value)) return false
+  let parsed
+  try { parsed = new URL(value) } catch { return false }
+  if (parsed.protocol !== 'https:') return false
+  if (parsed.username || parsed.password) return false
+  let host = String(parsed.hostname || '').toLowerCase()
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
+  const bare = host.endsWith('.') ? host.slice(0, -1) : host
+  if (!bare) return false
+  if (bare === 'localhost' || bare === '0.0.0.0') return false
+  for (const suffix of PRIVATE_HOST_SUFFIXES) {
+    if (bare.endsWith(suffix)) return false
+  }
+  if (bare.includes(':')) {
+    // IPv6 字面量：回环/未指定、ULA fc00::/7、链路本地 fe80::/10、IPv4-mapped 内网地址
+    if (bare === '::1' || bare === '::') return false
+    const first = bare.split(':')[0]
+    if (/^f[cd][0-9a-f]{0,2}$/.test(first)) return false
+    if (/^fe[89ab][0-9a-f]{0,2}$/.test(first)) return false
+    if (bare.startsWith('::ffff:')) {
+      const tail = bare.slice('::ffff:'.length)
+      let a
+      let b
+      if (tail.includes('.')) {
+        const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(tail)
+        if (!m) return false
+        a = Number(m[1])
+        b = Number(m[2])
+      } else {
+        const m = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail)
+        if (!m) return false
+        const hi = parseInt(m[1], 16)
+        a = (hi >> 8) & 0xff
+        b = hi & 0xff
+      }
+      if (isBlockedIpv4(a, b)) return false
+    }
+    return true
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bare)
+  if (m) {
+    if (isBlockedIpv4(Number(m[1]), Number(m[2]))) return false
+  }
   return true
 }
 
@@ -181,6 +253,14 @@ export function validateState(state, now = Date.now(), platform = process.platfo
   if (state.approvalGraceMs !== undefined && Number.isFinite(ag) && ag >= 0 && ag <= 60000) {
     out.approvalGraceMs = ag
   }
+  // minDurationSec：只认真正的 number（拒 boolean/null/''/对象等 Number() 强转陷阱），
+  // 范围 [0, 3600] 秒，四舍五入成整数；越界/NaN/非法一律丢弃回默认 0。
+  if (Object.prototype.hasOwnProperty.call(state, 'minDurationSec')
+    && typeof state.minDurationSec === 'number' && Number.isFinite(state.minDurationSec)
+    && state.minDurationSec >= 0 && state.minDurationSec <= 3600) {
+    const rounded = Math.round(state.minDurationSec)
+    out.minDurationSec = rounded === 0 ? 0 : rounded
+  }
   if (typeof state.alwaysNotify === 'boolean') out.alwaysNotify = state.alwaysNotify
   for (const key of ['clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'historyEnabled']) {
     if (typeof state[key] === 'boolean') out[key] = state[key]
@@ -188,6 +268,19 @@ export function validateState(state, now = Date.now(), platform = process.platfo
   if (typeof state.ttsVoice === 'string' && VOICE_RE.test(state.ttsVoice)) out.ttsVoice = state.ttsVoice
   // B5：系统免打扰静音开关，默认关；坏值直接丢弃（保持默认关），绝不因坏值变成开
   if (typeof state.respectSystemDnd === 'boolean') out.respectSystemDnd = state.respectSystemDnd
+  // 离席 Webhook 与 DSH 0.4 子代理错误提醒（0.7.1+）：
+  // 布尔只认 boolean；枚举只认白名单（非法回退默认）；URL 仅接受 ''（清空）或严格公网 HTTPS，
+  // 非法 URL 直接丢弃不落盘（绝不把坏地址或内网地址存进设置）。
+  if (typeof state.webhookEnabled === 'boolean') out.webhookEnabled = state.webhookEnabled
+  if (typeof state.notifySubagentErrors === 'boolean') out.notifySubagentErrors = state.notifySubagentErrors
+  if (state.webhookTemplate !== undefined) {
+    out.webhookTemplate = WEBHOOK_TEMPLATES.includes(state.webhookTemplate) ? state.webhookTemplate : 'generic'
+  }
+  if (state.webhookTrigger !== undefined) {
+    out.webhookTrigger = WEBHOOK_TRIGGERS.includes(state.webhookTrigger) ? state.webhookTrigger : 'away'
+  }
+  if (state.webhookUrl === '') out.webhookUrl = ''
+  else if (validWebhookUrl(state.webhookUrl)) out.webhookUrl = state.webhookUrl
   // 界面语言（i18n P1）：只接受 auto|六语白名单；非法值（含非字符串）归一为 'auto'（跟随全局，安全回退）。
   // 缺省（旧文件）不写入 → mergeDefaults 补 'auto'。
   if (state.language !== undefined) out.language = SETTING_VALUES.includes(state.language) ? state.language : 'auto'
@@ -207,8 +300,8 @@ export function validateState(state, now = Date.now(), platform = process.platfo
 }
 
 // 校验 + 补默认，返回全新的普通对象（调用方改它不会污染 DEFAULT_STATE）。
-export function mergeDefaults(partial) {
-  const clean = validateState(partial)
+export function mergeDefaults(partial, platform = process.platform) {
+  const clean = validateState(partial, Date.now(), platform)
   return {
     version: SCHEMA_VERSION,
     enabled: clean.enabled !== undefined ? clean.enabled : DEFAULT_STATE.enabled,
@@ -220,6 +313,7 @@ export function mergeDefaults(partial) {
     idleEnabled: clean.idleEnabled !== undefined ? clean.idleEnabled : DEFAULT_STATE.idleEnabled,
     idleMs: clean.idleMs !== undefined ? clean.idleMs : DEFAULT_STATE.idleMs,
     approvalGraceMs: clean.approvalGraceMs !== undefined ? clean.approvalGraceMs : DEFAULT_STATE.approvalGraceMs,
+    minDurationSec: clean.minDurationSec !== undefined ? clean.minDurationSec : DEFAULT_STATE.minDurationSec,
     alwaysNotify: clean.alwaysNotify !== undefined ? clean.alwaysNotify : DEFAULT_STATE.alwaysNotify,
     clickEnabled: clean.clickEnabled !== undefined ? clean.clickEnabled : DEFAULT_STATE.clickEnabled,
     pauseButtons: clean.pauseButtons !== undefined ? clean.pauseButtons : DEFAULT_STATE.pauseButtons,
@@ -232,8 +326,86 @@ export function mergeDefaults(partial) {
     historyEnabled: clean.historyEnabled !== undefined ? clean.historyEnabled : DEFAULT_STATE.historyEnabled,
     mutedSessions: clean.mutedSessions !== undefined ? clean.mutedSessions.slice() : DEFAULT_STATE.mutedSessions.slice(),
     respectSystemDnd: clean.respectSystemDnd !== undefined ? clean.respectSystemDnd : DEFAULT_STATE.respectSystemDnd,
+    webhookEnabled: clean.webhookEnabled !== undefined ? clean.webhookEnabled : DEFAULT_STATE.webhookEnabled,
+    webhookUrl: clean.webhookUrl !== undefined ? clean.webhookUrl : DEFAULT_STATE.webhookUrl,
+    webhookTemplate: clean.webhookTemplate !== undefined ? clean.webhookTemplate : DEFAULT_STATE.webhookTemplate,
+    webhookTrigger: clean.webhookTrigger !== undefined ? clean.webhookTrigger : DEFAULT_STATE.webhookTrigger,
+    notifySubagentErrors: clean.notifySubagentErrors !== undefined ? clean.notifySubagentErrors : DEFAULT_STATE.notifySubagentErrors,
     language: clean.language !== undefined ? clean.language : DEFAULT_STATE.language,
   }
+}
+
+const CONFIG_EXPORT_SCHEMA = 'dsh-notification-config'
+
+// 可移植配置导出快照（纯函数）：mergeDefaults 补全后剔除易变/禁用字段。
+// 永不导出 snoozeUntil（临时静音时间戳）、pauseButtons（已下线的暂停按钮开关）、
+// version（schema 由 schemaVersion 表达），也不含凭据/历史/会话数据。
+// 🔒 安全不变量：webhookUrl 常内嵌第三方密钥（Bark device key、Slack/Discord/飞书 token），
+// 绝不导出；webhookEnabled 同样删除（否则导入一个空 URL 却启用开关会产生误导状态）。
+// 只保留非敏感的 webhookTemplate/webhookTrigger 以便用户迁移模板选择。
+export function exportConfigSnapshot(state, { pluginVersion = '', platform = process.platform } = {}) {
+  const settings = mergeDefaults(state, platform)
+  delete settings.version
+  delete settings.snoozeUntil
+  delete settings.pauseButtons
+  delete settings.webhookUrl
+  delete settings.webhookEnabled
+  return {
+    schema: CONFIG_EXPORT_SCHEMA,
+    schemaVersion: SCHEMA_VERSION,
+    exportedAt: new Date().toISOString(),
+    pluginVersion: String(pluginVersion || ''),
+    settings,
+  }
+}
+
+function failImport(error, ignoredKeys = []) {
+  return { ok: false, error, settings: null, appliedKeys: [], ignoredKeys }
+}
+
+// 解析/校验导入的配置（纯函数）：接受包装快照（schema+settings）或扁平设置对象，
+// 严格走 validateState 白名单并剔除 snoozeUntil/pauseButtons（导入绝不静音或复活下线开关）。
+// 🔒 安全不变量：导入的 JSON 可能来自他人，绝不允许它注入 webhookUrl（否则通知会被外发到攻击者地址），
+// 也绝不接受 webhookEnabled（开关只能由用户在本机亲手打开并填写自己的 URL）。
+export function parseImportedConfig(rawInput, { platform = process.platform, now = Date.now(), maxBytes = 65536 } = {}) {
+  let parsed
+  if (typeof rawInput === 'string') {
+    if (Buffer.byteLength(rawInput, 'utf8') > maxBytes) return failImport('too-large')
+    try {
+      parsed = JSON.parse(rawInput)
+    } catch {
+      return failImport('invalid-json')
+    }
+  } else if (isPlainObject(rawInput)) {
+    let size
+    try {
+      size = Buffer.byteLength(JSON.stringify(rawInput), 'utf8')
+    } catch {
+      return failImport('invalid-shape')
+    }
+    if (size > maxBytes) return failImport('too-large')
+    parsed = rawInput
+  } else {
+    return failImport('invalid-shape')
+  }
+  if (!isPlainObject(parsed)) return failImport('invalid-shape')
+
+  let sourceObj = parsed
+  if (parsed.schema !== undefined) {
+    if (parsed.schema !== CONFIG_EXPORT_SCHEMA) return failImport('invalid-schema')
+    if (!isPlainObject(parsed.settings)) return failImport('invalid-shape')
+    sourceObj = parsed.settings
+  }
+
+  const clean = validateState(sourceObj, now, platform)
+  delete clean.snoozeUntil
+  delete clean.pauseButtons
+  delete clean.webhookUrl
+  delete clean.webhookEnabled
+  const appliedKeys = Object.keys(clean)
+  const ignoredKeys = Object.keys(sourceObj).filter((k) => !Object.prototype.hasOwnProperty.call(clean, k))
+  if (appliedKeys.length === 0) return failImport('empty-settings', ignoredKeys)
+  return { ok: true, error: '', settings: clean, appliedKeys, ignoredKeys }
 }
 
 // 默认路径在仓库外：与 channel.js 的 resolveStateDir 对齐（Windows / macOS / Linux）。

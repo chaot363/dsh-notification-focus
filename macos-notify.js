@@ -22,10 +22,28 @@ const STANDARD_BIN_DIRS = ['/usr/bin', '/opt/homebrew/bin', '/usr/local/bin']
 const AUDIO_EXT_RE = /\.(wav|mp3|aiff|aif|m4a|aac|caf|ogg|flac)$/i
 const SOUND_NAME_RE = /^[A-Za-z0-9 _.-]{1,40}$/
 const VOICE_RE = /^[A-Za-z0-9 _().-]{1,64}$/
+const SAY_VOICE_LINE_RE = /^(.+?)\s+([a-z]{2,3}[_-][A-Za-z0-9]{2,4})\s+#/
 const CLICK_URL_RE = /^(?:dsh|dshnotify):\/\/[^\s\x00-\x1f]{1,512}$/
 const CONTROL_RE = /[\x00-\x1f\x7f]/g
 const ANY_CONTROL_RE = /[\x00-\x1f\x7f]/
 const GUI_DENIED_RE = /-10810|No user interaction allowed|window server|Connection invalid/i
+
+export const MACOS_SYSTEM_SOUNDS = Object.freeze([
+  'Glass', 'Ping', 'Pop', 'Hero', 'Submarine', 'Basso', 'Funk',
+  'Morse', 'Purr', 'Tink', 'Blow', 'Bottle', 'Frog', 'Sosumi',
+])
+
+export const WIN_TO_MACOS_SOUND = Object.freeze({
+  'Notification.Default': 'Glass',
+  'Notification.IM': 'Pop',
+  'Notification.Mail': 'Ping',
+  'Notification.Reminder': 'Hero',
+  'Notification.LoopingCall': 'Submarine',
+  'Notification.LoopingAlarm': 'Funk',
+  'Notification.LoopingAlarm2': 'Sosumi',
+  'Notification.LoopingCall2': 'Morse',
+  'None': '',
+})
 
 const APPLESCRIPT_DISPLAY = [
   'on run argv',
@@ -391,6 +409,52 @@ export function validateMacosAudioPath(filePath, { statFn } = {}) {
 }
 
 /**
+ * Map a Windows notification sound enum value or native macOS sound name to a
+ * canonical macOS system sound name. Strict allowlist; unknown/unsafe names
+ * and 'None' return '' (silent).
+ */
+export function mapSoundToMacosName(soundName) {
+  if (typeof soundName !== 'string') return ''
+  const trimmed = soundName.trim()
+  if (!trimmed) return ''
+  if (trimmed.toLowerCase() === 'none') return ''
+  if (Object.prototype.hasOwnProperty.call(WIN_TO_MACOS_SOUND, trimmed)) {
+    return WIN_TO_MACOS_SOUND[trimmed] || ''
+  }
+  const lower = trimmed.toLowerCase()
+  for (const name of MACOS_SYSTEM_SOUNDS) {
+    if (name.toLowerCase() === lower) return name
+  }
+  return ''
+}
+
+/**
+ * Resolve a sound name to its macOS system sound file path under
+ * /System/Library/Sounds. Returns ok:false with a machine-readable error when
+ * the name is silent/unknown or the file is missing.
+ */
+export function resolveMacosSoundPath(soundName, { fsExistsFn } = {}) {
+  const mapped = mapSoundToMacosName(soundName)
+  if (!mapped) return { ok: false, name: '', path: '', error: 'silent-or-unknown' }
+  const candidate = '/System/Library/Sounds/' + mapped + '.aiff'
+  const hasFile = typeof fsExistsFn === 'function' ? fsExistsFn : existsSync
+  const exists = safeCall(() => Boolean(hasFile(candidate)), false)
+  if (!exists) return { ok: false, name: mapped, path: candidate, error: 'sound-file-missing' }
+  return { ok: true, name: mapped, path: candidate, error: '' }
+}
+
+function normalizeDeliverSound(soundName) {
+  if (typeof soundName !== 'string') return ''
+  const mapped = mapSoundToMacosName(soundName)
+  if (mapped) return mapped
+  const trimmed = soundName.trim()
+  if (!trimmed) return ''
+  if (trimmed.toLowerCase() === 'none') return ''
+  if (trimmed.startsWith('Notification.')) return ''
+  return SOUND_NAME_RE.test(soundName) ? soundName : ''
+}
+
+/**
  * Deliver a macOS notification using terminal-notifier (primary) or osascript (fallback).
  * All user content is passed via argv arrays with shell:false; osascript receives values
  * through `on run argv` so no user text is embedded in AppleScript source.
@@ -438,7 +502,7 @@ export async function deliverMacosNotification({
   const safeBody = sanitizeText(body, MAX_BODY_LEN)
   const safeSubtitle = sanitizeText(subtitle, MAX_SUBTITLE_LEN)
   const safeGroup = sanitizeText(group, MAX_GROUP_LEN) || DEFAULT_SOUND_GROUP
-  const safeSound = typeof soundName === 'string' && SOUND_NAME_RE.test(soundName) ? soundName : ''
+  const safeSound = normalizeDeliverSound(soundName)
   const safeClickUrl = typeof clickUrl === 'string' && CLICK_URL_RE.test(clickUrl) ? clickUrl : ''
   const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
   const limitMs = positiveTimeout(timeoutMs, 8000)
@@ -549,6 +613,134 @@ export async function playMacosAudio({
     timeout: false,
     unsupported: false,
     stderrTail: run.stderrTail || '',
+  }
+}
+
+/**
+ * Preview a macOS system sound by name. Maps Windows sound enum values and
+ * native macOS system sounds, resolves the file under /System/Library/Sounds,
+ * and delegates playback to afplay via playMacosAudio.
+ */
+export async function previewMacosSound({
+  soundName = '',
+  soundVolume = 100,
+  env = process.env,
+  spawnFn,
+  whichFn,
+  fsExistsFn,
+  statFn,
+  timeoutMs = 8000,
+} = {}) {
+  if (!soundName || String(soundName).trim().toLowerCase() === 'none') {
+    return { ok: true, skipped: true, backend: 'none', name: '', error: '' }
+  }
+  if (clampVolume(soundVolume) === 0) {
+    return { ok: true, skipped: true, backend: 'none', name: mapSoundToMacosName(soundName), error: '' }
+  }
+  const resolved = resolveMacosSoundPath(soundName, { fsExistsFn })
+  if (!resolved.ok) {
+    return {
+      ok: false,
+      skipped: false,
+      backend: 'none',
+      name: resolved.name,
+      error: resolved.error,
+      unsupported: false,
+    }
+  }
+  const played = await playMacosAudio({
+    audioFile: resolved.path,
+    soundVolume,
+    env,
+    spawnFn,
+    whichFn,
+    statFn,
+    timeoutMs,
+  })
+  return { ...played, name: resolved.name }
+}
+
+/**
+ * Parse `say -v '?'` stdout into [{ name, lang }]. Pure; never throws.
+ * Filters names through the safe voice allowlist, dedupes by name in order,
+ * and caps the number of voices.
+ */
+export function parseSayVoicesOutput(stdout, { maxVoices = 200 } = {}) {
+  if (typeof stdout !== 'string' || !stdout) return []
+  const capNum = Number(maxVoices)
+  const cap = Number.isFinite(capNum) && capNum >= 0 ? Math.floor(capNum) : 200
+  if (cap === 0) return []
+  const voices = []
+  const seen = new Set()
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    if (voices.length >= cap) break
+    const line = rawLine.replace(/^\uFEFF/, '')
+    const match = SAY_VOICE_LINE_RE.exec(line)
+    if (!match) continue
+    const name = match[1].trim()
+    if (!name || !VOICE_RE.test(name)) continue
+    if (ANY_CONTROL_RE.test(name)) continue
+    const lang = match[2]
+    if (seen.has(name)) continue
+    seen.add(name)
+    voices.push({ name, lang })
+  }
+  return voices
+}
+
+/**
+ * Enumerate installed macOS `say` voices via `say -v '?'` (argv-only,
+ * shell:false, hard timeout). Injectable whichFn/spawnFn for cross-OS tests.
+ */
+export async function listMacosVoices({
+  env = process.env,
+  spawnFn,
+  whichFn,
+  timeoutMs = 4000,
+} = {}) {
+  const safeEnv = env && typeof env === 'object' ? env : {}
+  const info = detectMacosEnv({ env: safeEnv, whichFn })
+  if (info.headless || !info.hasSay || info.ttsBackend !== 'say') {
+    return {
+      ok: false,
+      voices: [],
+      backend: 'none',
+      error: info.headless ? 'macos-headless' : 'macos-tts-unavailable',
+      unsupported: true,
+    }
+  }
+  const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
+  const run = await runChild(doSpawn, 'say', ['-v', '?'], {
+    env: safeEnv,
+    timeoutMs: positiveTimeout(timeoutMs, 4000),
+  })
+  if (run.timeout) {
+    return {
+      ok: false,
+      voices: [],
+      backend: 'say',
+      error: 'timeout',
+      timeout: true,
+      unsupported: false,
+    }
+  }
+  if (run.error || run.code !== 0) {
+    return {
+      ok: false,
+      voices: [],
+      backend: 'say',
+      error: run.error || String(run.stderrTail || '').trim().slice(0, 240) || `exit-${run.code === null ? 'null' : run.code}`,
+      timeout: false,
+      unsupported: false,
+    }
+  }
+  return {
+    ok: true,
+    voices: parseSayVoicesOutput(run.stdout),
+    backend: 'say',
+    error: '',
+    timeout: false,
+    unsupported: false,
   }
 }
 

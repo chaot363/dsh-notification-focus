@@ -8,12 +8,19 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  MACOS_SYSTEM_SOUNDS,
+  WIN_TO_MACOS_SOUND,
   detectMacosEnv,
   escapeAppleScriptString,
   validateMacosAudioPath,
+  mapSoundToMacosName,
+  resolveMacosSoundPath,
   deliverMacosNotification,
   playMacosAudio,
+  previewMacosSound,
   speakMacosText,
+  listMacosVoices,
+  parseSayVoicesOutput,
   pickMacosAudioFile,
   probeMacosDnd,
 } from '../macos-notify.js'
@@ -189,7 +196,342 @@ test('validateMacosAudioPath: rejects bad shapes, extensions, traversal and size
   assert.equal(check('/Users/t/a.wav', () => ({ isFile: () => true, size: 25 * 1024 * 1024 })).ok, true)
 })
 
+// ---------------------------------------------------------------- macOS system sounds
+
+test('macOS sound constants: frozen allowlist and Windows mapping', () => {
+  assert.equal(Object.isFrozen(MACOS_SYSTEM_SOUNDS), true)
+  assert.equal(Object.isFrozen(WIN_TO_MACOS_SOUND), true)
+  assert.deepEqual([...MACOS_SYSTEM_SOUNDS], [
+    'Glass', 'Ping', 'Pop', 'Hero', 'Submarine', 'Basso', 'Funk',
+    'Morse', 'Purr', 'Tink', 'Blow', 'Bottle', 'Frog', 'Sosumi',
+  ])
+  assert.deepEqual({ ...WIN_TO_MACOS_SOUND }, {
+    'Notification.Default': 'Glass',
+    'Notification.IM': 'Pop',
+    'Notification.Mail': 'Ping',
+    'Notification.Reminder': 'Hero',
+    'Notification.LoopingCall': 'Submarine',
+    'Notification.LoopingAlarm': 'Funk',
+    'Notification.LoopingAlarm2': 'Sosumi',
+    'Notification.LoopingCall2': 'Morse',
+    'None': '',
+  })
+  for (const value of Object.values(WIN_TO_MACOS_SOUND)) {
+    if (value) assert.ok(MACOS_SYSTEM_SOUNDS.includes(value))
+  }
+})
+
+test('mapSoundToMacosName: maps Windows enum and native sounds, rejects unknown/unsafe', () => {
+  for (const [key, expected] of Object.entries(WIN_TO_MACOS_SOUND)) {
+    assert.equal(mapSoundToMacosName(key), expected, `mapping ${key}`)
+  }
+  assert.equal(mapSoundToMacosName('  Notification.Mail  '), 'Ping')
+  assert.equal(mapSoundToMacosName('Glass'), 'Glass')
+  assert.equal(mapSoundToMacosName('glass'), 'Glass')
+  assert.equal(mapSoundToMacosName('  sOsUmI  '), 'Sosumi')
+  for (const silent of ['', '   ', null, undefined, 'None', 'none', ' NONE ', 0, false, {}, []]) {
+    assert.equal(mapSoundToMacosName(silent), '', 'expected silent for ' + String(silent))
+  }
+  for (const bad of [
+    'Notification.Unknown', 'Notification.', 'default',
+    '../Glass', '/System/Library/Sounds/Glass.aiff', 'Glass/../../x',
+    'toString', '__proto__', 'constructor',
+    'Glass; rm -rf /', 'Glass\x00',
+  ]) {
+    assert.equal(mapSoundToMacosName(bad), '', 'expected reject for ' + bad)
+  }
+})
+
+test('resolveMacosSoundPath: resolves mapped/native paths and reports silent/missing', () => {
+  const seen = []
+  const exists = (p) => {
+    seen.push(p)
+    return p === '/System/Library/Sounds/Pop.aiff' || p === '/System/Library/Sounds/Glass.aiff'
+  }
+  assert.deepEqual(resolveMacosSoundPath('Notification.IM', { fsExistsFn: exists }), {
+    ok: true, name: 'Pop', path: '/System/Library/Sounds/Pop.aiff', error: '',
+  })
+  assert.deepEqual(resolveMacosSoundPath('glass', { fsExistsFn: exists }), {
+    ok: true, name: 'Glass', path: '/System/Library/Sounds/Glass.aiff', error: '',
+  })
+  assert.deepEqual(resolveMacosSoundPath('Notification.Mail', { fsExistsFn: exists }), {
+    ok: false, name: 'Ping', path: '/System/Library/Sounds/Ping.aiff', error: 'sound-file-missing',
+  })
+  assert.equal(seen.includes('/System/Library/Sounds/Ping.aiff'), true)
+  assert.deepEqual(resolveMacosSoundPath('Bogus', { fsExistsFn: exists }), {
+    ok: false, name: '', path: '', error: 'silent-or-unknown',
+  })
+  assert.deepEqual(resolveMacosSoundPath('None', {
+    fsExistsFn: () => { throw new Error('should not be called') },
+  }), {
+    ok: false, name: '', path: '', error: 'silent-or-unknown',
+  })
+  assert.deepEqual(resolveMacosSoundPath('Glass', {
+    fsExistsFn: () => { throw new Error('EACCES') },
+  }), {
+    ok: false, name: 'Glass', path: '/System/Library/Sounds/Glass.aiff', error: 'sound-file-missing',
+  })
+})
+
+// ---------------------------------------------------------------- parseSayVoicesOutput / listMacosVoices
+
+test('parseSayVoicesOutput: parses ASCII, CJK, parenthesized names and locale variants', () => {
+  const stdout = [
+    'Voice               Locale       Sample',
+    'Alex                en_US    # Most people recognize me by my voice.',
+    'Ting-Ting           zh_CN    # 您好，我叫婷婷。',
+    'Eddy (English (US)) en_US    # Hello! My name is Eddy.',
+    'Flo (Chinese (China mainland)) zh_CN    # 您好！我叫Flo。',
+    'Monica              es_ES    # Hola',
+    'Kyoko               ja-JP    # こんにちは',
+    'SomeVoice           zh_Hans  # 你好',
+  ].join('\r\n')
+  assert.deepEqual(parseSayVoicesOutput(stdout), [
+    { name: 'Alex', lang: 'en_US' },
+    { name: 'Ting-Ting', lang: 'zh_CN' },
+    { name: 'Eddy (English (US))', lang: 'en_US' },
+    { name: 'Flo (Chinese (China mainland))', lang: 'zh_CN' },
+    { name: 'Monica', lang: 'es_ES' },
+    { name: 'Kyoko', lang: 'ja-JP' },
+    { name: 'SomeVoice', lang: 'zh_Hans' },
+  ])
+  assert.deepEqual(parseSayVoicesOutput('   Alex   en_US   # trailing\r\n'), [
+    { name: 'Alex', lang: 'en_US' },
+  ])
+})
+
+test('parseSayVoicesOutput: filters injection lines, dedupes, caps and tolerates malformed input', () => {
+  const stdout = [
+    '',
+    'Voice               Locale       Sample',
+    'NoLocale # no locale code',
+    'MissingHash en_US no hash',
+    'Alex; rm -rf / en_US # semicolon',
+    'Alex`id` en_US # backtick',
+    'Alex" en_US # quote',
+    "Alex' en_US # apostrophe",
+    'Alex\x00 en_US # control',
+    'Alex\tx en_US # tab in name',
+    'Tabbed\ten_US\t# tab separators',
+    'Alex en_US # first',
+    'Alex en_GB # duplicate name',
+    'Samantha en_US # ok',
+  ].join('\n')
+  assert.deepEqual(parseSayVoicesOutput(stdout), [
+    { name: 'Tabbed', lang: 'en_US' },
+    { name: 'Alex', lang: 'en_US' },
+    { name: 'Samantha', lang: 'en_US' },
+  ])
+
+  const many = Array.from({ length: 5 }, (_, i) => `Voice${i} en_US # v${i}`).join('\n')
+  assert.deepEqual(parseSayVoicesOutput(many, { maxVoices: 2 }), [
+    { name: 'Voice0', lang: 'en_US' },
+    { name: 'Voice1', lang: 'en_US' },
+  ])
+  assert.deepEqual(parseSayVoicesOutput(many, { maxVoices: 0 }), [])
+  const over200 = Array.from({ length: 205 }, (_, i) => `Voice${i} en_US # v${i}`).join('\n')
+  const capped = parseSayVoicesOutput(over200)
+  assert.equal(capped.length, 200)
+  assert.equal(capped[199].name, 'Voice199')
+
+  for (const bad of [undefined, null, 123, {}, [], Buffer.from('Alex en_US # x')]) {
+    assert.deepEqual(parseSayVoicesOutput(bad), [])
+  }
+})
+
+test('listMacosVoices: parses say -v ? output via argv-only spawn', async () => {
+  const { spawnFn, calls } = makeSpawn({
+    code: 0,
+    stdout: 'Alex                en_US    # Most people recognize me by my voice.\nTing-Ting           zh_CN    # 您好，我叫婷婷。\n',
+  })
+  const res = await listMacosVoices({ env: {}, whichFn: whichSet(['say']), spawnFn })
+  assert.deepEqual(res, {
+    ok: true,
+    voices: [
+      { name: 'Alex', lang: 'en_US' },
+      { name: 'Ting-Ting', lang: 'zh_CN' },
+    ],
+    backend: 'say',
+    error: '',
+    timeout: false,
+    unsupported: false,
+  })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].cmd, 'say')
+  assert.deepEqual(calls[0].args, ['-v', '?'])
+  assert.equal(calls[0].options.shell, false)
+})
+
+test('listMacosVoices: headless or missing say is unsupported without spawning', async () => {
+  const { spawnFn, calls } = makeSpawn({ code: 0, stdout: 'Alex en_US # x' })
+  const missing = await listMacosVoices({ env: {}, whichFn: whichSet(['afplay']), spawnFn })
+  assert.deepEqual(missing, {
+    ok: false, voices: [], backend: 'none', error: 'macos-tts-unavailable', unsupported: true,
+  })
+  const headless = await listMacosVoices({
+    env: { SSH_CONNECTION: '10.0.0.1 1 10.0.0.2 22' },
+    whichFn: whichSet(['say']),
+    spawnFn,
+  })
+  assert.deepEqual(headless, {
+    ok: false, voices: [], backend: 'none', error: 'macos-headless', unsupported: true,
+  })
+  assert.equal(calls.length, 0)
+})
+
+test('listMacosVoices: timeout kills say, non-zero exit and spawn failure', async () => {
+  const child = makeChild({ neverClose: true })
+  const timedOut = await listMacosVoices({
+    env: {}, whichFn: whichSet(['say']), spawnFn: () => child, timeoutMs: 20,
+  })
+  assert.deepEqual(timedOut, {
+    ok: false, voices: [], backend: 'say', error: 'timeout', timeout: true, unsupported: false,
+  })
+  assert.equal(child.killed, true)
+  assert.equal(child.killSignal, 'SIGKILL')
+
+  const failing = makeSpawn({ code: 2, stderr: 'say: invalid option' })
+  const failed = await listMacosVoices({ env: {}, whichFn: whichSet(['say']), spawnFn: failing.spawnFn })
+  assert.equal(failed.ok, false)
+  assert.deepEqual(failed.voices, [])
+  assert.equal(failed.backend, 'say')
+  assert.ok(failed.error.includes('say: invalid option'))
+  assert.equal(failed.timeout, false)
+  assert.equal(failed.unsupported, false)
+
+  const thrown = await listMacosVoices({
+    env: {}, whichFn: whichSet(['say']), spawnFn: () => { throw new Error('spawn boom') },
+  })
+  assert.equal(thrown.ok, false)
+  assert.deepEqual(thrown.voices, [])
+  assert.equal(thrown.backend, 'say')
+  assert.ok(thrown.error.includes('spawn boom'))
+  assert.equal(thrown.timeout, false)
+})
+
+// ---------------------------------------------------------------- previewMacosSound
+
+test('previewMacosSound: None and volume 0 skip without resolving or spawning', async () => {
+  const { spawnFn, calls } = makeSpawn({ code: 0 })
+  const fsExistsFn = () => { throw new Error('should not resolve') }
+  for (const soundName of ['', null, undefined, 'None', 'none', '  NONE  ']) {
+    const res = await previewMacosSound({
+      soundName, env: {}, whichFn: whichSet(['afplay']), fsExistsFn, spawnFn,
+    })
+    assert.deepEqual(res, { ok: true, skipped: true, backend: 'none', name: '', error: '' })
+  }
+  const zero = await previewMacosSound({
+    soundName: 'Notification.IM', soundVolume: 0, env: {},
+    whichFn: whichSet(['afplay']), fsExistsFn, spawnFn,
+  })
+  assert.deepEqual(zero, { ok: true, skipped: true, backend: 'none', name: 'Pop', error: '' })
+  const negative = await previewMacosSound({
+    soundName: 'glass', soundVolume: -50, env: {},
+    whichFn: whichSet(['afplay']), fsExistsFn, spawnFn,
+  })
+  assert.deepEqual(negative, { ok: true, skipped: true, backend: 'none', name: 'Glass', error: '' })
+  assert.equal(calls.length, 0)
+})
+
+test('previewMacosSound: maps Windows sound and native sound, includes canonical name', async () => {
+  const { spawnFn, calls } = makeSpawn({ code: 0 })
+  const fsExistsFn = (p) => p === '/System/Library/Sounds/Pop.aiff' || p === '/System/Library/Sounds/Glass.aiff'
+  const win = await previewMacosSound({
+    soundName: 'Notification.IM', soundVolume: 50, env: {},
+    whichFn: whichSet(['afplay']), fsExistsFn, statFn: statOkFn, spawnFn,
+  })
+  assert.equal(win.ok, true)
+  assert.equal(win.skipped, false)
+  assert.equal(win.name, 'Pop')
+  assert.equal(win.backend, 'afplay')
+  assert.equal(calls[0].cmd, 'afplay')
+  assert.deepEqual(calls[0].args, ['-v', '0.50', '--', '/System/Library/Sounds/Pop.aiff'])
+  assert.equal(calls[0].options.shell, false)
+
+  const native = await previewMacosSound({
+    soundName: 'glass', soundVolume: 250, env: {},
+    whichFn: whichSet(['afplay']), fsExistsFn, statFn: statOkFn, spawnFn,
+  })
+  assert.equal(native.ok, true)
+  assert.equal(native.name, 'Glass')
+  assert.deepEqual(calls[1].args, ['-v', '1.00', '--', '/System/Library/Sounds/Glass.aiff'])
+})
+
+test('previewMacosSound: missing file, unknown sound and missing afplay fail cleanly', async () => {
+  const { spawnFn, calls } = makeSpawn({ code: 0 })
+  const missing = await previewMacosSound({
+    soundName: 'Notification.Mail', env: {}, whichFn: whichSet(['afplay']),
+    fsExistsFn: () => false, statFn: statOkFn, spawnFn,
+  })
+  assert.deepEqual(missing, {
+    ok: false, skipped: false, backend: 'none', name: 'Ping', error: 'sound-file-missing', unsupported: false,
+  })
+  const unknown = await previewMacosSound({
+    soundName: 'Notification.Unknown', env: {}, whichFn: whichSet(['afplay']),
+    fsExistsFn: () => true, statFn: statOkFn, spawnFn,
+  })
+  assert.deepEqual(unknown, {
+    ok: false, skipped: false, backend: 'none', name: '', error: 'silent-or-unknown', unsupported: false,
+  })
+  const traversal = await previewMacosSound({
+    soundName: '../Notification.IM', env: {}, whichFn: whichSet(['afplay']),
+    fsExistsFn: () => true, statFn: statOkFn, spawnFn,
+  })
+  assert.equal(traversal.ok, false)
+  assert.equal(traversal.error, 'silent-or-unknown')
+  assert.equal(traversal.name, '')
+  assert.equal(calls.length, 0)
+
+  const noAfplay = await previewMacosSound({
+    soundName: 'Notification.IM', env: {}, whichFn: () => null,
+    fsExistsFn: (p) => p === '/System/Library/Sounds/Pop.aiff', statFn: statOkFn, spawnFn,
+  })
+  assert.equal(noAfplay.ok, false)
+  assert.equal(noAfplay.name, 'Pop')
+  assert.equal(noAfplay.backend, 'none')
+  assert.equal(noAfplay.error, 'macos-audio-unavailable')
+  assert.equal(noAfplay.unsupported, true)
+  assert.equal(calls.length, 0)
+})
+
 // ---------------------------------------------------------------- deliverMacosNotification
+
+test('deliverMacosNotification: maps Windows Notification.* sounds and silences None/unknown', async () => {
+  const whichFn = whichSet(['terminal-notifier'])
+  const soundArg = (args) => {
+    const i = args.indexOf('-sound')
+    return i >= 0 ? args[i + 1] : ''
+  }
+  for (const [soundName, expected] of Object.entries(WIN_TO_MACOS_SOUND)) {
+    const { spawnFn, calls } = makeSpawn({ code: 0 })
+    await deliverMacosNotification({ title: 'T', body: 'B', soundName, env: {}, whichFn, spawnFn })
+    assert.equal(soundArg(calls[0].args), expected, `sound mapping for ${soundName}`)
+  }
+
+  const { spawnFn, calls } = makeSpawn({ code: 0 })
+  await deliverMacosNotification({ title: 'T', body: 'B', soundName: 'Notification.IM', env: {}, whichFn, spawnFn })
+  assert.equal(soundArg(calls[0].args), 'Pop')
+  assert.ok(!calls[0].args.includes('Notification.IM'))
+
+  await deliverMacosNotification({ title: 'T', body: 'B', soundName: 'none', env: {}, whichFn, spawnFn })
+  assert.ok(!calls[1].args.includes('-sound'))
+
+  await deliverMacosNotification({ title: 'T', body: 'B', soundName: 'Notification.Unknown', env: {}, whichFn, spawnFn })
+  assert.ok(!calls[2].args.includes('-sound'))
+
+  await deliverMacosNotification({ title: 'T', body: 'B', soundName: 'default', env: {}, whichFn, spawnFn })
+  assert.equal(soundArg(calls[3].args), 'default')
+
+  await deliverMacosNotification({ title: 'T', body: 'B', soundName: 'glass', env: {}, whichFn, spawnFn })
+  assert.equal(soundArg(calls[4].args), 'Glass')
+
+  const osa = makeSpawn({ code: 0 })
+  await deliverMacosNotification({
+    title: 'T', body: 'B', soundName: 'Notification.Mail', env: {},
+    whichFn: whichSet(['osascript']), spawnFn: osa.spawnFn,
+  })
+  assert.equal(osa.calls[0].args[6], 'Ping')
+})
 
 test('deliverMacosNotification: terminal-notifier primary args, argv only, shell disabled', async () => {
   const { spawnFn, calls } = makeSpawn({ code: 0 })
