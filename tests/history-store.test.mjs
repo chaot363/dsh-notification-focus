@@ -10,7 +10,10 @@ const here = dirname(fileURLToPath(import.meta.url))
 const storePath = resolve(here, '..', 'history-store.js')
 const mod = await import('file://' + storePath.replace(/\\/g, '/'))
 
-const { createHistoryStore, VALID_KINDS, DEFAULT_MAX_ITEMS, DEFAULT_RETENTION_DAYS } = mod
+const {
+  createHistoryStore, VALID_KINDS, VALID_WEBHOOK_RESULTS,
+  DEFAULT_MAX_ITEMS, DEFAULT_RETENTION_DAYS,
+} = mod
 const TARGET = path.resolve('/virtual-store', 'dsh-notification', 'history.json')
 const NOW = 1000000
 const WHITELIST = ['kind', 'sessionId', 'subtitle', 'title', 'ts']
@@ -372,4 +375,153 @@ test('retention filters on add and list, not only on load (deadcorner P3-5)', as
   await store.add({ ts: nowVal, kind: 'success', title: 'newer', subtitle: '' })
   const loaded = await store.load()
   assert.deepEqual(loaded.items.map(i => i.title), ['newer'], 'add 落盘时过期项应一并剔除，不只靠下次 load')
+})
+
+// 16. 0.7.2：webhookResult 白名单/可选/向后兼容，绝不落 URL/主机/错误体/密钥
+test('0.7.2: VALID_WEBHOOK_RESULTS is frozen and webhookResult sanitizes to the whitelist', async () => {
+  assert.deepEqual(VALID_WEBHOOK_RESULTS, ['sent', 'failed', 'timeout'])
+  assert.equal(Object.isFrozen(VALID_WEBHOOK_RESULTS), true)
+
+  for (const wr of ['sent', 'failed', 'timeout']) {
+    const fs = createMemFs()
+    const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+    assert.equal(await store.add({ ts: NOW, kind: 'success', title: 'a', subtitle: 'b', webhookResult: wr }), true, wr)
+    assert.equal(store.list()[0].webhookResult, wr)
+    assert.equal((await store.load()).items[0].webhookResult, wr)
+  }
+
+  // Invalid values are dropped on add (item kept) and on load.
+  for (const bad of ['delivered', 'sent ', 'SENT', 'pwned', '', 42, null, {}, ['sent']]) {
+    const store = mk()
+    assert.equal(await store.add({ ts: NOW, kind: 'error', title: 'x', subtitle: '', webhookResult: bad }), true, String(bad))
+    assert.equal('webhookResult' in store.list()[0], false, 'add dropped invalid: ' + JSON.stringify(bad))
+  }
+  const dirty = createMemFs({
+    [TARGET]: JSON.stringify({ v: 1, items: [
+      { ts: NOW, kind: 'error', title: 'x', subtitle: '', webhookResult: 'pwned' },
+      { ts: NOW - 1, kind: 'success', title: 'y', subtitle: '', webhookResult: 'sent' },
+    ] }),
+  })
+  const loaded = await createHistoryStore({ fs: dirty, path, filePath: TARGET, now: () => NOW }).load()
+  assert.equal('webhookResult' in loaded.items[0], false, 'load dropped invalid')
+  assert.equal(loaded.items[1].webhookResult, 'sent')
+
+  // Legacy items without webhookResult still load unchanged.
+  const legacy = createMemFs({ [TARGET]: JSON.stringify({ v: 1, items: [{ ts: NOW, kind: 'idle', title: 'x', subtitle: '' }] }) })
+  assert.equal('webhookResult' in (await createHistoryStore({ fs: legacy, path, filePath: TARGET, now: () => NOW }).load()).items[0], false)
+})
+
+test('0.7.2: history never stores webhook URL, hostname, error body or secrets', async () => {
+  const fs = createMemFs()
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+  const dirty = {
+    ts: NOW,
+    kind: 'error',
+    title: 'oops',
+    subtitle: 'detail',
+    webhookResult: 'failed',
+    webhookUrl: 'https://hooks.example.com/services/SECRET_TOKEN?token=TOPSECRET',
+    webhookHost: 'hooks.example.com',
+    webhookError: 'app-error-310000 sign not match',
+    webhookSecret: 'TOP_SECRET_SIGN_KEY',
+    secret: 'RAW_SECRET',
+  }
+  assert.equal(await store.add(dirty), true)
+  const item = store.list()[0]
+  assert.deepEqual(Object.keys(item).sort(), ['kind', 'subtitle', 'title', 'ts', 'webhookResult'])
+  assert.equal(item.webhookResult, 'failed')
+  const raw = fs.files.get(TARGET)
+  for (const leak of ['SECRET_TOKEN', 'TOPSECRET', 'hooks.example.com', 'app-error', 'TOP_SECRET_SIGN_KEY', 'RAW_SECRET', 'webhookUrl', 'webhookHost', 'webhookError', 'webhookSecret']) {
+    assert.ok(!raw.includes(leak), `persisted history leaked ${leak}`)
+  }
+
+  const loaded = await createHistoryStore({
+    fs: createMemFs({ [TARGET]: JSON.stringify({ v: 1, items: [dirty] }) }),
+    path, filePath: TARGET, now: () => NOW,
+  }).load()
+  assert.deepEqual(Object.keys(loaded.items[0]).sort(), ['kind', 'subtitle', 'title', 'ts', 'webhookResult'])
+  assert.ok(!JSON.stringify(loaded).includes('SECRET_TOKEN'))
+})
+
+test('0.7.2: updateWebhookResult backfills and persists webhookResult', async () => {
+  const fs = createMemFs()
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+  assert.equal(await store.add({ ts: NOW, kind: 'success', title: 'a', subtitle: 'b', sessionId: 's1' }), true)
+  assert.equal('webhookResult' in store.list()[0], false, 'unknown at add time')
+
+  assert.equal(await store.updateWebhookResult({ ts: NOW, kind: 'success', sessionId: 's1' }, 'sent'), true)
+  assert.equal(store.list()[0].webhookResult, 'sent')
+  assert.equal(store.list()[0].result, undefined, 'webhookResult must not disturb result')
+  assert.equal((await store.load()).items[0].webhookResult, 'sent', 'must persist to disk')
+
+  // Update again (sent → failed → timeout).
+  assert.equal(await store.updateWebhookResult({ ts: NOW, kind: 'success' }, 'failed'), true)
+  assert.equal(store.list()[0].webhookResult, 'failed')
+  assert.equal(await store.updateWebhookResult({ ts: NOW, kind: 'success', sessionId: '' }, 'timeout'), true)
+  assert.equal((await store.load()).items[0].webhookResult, 'timeout')
+
+  // Invalid webhookResult / missing entry / mismatched kind / mismatched session → false, no change.
+  assert.equal(await store.updateWebhookResult({ ts: NOW, kind: 'success' }, 'bogus'), false)
+  assert.equal(await store.updateWebhookResult({ ts: NOW, kind: 'success' }, 'delivered'), false)
+  assert.equal(await store.updateWebhookResult({ ts: NOW, kind: 'success' }, ''), false)
+  assert.equal(await store.updateWebhookResult({ ts: NOW - 1, kind: 'success' }, 'sent'), false)
+  assert.equal(await store.updateWebhookResult({ ts: NOW, kind: 'error' }, 'sent'), false)
+  assert.equal(await store.updateWebhookResult({ ts: NOW, kind: 'success', sessionId: 'other' }, 'failed'), false)
+  assert.equal(await store.updateWebhookResult({ ts: 'now', kind: 'success' }, 'sent'), false)
+  assert.equal(await store.updateWebhookResult({ ts: NOW, kind: 'bogus' }, 'sent'), false)
+  assert.equal(await store.updateWebhookResult(null, 'sent'), false)
+  assert.equal(await store.updateWebhookResult({ ts: NOW, kind: 'success' }, null), false)
+  assert.equal(store.list()[0].webhookResult, 'timeout', 'failed updates left state untouched')
+  assert.equal((await store.load()).items[0].webhookResult, 'timeout')
+
+  // Coexists with updateResult.
+  assert.equal(await store.updateResult({ ts: NOW, kind: 'success' }, 'delivered'), true)
+  assert.equal(store.list()[0].result, 'delivered')
+  assert.equal(store.list()[0].webhookResult, 'timeout')
+  const persisted = JSON.parse(fs.files.get(TARGET)).items[0]
+  assert.equal(persisted.result, 'delivered')
+  assert.equal(persisted.webhookResult, 'timeout')
+})
+
+test('0.7.2: updateWebhookResult preserves readFailed protection and never throws', async () => {
+  const keep = { ts: NOW - 1000, kind: 'success', title: 'keep', subtitle: '' }
+  const fs = createMemFs({ [TARGET]: JSON.stringify({ v: 1, items: [keep] }) })
+  const origRead = fs.readFile
+  let fail = true
+  fs.readFile = async (p) => {
+    if (fail) { const e = new Error('EACCES'); e.code = 'EACCES'; throw e }
+    return origRead(p)
+  }
+  const store = createHistoryStore({ fs, path, filePath: TARGET, now: () => NOW })
+  await store.load()
+  assert.equal(store.readFailed, true)
+  assert.equal(await store.updateWebhookResult({ ts: NOW - 1000, kind: 'success' }, 'sent'), false, 'readFailed blocks update')
+  assert.equal(fs.files.get(TARGET), JSON.stringify({ v: 1, items: [keep] }), 'disk untouched while readFailed')
+
+  // Read recovers → updateWebhookResult retries in-queue and succeeds while preserving old history.
+  fail = false
+  assert.equal(await store.updateWebhookResult({ ts: NOW - 1000, kind: 'success' }, 'sent'), true)
+  const loaded = await store.load()
+  assert.equal(loaded.items.length, 1)
+  assert.equal(loaded.items[0].title, 'keep')
+  assert.equal(loaded.items[0].webhookResult, 'sent')
+
+  // Corrupt JSON is preserved (update refuses to overwrite with an empty baseline).
+  const corrupt = '{"v":1,"items":[{"ts":1,"kind":"success","title":"truncat'
+  const fs2 = createMemFs({ [TARGET]: corrupt })
+  const store2 = createHistoryStore({ fs: fs2, path, filePath: TARGET, now: () => NOW })
+  assert.deepEqual(await store2.load(), { v: 1, items: [] })
+  assert.equal(await store2.updateWebhookResult({ ts: 1, kind: 'success' }, 'sent'), false)
+  assert.equal(fs2.files.get(TARGET), corrupt)
+
+  // Write failure returns false without rejecting or changing memory.
+  const fs3 = createMemFs({ [TARGET]: JSON.stringify({ v: 1, items: [
+    { ts: NOW, kind: 'success', title: 'a', subtitle: '' },
+  ] }) })
+  fs3.writeFile = async () => { throw new Error('disk full') }
+  const store3 = createHistoryStore({ fs: fs3, path, filePath: TARGET, now: () => NOW })
+  await store3.load() // seed memory before the failing write
+  assert.equal(await store3.updateWebhookResult({ ts: NOW, kind: 'success' }, 'failed'), false)
+  assert.equal('webhookResult' in store3.list()[0], false, 'memory unchanged on write failure')
+  assert.ok(![...fs3.files.keys()].some(k => k.includes('.tmp-')), 'temp cleaned')
 })

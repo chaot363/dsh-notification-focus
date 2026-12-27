@@ -68,6 +68,8 @@ export const DEFAULT_STATE = Object.freeze({
   // 离席 Webhook（0.7.1+）：默认关闭；URL 常含第三方密钥，禁止导出/导入（见下方安全不变量）。
   webhookEnabled: false,
   webhookUrl: '',
+  // 钉钉/飞书签名密钥（0.7.2+）：与 URL 同级别的凭据，绝不导出/导入，绝不出现在诊断报告。
+  webhookSecret: '',
   webhookTemplate: 'generic',
   webhookTrigger: 'away',
   // DSH 0.4 子代理出错提醒：默认关，纯非敏感布尔。
@@ -281,6 +283,12 @@ export function validateState(state, now = Date.now(), platform = process.platfo
   }
   if (state.webhookUrl === '') out.webhookUrl = ''
   else if (validWebhookUrl(state.webhookUrl)) out.webhookUrl = state.webhookUrl
+  // 签名密钥：'' 合法（= 不签名，允许清空）；非空必须 <= 512 且不含控制字符，非法值直接丢弃。
+  if (typeof state.webhookSecret === 'string'
+    && state.webhookSecret.length <= 512
+    && !/[\u0000-\u001f\u007f]/.test(state.webhookSecret)) {
+    out.webhookSecret = state.webhookSecret
+  }
   // 界面语言（i18n P1）：只接受 auto|六语白名单；非法值（含非字符串）归一为 'auto'（跟随全局，安全回退）。
   // 缺省（旧文件）不写入 → mergeDefaults 补 'auto'。
   if (state.language !== undefined) out.language = SETTING_VALUES.includes(state.language) ? state.language : 'auto'
@@ -328,6 +336,7 @@ export function mergeDefaults(partial, platform = process.platform) {
     respectSystemDnd: clean.respectSystemDnd !== undefined ? clean.respectSystemDnd : DEFAULT_STATE.respectSystemDnd,
     webhookEnabled: clean.webhookEnabled !== undefined ? clean.webhookEnabled : DEFAULT_STATE.webhookEnabled,
     webhookUrl: clean.webhookUrl !== undefined ? clean.webhookUrl : DEFAULT_STATE.webhookUrl,
+    webhookSecret: clean.webhookSecret !== undefined ? clean.webhookSecret : DEFAULT_STATE.webhookSecret,
     webhookTemplate: clean.webhookTemplate !== undefined ? clean.webhookTemplate : DEFAULT_STATE.webhookTemplate,
     webhookTrigger: clean.webhookTrigger !== undefined ? clean.webhookTrigger : DEFAULT_STATE.webhookTrigger,
     notifySubagentErrors: clean.notifySubagentErrors !== undefined ? clean.notifySubagentErrors : DEFAULT_STATE.notifySubagentErrors,
@@ -350,6 +359,7 @@ export function exportConfigSnapshot(state, { pluginVersion = '', platform = pro
   delete settings.pauseButtons
   delete settings.webhookUrl
   delete settings.webhookEnabled
+  delete settings.webhookSecret
   return {
     schema: CONFIG_EXPORT_SCHEMA,
     schemaVersion: SCHEMA_VERSION,
@@ -402,6 +412,7 @@ export function parseImportedConfig(rawInput, { platform = process.platform, now
   delete clean.pauseButtons
   delete clean.webhookUrl
   delete clean.webhookEnabled
+  delete clean.webhookSecret
   const appliedKeys = Object.keys(clean)
   const ignoredKeys = Object.keys(sourceObj).filter((k) => !Object.prototype.hasOwnProperty.call(clean, k))
   if (appliedKeys.length === 0) return failImport('empty-settings', ignoredKeys)

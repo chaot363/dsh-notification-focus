@@ -1,0 +1,171 @@
+// origin: lead/deepseek-v4.1-flash | 2026-12-26T17:52:01+08:00 | gating-policy：从 index.js 零行为变化拆出的纯门控策略、单调时钟与审批 answerer（零依赖/无副作用）
+
+// 重复出错冷却（2026-12-15 实证：单会话失败循环时错误通知可达每秒数条）：
+// 按“会话 + 报错签名”去重——同一报错 60 秒内只放行第一条，不同报错互不影响、照常弹；
+// 只管 error 类，其余类型节奏不变。
+export const ERROR_COOLDOWN_MS = 60 * 1000
+
+// 上报超过 5 分钟视为陈旧，退化为 fail-open
+export const FOCUS_FRESH_MS = 5 * 60 * 1000
+
+// 单调时钟（US-3 P2）：系统时钟被改/被校准时，一次性令牌的 TTL 不应提前失效或被延长。
+// 令牌全部是本进程内存态，用 process.hrtime 的单调毫秒即可免疫墙钟跳变；拿不到时退回 Date.now。
+export const monotonicNow = () => {
+  try { return Number(process.hrtime.bigint() / 1000000n) } catch { return Date.now() }
+}
+
+// 焦点门控纯函数（便于独立测试）：返回 true = 该弹，false = 抑制。
+// 规则：只有"焦点上报新鲜 + 用户明确在场 + 正在看的就是这个会话"才抑制；
+// 其余一切情况（离开 / 看别的会话 / 状态陈旧 / 无上报）都返回 true（fail-open）。
+export function shouldNotify(fresh, away, focusSid, eventSid) {
+  if (!fresh) return true
+  if (away) return true
+  if (!focusSid || focusSid !== eventSid) return true
+  return false
+}
+
+// ==== P0 集成的纯函数（可单测，不碰 fs/ctx/定时器）====
+
+// 去重键纯封装：输出与历史逐字节一致，锁死"同会话不同 turn 都投递"的语义。
+export function dedupeKey(kind, sid, instance) {
+  return kind + ':' + sid + ':' + instance
+}
+
+// 静音时段判定（支持跨午夜，如 22:00-07:00）。now 为 Date 实例或毫秒时间戳。
+export function isQuietNow(now, startHHMM, endHHMM) {
+  if (!startHHMM || !endHHMM) return false
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(startHHMM))
+  const n = /^(\d{1,2}):(\d{2})$/.exec(String(endHHMM))
+  if (!m || !n) return false // 配置非法 → fail-open（不静音）
+  // 死角审查：范围必须验——25:00/99:99 这类形状合法但时刻非法的值过去会被当合法时段
+  if (+m[1] > 23 || +m[2] > 59 || +n[1] > 23 || +n[2] > 59) return false
+  const d = now instanceof Date ? now : new Date(now)
+  const cur = d.getHours() * 60 + d.getMinutes()
+  const s = (+m[1]) * 60 + (+m[2])
+  const e = (+n[1]) * 60 + (+n[2])
+  if (s === e) return false
+  return s < e ? (cur >= s && cur < e) : (cur >= s || cur < e) // 跨午夜
+}
+
+// snooze 判定：now < until 即静音；until 非法/过期 → false（fail-open）。
+export function isSnoozed(now, snoozeUntil) {
+  const t = Number(snoozeUntil)
+  return Number.isFinite(t) && t > 0 && Number(now) < t
+}
+
+// 通知优先级：完成=0，审批/needs-input/错误=1。非完成类永不被完成类覆盖。
+export function priorityOf(kind) {
+  return kind === 'success' || kind === 'completion' ? 0 : 1
+}
+
+// 判断抑制是否由焦点造成（供"离开后补发"用）：静音造成的抑制不补发。
+// monoNow 是单调毫秒（缺省取 process.hrtime 时基），传入它是为了与上报的 atMono 同基比较。
+export function isFocusSuppressed(now, focus, quietActive, snoozeUntil, always, sid, monoNow) {
+  if (quietActive || isSnoozed(now, snoozeUntil)) return false
+  if (always) return false
+  return shouldNotifyNow(now, focus, quietActive, snoozeUntil, always, sid, monoNow) === false
+}
+
+// 类型白名单判定（2026-11-30 语义变更：全关 = 四类都不提醒，向后兼容旧配置）：
+//   mode='custom'                → 只允许 allowed 里的类型；allowed 为空/缺失 = 一个都不允许（全关）
+//   mode!=='custom' + allowed 非空 → 兼容 0.5.8 及更早写入的自定义白名单（老配置没有 typesMode）
+//   mode!=='custom' + allowed 空/缺失 → 四类全允许（旧默认）
+export function isTypeAllowed(kind, allowed, mode = 'all') {
+  const set = allowed instanceof Set ? allowed : null
+  if (mode === 'custom') return Boolean(set && set.has(String(kind)))
+  if (set && set.size > 0) return set.has(String(kind))
+  return true
+}
+
+// 同步冷却窗判定：完成通知是否应因同会话最近的高优先级活动而跳过。
+export function shouldSkipAsCompletion(kind, sid, now, lastHighAt, cooldownMs) {
+  if (priorityOf(kind) !== 0) return false // 只有完成类受冷却
+  const t = Number(lastHighAt)
+  // 时钟回拨（now < t）必须 fail-open：与 shouldSuppressRepeatedError / isFocusFresh 的 now>=at 口径一致，
+  // 否则一次审批投递后若系统校时回拨，该会话的完成通知会被静默压到时钟追平为止（红队 A8）。
+  return Number.isFinite(t) && t > 0 && Number(now) >= t && (Number(now) - t) < cooldownMs
+}
+
+// 重复出错冷却判定（纯函数）：同签名 error 在冷却窗内只放行第一条。
+// 非 error 类永不抑制；无历史/时间非法 = 放行（fail-open 照弹）。
+// 时钟回拨（n < t）同样放行：与 focusFreshByMono/isFocusFresh 的 now>=at 口径一致，
+// 宁可多弹一条，不要让回拨把冷却窗无限拉长、把真实报错全吞掉。
+export function shouldSuppressRepeatedError(kind, lastAt, now, cooldownMs = ERROR_COOLDOWN_MS) {
+  if (kind !== 'error') return false
+  const t = Number(lastAt)
+  const n = Number(now)
+  const cd = Number(cooldownMs)
+  if (!Number.isFinite(t) || t <= 0 || !Number.isFinite(n) || !Number.isFinite(cd) || cd <= 0) return false
+  return n >= t && (n - t) < cd
+}
+
+// 报错签名（纯函数）：标题+副标题+归一化正文。同一报错反复刷时正文只差时间戳/编号/大小写，
+// 归一后签名不变 → 被冷却拦下；报错代码或正文实质不同 → 签名不同 → 照常弹，不误吞。
+export function errorSignature(formatted) {
+  const f = formatted || {}
+  const normBody = String(f.body || '')
+    .toLowerCase()
+    .replace(/\d{4}-\d{2}-\d{2}(?:[t ][\d:.,+-]*)?/g, '#')
+    .replace(/\b[0-9a-f]{8,}(?:-[0-9a-f]{2,})+\b/g, '#')
+    .replace(/\b[0-9a-f]{8,}\b/g, '#')
+    .replace(/\d{4,}/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 300)
+  return String(f.title || '') + '|' + String(f.subtitle || '') + '|' + normBody
+}
+
+// B7 ④ 焦点新鲜度：用单调时基判「上报是否还新鲜」。
+// Host 收到上报时同时记墙钟 at（日志/展示）与单调 atMono（门控）——墙钟被回拨/校准
+// 不会让旧上报"永远新鲜"（抑制一直不失效），也不会让新上报提前过期。
+// 纯函数便于单测；monoNow/atMono 非法 = 无有效上报 → 不新鲜（fail-open 照弹）。
+// n < a（时间倒流/跨进程残留的极端组合）同样判不新鲜——宁可 fail-open 多弹，也不要错误抑制。
+export function focusFreshByMono(monoNow, monoAt, ttlMs = FOCUS_FRESH_MS) {
+  const n = Number(monoNow)
+  const a = Number(monoAt)
+  if (!Number.isFinite(n) || !Number.isFinite(a) || a <= 0) return false
+  return n >= a && (n - a) < ttlMs
+}
+
+// 兼容仅有墙钟 at 的旧形状（升级前残留内存态 / 旧测试构造）：退回墙钟差值。
+// Host 正常路径（/focus 路由）永远写 atMono，生产不会走到这条兜底。
+export function isFocusFresh(now, focus, monoNow) {
+  const atMono = Number(focus?.atMono)
+  if (Number.isFinite(atMono) && atMono > 0) {
+    return focusFreshByMono(monoNow === undefined ? monotonicNow() : monoNow, atMono)
+  }
+  const at = Number(focus?.at)
+  const n = Number(now)
+  // 旧墙钟形状同样要求 now>=at（时间倒流/跨进程残留下宁可 fail-open 多弹，不要错误抑制）
+  return Number.isFinite(at) && Number.isFinite(n) && n >= at && (n - at) < FOCUS_FRESH_MS
+}
+
+// 组合门控：静音(quiet/snooze) > 焦点门控 > ALWAYS_NOTIFY。
+// snoozeUntil/quiet 由调用方传入当前值；now 是墙钟（静音时段用），monoNow 是单调毫秒
+// （焦点新鲜度用，缺省由 isFocusFresh 现取）。返回 true=该弹，false=抑制。
+export function shouldNotifyNow(now, focus, quietActive, snoozeUntil, always, sid, monoNow) {
+  if (quietActive) return false
+  if (isSnoozed(now, snoozeUntil)) return false
+  if (always) return true // ALWAYS_NOTIFY 只反选焦点门控，不能反选静音
+  const fresh = isFocusFresh(now, focus, monoNow)
+  return shouldNotify(fresh, focus?.away === true, focus?.sessionId, sid)
+}
+
+// 阶段三：approval/request waterfall 的"只观察 + 委派"answerer 工厂（纯函数，便于测试）。
+// 硬约束（健康审核员 FINAL 放行条件）：
+//   - fire-and-forget：绝不 await 通知，否则永不 settle 的通知会把 next() 挡住 → 审批卡死
+//   - catch 必须留痕（不能空吞）
+//   - finally 里必须 `return next()`：只调不 return → outcome=undefined → normalize 成
+//     'unavailable' → 所有审批被意外否决（C2 测试 T9 已锁死此变体）
+//   - next() 每轮只调一次（cordis 有 called 守卫，调两次会抛错）
+export function makeApprovalAnswerer(send, log) {
+  return function approvalAnswerer(req, next) {
+    try {
+      void send(req).catch((err) => log('notify failed', err))
+    } catch (err) {
+      log('sync notify error', err)
+    } finally {
+      return next()
+    }
+  }
+}

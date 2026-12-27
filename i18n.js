@@ -316,6 +316,7 @@ const ZH = Object.freeze({
   'host.webhook.testOk': 'Webhook 测试推送成功（HTTP {status}）',
   'host.webhook.testFailed': 'Webhook 测试推送失败：{reason}',
   'host.webhook.invalidUrl': 'Webhook 地址无效（仅支持公网 HTTPS 地址，且不含内嵌凭据）',
+  'host.webhook.invalidSecret': 'Webhook 加签密钥无效（最长 512 字符，不能包含控制字符）',
   'host.subagent.titlePrefix': '子代理',
 })
 
@@ -575,6 +576,7 @@ const EN = Object.freeze({
   'host.webhook.testOk': 'Webhook test succeeded (HTTP {status})',
   'host.webhook.testFailed': 'Webhook test failed: {reason}',
   'host.webhook.invalidUrl': 'Invalid Webhook URL (public HTTPS only, no embedded credentials)',
+  'host.webhook.invalidSecret': 'Invalid Webhook signing secret (max 512 chars, no control characters)',
   'host.subagent.titlePrefix': 'Subagent',
 })
 

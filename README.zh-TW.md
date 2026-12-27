@@ -103,6 +103,14 @@
 - **Linux 語音與原生選擇器：** `spd-say` / `espeak-ng` / `espeak` 語音播報與 `zenity` / `kdialog` 音訊選擇器，搭配 Freedesktop D-Bus 通知與 fail-open 勿擾探測。
 - **明確投遞通道：** 可透過 `DSH_NOTIFICATION_CHANNEL` 指定 `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`（見下方環境變數參考）。
 
+**0.7.2 亮點**
+
+- **釘釘 / 飛書 Webhook 加簽：** 可選 `webhookSecret`（最長 512 字元，不可包含控制字元）為釘釘與飛書提供官方 HMAC-SHA256 加簽；僅在選擇這兩種範本時顯示加簽金鑰輸入欄，金鑰絕不會被匯出、寫入日誌或診斷報告（健康檢查僅追加 `, signed=yes`）。
+- **HTTP 200 業務錯誤碼偵測：** Webhook 回傳 HTTP 200 但回應內容含服務商錯誤碼（飛書、釘釘、企業微信）時會判定為失敗，且讀取回應內容會與請求逾時競速。
+- **紀錄 Webhook 投遞狀態徽章：** 「紀錄與備份」分區為每筆紀錄顯示 Webhook 投遞結果徽章（成功 / 失敗 / 逾時）。
+- **Showcase 展示圖煥新：** 五張 16:9 展示圖（`01-hero-overview` 至 `05-history-crossplatform`）全部更新，移除過時的「無遠端手機推送」說法，突顯 8 範本加簽 Webhook 與紀錄徽章。
+- **Host 模組化與隔離 tarball 驗收：** 從 `index.js` 零行為變更地拆出 `gating-policy.js`、`toast-text.js` 與 `toast-script.js`；貢獻者可執行 `node tools/verify-tarball.mjs --build --clean` 完成 7 項發佈前隔離驗收。
+
 **0.7.1 亮點**
 
 - **四區設定頁：** **一般與提醒**、**音訊與語音**、**靜音與規則**、**紀錄與備份**，並精修淺色／深色表面層次。
@@ -121,7 +129,7 @@
 **命令列快速安裝：**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.1
+dsh.cmd plugin add dsh-notification-focus@0.7.2
 ```
 
 **或透過 DSH 介面安裝：**
@@ -129,7 +137,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.1
 1. 在 DSH 開啟**外掛 → 新增外掛**，輸入：
 
 ```
-dsh-notification-focus@0.7.1
+dsh-notification-focus@0.7.2
 ```
 
 > 請務必釘選版本號。DSH 內建 pnpm 設有 24 小時最低發行年齡限制，剛更新後只寫套件名稱可能裝到舊版。安裝後請在外掛頁確認版本號。

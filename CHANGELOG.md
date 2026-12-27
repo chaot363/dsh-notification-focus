@@ -6,6 +6,24 @@ Requires **DSH Desktop `>=0.3.0-rc.1`** from `0.6.2` onwards (compatible with **
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-27
+
+### Added
+- **DingTalk / Feishu official HMAC-SHA256 Webhook signing:** optional `webhookSecret` (max 512 characters, ASCII control characters rejected) adds official DingTalk and Feishu request signing; the signing-secret field appears only when either template is selected, and the secret is never exported, logged or included in diagnostic reports (health diagnostics only append `, signed=yes`).
+- **History Webhook delivery status badges:** the **History & Backup** tab shows per-entry Webhook delivery badges (delivered / failed / timeout) backed by the new optional `webhookResult` field, which stores only discrete status values and never URLs, hosts, errors or secrets.
+- **Isolated tarball verification tool:** `tools/verify-tarball.mjs` provides a 7-point pre-publish check of the packed tarball (extraction, manifest/files, package name, privacy scan, BOM, ESM syntax, isolated `import()` smoke) with dedicated tests.
+
+### Changed
+- **Webhook HTTP 200 application-level error detection:** DingTalk, Feishu and WeCom responses returned with HTTP 200 but carrying a non-zero provider error code (`errcode` / `code` / `StatusCode`) are now treated as failures; reading the response body is raced against the request timeout.
+- **Host modularization (zero behavior change):** `gating-policy.js`, `toast-text.js` and `toast-script.js` were extracted from `index.js` with an identical export/`__test` surface and parity tests; both manifests now align at 42 `files` entries.
+- **Refreshed showcase screenshots:** all five 16:9 Showcase cards (`01-hero-overview` through `05-history-crossplatform`) were regenerated, removing the outdated "no remote phone push" wording and highlighting the 8-template signed Webhook and history badges.
+- **Six-language public READMEs synced for `0.7.2`:** updated install pins and documented DingTalk/Feishu signing, HTTP 200 app-error detection, history Webhook badges, refreshed showcase screenshots, the modular Host and the isolated tarball verifier.
+- Published manifest (`package.publish.json`) description refreshed to mention DingTalk/Feishu HMAC-SHA256 Webhook signing and history Webhook delivery badges.
+
+### Fixed
+- Invalid `webhookSecret` values (over 512 characters or containing control characters) are rejected without overwriting the saved secret, with the localized `host.webhook.invalidSecret` warning in all six languages and an inline client-side validation warning.
+- Webhook response body reads that stall or reject after the timeout are now safely settled, returning a clean `timeout` result instead of hanging or causing an unhandled rejection.
+
 ## [0.7.1] - 2026-12-26
 
 ### Added
@@ -122,7 +140,8 @@ Requires **DSH Desktop `>=0.3.0-rc.1`** from `0.6.2` onwards (compatible with **
 ### Fixed
 - Health probe accuracy and consolidated notification-enum handling; uninstall order and permissions documentation aligned with actual behaviour.
 
-[Unreleased]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/chaot363/dsh-notification-focus/compare/v0.6.4...v0.7.0
 [0.6.4]: https://github.com/chaot363/dsh-notification-focus/releases/tag/v0.6.4

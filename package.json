@@ -1,8 +1,8 @@
 {
   "name": "dsh-notification-focus",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "type": "module",
-  "description": "Focus-aware desktop notifications for DSH across Windows, macOS, Linux and Web with six UI languages (Simplified Chinese, English, Japanese, Korean, Russian, Traditional Chinese): alerts for completed tasks, approvals, needs-input, errors and optional idle/subagent-error reminders, 4-tab settings, min-duration filter, config JSON backup, optional metadata-only away Webhook, sound preview, TTS, local history and opt-in in-toast actions.",
+  "description": "Focus-aware desktop notifications for DSH across Windows, macOS, Linux and Web with six UI languages (Simplified Chinese, English, Japanese, Korean, Russian, Traditional Chinese): alerts for completed tasks, approvals, needs-input, errors and optional idle/subagent-error reminders, 4-tab settings, min-duration filter, config JSON backup, optional metadata-only away Webhook (8 templates, DingTalk/Feishu HMAC-SHA256 signing), sound preview, TTS, local history with Webhook delivery status badges and opt-in in-toast actions.",
   "license": "MIT",
   "author": {
     "name": "chaot363",
@@ -45,6 +45,9 @@
   },
   "files": [
     "index.js",
+    "gating-policy.js",
+    "toast-text.js",
+    "toast-script.js",
     "client.js",
     "identity.js",
     "regfix.js",

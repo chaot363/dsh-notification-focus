@@ -41,9 +41,24 @@ import * as defaultMacosNotify from './macos-notify.js'
 import { MACOS_SYSTEM_SOUNDS, mapSoundToMacosName } from './macos-notify.js'
 import {
   WEBHOOK_TEMPLATES, WEBHOOK_TRIGGERS,
-  validateWebhookUrl, redactWebhookUrl, shouldSendWebhook,
+  validateWebhookUrl, validateWebhookSecret, redactWebhookUrl, shouldSendWebhook,
   sendWebhookNotification, createWebhookSender,
 } from './webhook.js'
+
+// 0.7.2 模块化拆分：纯门控/文本/toast 模板分别独立成零依赖模块；此处重导出保持既有导出面 100% 不变。
+import {
+  ERROR_COOLDOWN_MS, FOCUS_FRESH_MS, monotonicNow,
+  shouldNotify, dedupeKey, isQuietNow, isSnoozed, priorityOf, isFocusSuppressed, isTypeAllowed,
+  shouldSkipAsCompletion, shouldSuppressRepeatedError, errorSignature,
+  focusFreshByMono, isFocusFresh, shouldNotifyNow, makeApprovalAnswerer,
+} from './gating-policy.js'
+export { shouldSkipAsCompletion, shouldSuppressRepeatedError, errorSignature }
+import {
+  sliceCodePoints, sliceUtf16Safe, extractText, xmlSafe, sanitizeForToast,
+  clampSoundVolume, formatTurnDuration, formatToolDigest, buildCompletionMeta, isSubagent,
+} from './toast-text.js'
+import { TOAST_SCRIPT, TOAST_SCRIPT_BASIC, TOAST_SUPPRESSED_EXIT, isSuppressedDelivery } from './toast-script.js'
+export { TOAST_SUPPRESSED_EXIT, isSuppressedDelivery }
 
 // 子进程 spawn 包装：默认走 node:child_process；测试可用 hooks.spawn 捕获/替换（生产恒为 null）。
 let spawnOverride = null
@@ -225,6 +240,7 @@ let effectiveLanguage = 'zh'
 // 离席 Webhook（0.7.1）：默认全关；URL 常含第三方密钥，绝不进日志/导出/诊断摘要。
 let WEBHOOK_ENABLED = false
 let WEBHOOK_URL = ''
+let WEBHOOK_SECRET = ''
 let WEBHOOK_TEMPLATE = 'generic'
 let WEBHOOK_TRIGGER = 'away'
 // DSH 0.4.0 子代理出错提醒（默认关）：只报 error/max-tokens/blocked，正常完成与普通中止不报。
@@ -361,7 +377,6 @@ const HIGH_PRIORITY_CAP = 1024
 // 按“会话 + 报错签名”去重——同一报错 60 秒内只放行第一条，不同报错互不影响、照常弹；
 // 只管 error 类，其余类型节奏不变。
 const lastErrorBySig = new Map() // sid -> Map<signature, 最近一次该签名出错通知尝试的时间戳(ms)>
-const ERROR_COOLDOWN_MS = 60 * 1000
 // 同会话出错治理（per-sid 风暴上限 + 速率保险丝）：按签名冷却拦不住正文带递增短数字的变体，
 // 与签名无关地按会话计尝试/放行时间戳兜底。sid -> { attempts:number[], delivered:number[], stormUntil:number }(ms)。
 // 只管 error 类；success 等其它类型不触碰此状态、也不做限流（2026-12-16 用户拍板撤销 success 保险丝）。
@@ -668,7 +683,7 @@ function markDirtyFieldsFromConfigBody(body) {
   if (has('sounds')) dirtySettingFields.add('sounds')
   if (has('quietStart') || has('quietEnd') || has('quiet')) dirtySettingFields.add('quiet')
   if (has('mutedSessions') || has('mutedAdd') || has('mutedRemove')) dirtySettingFields.add('mutedSessions')
-  for (const k of ['enabled', 'idleEnabled', 'idleMs', 'approvalGraceMs', 'minDurationSec', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'webhookEnabled', 'webhookUrl', 'webhookTemplate', 'webhookTrigger', 'notifySubagentErrors']) {
+  for (const k of ['enabled', 'idleEnabled', 'idleMs', 'approvalGraceMs', 'minDurationSec', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'webhookEnabled', 'webhookUrl', 'webhookSecret', 'webhookTemplate', 'webhookTrigger', 'notifySubagentErrors']) {
     if (has(k)) dirtySettingFields.add(k)
   }
 }
@@ -708,6 +723,7 @@ const persistSettings = (opts = {}) => {
         respectSystemDnd: RESPECT_SYSTEM_DND,
         webhookEnabled: WEBHOOK_ENABLED,
         webhookUrl: WEBHOOK_URL,
+        webhookSecret: WEBHOOK_SECRET,
         webhookTemplate: WEBHOOK_TEMPLATE,
         webhookTrigger: WEBHOOK_TRIGGER,
         notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
@@ -717,11 +733,6 @@ const persistSettings = (opts = {}) => {
   })
 }
 // 暂停按钮的一次性令牌：只防重放，伪造最坏后果是改自己的静音/启停。
-// 单调时钟（US-3 P2）：系统时钟被改/被校准时，一次性令牌的 TTL 不应提前失效或被延长。
-// 令牌全部是本进程内存态，用 process.hrtime 的单调毫秒即可免疫墙钟跳变；拿不到时退回 Date.now。
-const monotonicNow = () => {
-  try { return Number(process.hrtime.bigint() / 1000000n) } catch { return Date.now() }
-}
 const actionVerifier = createTokenVerifier({ now: monotonicNow })
 // 审批"拒绝"：一次性令牌只绑定 askedId，裁决后立即 revoke；TTL 是"未裁决"时的兜底。
 // 30 分钟而不是 2 分钟：这个按钮是给"人不在"的场景用的，真机实测 2 分钟时用户回来点已经过期，
@@ -1172,19 +1183,6 @@ function peekToolArgs(sessionId, callId) {
 function forgetToolArgs(sessionId, callId) {
   try { toolArgs.delete(toolArgsKey(sessionId, callId)) } catch { /* ignore：不置 tombstone */ }
 }
-// 按码点截断（不会切开代理对）；finalBody 另有 UTF-16 单元上限，用 sliceUtf16Safe 保证不切半。
-function sliceCodePoints(text, n) {
-  const s = String(text ?? '')
-  const cps = Array.from(s)
-  return cps.length > n ? cps.slice(0, n).join('') : s
-}
-function sliceUtf16Safe(text, maxUnits) {
-  const s = String(text ?? '')
-  if (s.length <= maxUnits) return s
-  let cut = s.slice(0, maxUnits)
-  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1) // 去掉被切开的代理对前半
-  return cut
-}
 // 轻量脱敏：命令预览会显示在 toast 上（可能被截图/被旁人看到），常见密钥形态先抹掉。
 // 保守替换，不追求完备；宁可多抹一个参数值，也不要漏出 token。
 const SECRET_FLAG_RE = /(--?(?:token|password|passwd|secret|api[-_]?key|access[-_]?key|auth|credential)(?:=|\s+))("[^"]*"|'[^']*'|\S+)/gi
@@ -1244,9 +1242,8 @@ const WEBHOOK_TEST_PATH = '/api/dsh-notify/webhook/test'
 const IDLE_PATH = '/api/dsh-notify/idle'
 // config POST 里会真正改动设置快照、需要落盘的字段（report-only 的 languageEffective 不在列）。
 // F15：放在模块级供「首个 await 前预约版本号」与「是否调用 persistSettings」共用同一份名单。
-const SETTING_FIELDS = ['enabled', 'types', 'typesMode', 'typesDelta', 'sounds', 'idleEnabled', 'idleMs', 'quietStart', 'quietEnd', 'approvalGraceMs', 'minDurationSec', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'mutedSessions', 'mutedAdd', 'mutedRemove', 'webhookEnabled', 'webhookUrl', 'webhookTemplate', 'webhookTrigger', 'notifySubagentErrors']
+const SETTING_FIELDS = ['enabled', 'types', 'typesMode', 'typesDelta', 'sounds', 'idleEnabled', 'idleMs', 'quietStart', 'quietEnd', 'approvalGraceMs', 'minDurationSec', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'mutedSessions', 'mutedAdd', 'mutedRemove', 'webhookEnabled', 'webhookUrl', 'webhookSecret', 'webhookTemplate', 'webhookTrigger', 'notifySubagentErrors']
 const clientDiag = [] // client 上报的诊断（ring buffer，最多 50 条）
-const FOCUS_FRESH_MS = 5 * 60 * 1000 // 上报超过 5 分钟视为陈旧，退化为 fail-open
 
 // 阶段三：观察到的待处理审批（仅用于浮窗展示，不参与裁决）
 // B2：键改为与 toolArgs 同口径的复合键 JSON.stringify([sessionId, callId])，
@@ -1272,166 +1269,12 @@ function findPendingApprovalKey(sessionId, callId, toolName) {
   return undefined
 }
 
-// 焦点门控纯函数（便于独立测试）：返回 true = 该弹，false = 抑制。
-// 规则：只有"焦点上报新鲜 + 用户明确在场 + 正在看的就是这个会话"才抑制；
-// 其余一切情况（离开 / 看别的会话 / 状态陈旧 / 无上报）都返回 true（fail-open）。
-function shouldNotify(fresh, away, focusSid, eventSid) {
-  if (!fresh) return true
-  if (away) return true
-  if (!focusSid || focusSid !== eventSid) return true
-  return false
-}
-
-// ==== P0 集成的纯函数（可单测，不碰 fs/ctx/定时器）====
-
-// 去重键纯封装：输出与历史逐字节一致，锁死"同会话不同 turn 都投递"的语义。
-function dedupeKey(kind, sid, instance) {
-  return kind + ':' + sid + ':' + instance
-}
-
-// 静音时段判定（支持跨午夜，如 22:00-07:00）。now 为 Date 实例或毫秒时间戳。
-function isQuietNow(now, startHHMM, endHHMM) {
-  if (!startHHMM || !endHHMM) return false
-  const m = /^(\d{1,2}):(\d{2})$/.exec(String(startHHMM))
-  const n = /^(\d{1,2}):(\d{2})$/.exec(String(endHHMM))
-  if (!m || !n) return false // 配置非法 → fail-open（不静音）
-  // 死角审查：范围必须验——25:00/99:99 这类形状合法但时刻非法的值过去会被当合法时段
-  if (+m[1] > 23 || +m[2] > 59 || +n[1] > 23 || +n[2] > 59) return false
-  const d = now instanceof Date ? now : new Date(now)
-  const cur = d.getHours() * 60 + d.getMinutes()
-  const s = (+m[1]) * 60 + (+m[2])
-  const e = (+n[1]) * 60 + (+n[2])
-  if (s === e) return false
-  return s < e ? (cur >= s && cur < e) : (cur >= s || cur < e) // 跨午夜
-}
-
-// snooze 判定：now < until 即静音；until 非法/过期 → false（fail-open）。
-function isSnoozed(now, snoozeUntil) {
-  const t = Number(snoozeUntil)
-  return Number.isFinite(t) && t > 0 && Number(now) < t
-}
-
-// 通知优先级：完成=0，审批/needs-input/错误=1。非完成类永不被完成类覆盖。
-function priorityOf(kind) {
-  return kind === 'success' || kind === 'completion' ? 0 : 1
-}
-
-// 判断抑制是否由焦点造成（供"离开后补发"用）：静音造成的抑制不补发。
-// monoNow 是单调毫秒（缺省取 process.hrtime 时基），传入它是为了与上报的 atMono 同基比较。
-function isFocusSuppressed(now, focus, quietActive, snoozeUntil, always, sid, monoNow) {
-  if (quietActive || isSnoozed(now, snoozeUntil)) return false
-  if (always) return false
-  return shouldNotifyNow(now, focus, quietActive, snoozeUntil, always, sid, monoNow) === false
-}
-
-// 类型白名单判定（2026-11-30 语义变更：全关 = 四类都不提醒，向后兼容旧配置）：
-//   mode='custom'                → 只允许 allowed 里的类型；allowed 为空/缺失 = 一个都不允许（全关）
-//   mode!=='custom' + allowed 非空 → 兼容 0.5.8 及更早写入的自定义白名单（老配置没有 typesMode）
-//   mode!=='custom' + allowed 空/缺失 → 四类全允许（旧默认）
-function isTypeAllowed(kind, allowed, mode = 'all') {
-  const set = allowed instanceof Set ? allowed : null
-  if (mode === 'custom') return Boolean(set && set.has(String(kind)))
-  if (set && set.size > 0) return set.has(String(kind))
-  return true
-}
 
 // 按通知类型选音效（per-event 差异化）。
 function audioFor(kind) {
   return AUDIO_MAP[kind] || 'Notification.IM'
 }
 
-// 同步冷却窗判定：完成通知是否应因同会话最近的高优先级活动而跳过。
-export function shouldSkipAsCompletion(kind, sid, now, lastHighAt, cooldownMs) {
-  if (priorityOf(kind) !== 0) return false // 只有完成类受冷却
-  const t = Number(lastHighAt)
-  // 时钟回拨（now < t）必须 fail-open：与 shouldSuppressRepeatedError / isFocusFresh 的 now>=at 口径一致，
-  // 否则一次审批投递后若系统校时回拨，该会话的完成通知会被静默压到时钟追平为止（红队 A8）。
-  return Number.isFinite(t) && t > 0 && Number(now) >= t && (Number(now) - t) < cooldownMs
-}
-
-// 重复出错冷却判定（纯函数）：同签名 error 在冷却窗内只放行第一条。
-// 非 error 类永不抑制；无历史/时间非法 = 放行（fail-open 照弹）。
-// 时钟回拨（n < t）同样放行：与 focusFreshByMono/isFocusFresh 的 now>=at 口径一致，
-// 宁可多弹一条，不要让回拨把冷却窗无限拉长、把真实报错全吞掉。
-export function shouldSuppressRepeatedError(kind, lastAt, now, cooldownMs = ERROR_COOLDOWN_MS) {
-  if (kind !== 'error') return false
-  const t = Number(lastAt)
-  const n = Number(now)
-  const cd = Number(cooldownMs)
-  if (!Number.isFinite(t) || t <= 0 || !Number.isFinite(n) || !Number.isFinite(cd) || cd <= 0) return false
-  return n >= t && (n - t) < cd
-}
-
-// 报错签名（纯函数）：标题+副标题+归一化正文。同一报错反复刷时正文只差时间戳/编号/大小写，
-// 归一后签名不变 → 被冷却拦下；报错代码或正文实质不同 → 签名不同 → 照常弹，不误吞。
-export function errorSignature(formatted) {
-  const f = formatted || {}
-  const normBody = String(f.body || '')
-    .toLowerCase()
-    .replace(/\d{4}-\d{2}-\d{2}(?:[t ][\d:.,+-]*)?/g, '#')
-    .replace(/\b[0-9a-f]{8,}(?:-[0-9a-f]{2,})+\b/g, '#')
-    .replace(/\b[0-9a-f]{8,}\b/g, '#')
-    .replace(/\d{4,}/g, '#')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 300)
-  return String(f.title || '') + '|' + String(f.subtitle || '') + '|' + normBody
-}
-
-// B7 ④ 焦点新鲜度：用单调时基判「上报是否还新鲜」。
-// Host 收到上报时同时记墙钟 at（日志/展示）与单调 atMono（门控）——墙钟被回拨/校准
-// 不会让旧上报"永远新鲜"（抑制一直不失效），也不会让新上报提前过期。
-// 纯函数便于单测；monoNow/atMono 非法 = 无有效上报 → 不新鲜（fail-open 照弹）。
-// n < a（时间倒流/跨进程残留的极端组合）同样判不新鲜——宁可 fail-open 多弹，也不要错误抑制。
-function focusFreshByMono(monoNow, monoAt, ttlMs = FOCUS_FRESH_MS) {
-  const n = Number(monoNow)
-  const a = Number(monoAt)
-  if (!Number.isFinite(n) || !Number.isFinite(a) || a <= 0) return false
-  return n >= a && (n - a) < ttlMs
-}
-
-// 兼容仅有墙钟 at 的旧形状（升级前残留内存态 / 旧测试构造）：退回墙钟差值。
-// Host 正常路径（/focus 路由）永远写 atMono，生产不会走到这条兜底。
-function isFocusFresh(now, focus, monoNow) {
-  const atMono = Number(focus?.atMono)
-  if (Number.isFinite(atMono) && atMono > 0) {
-    return focusFreshByMono(monoNow === undefined ? monotonicNow() : monoNow, atMono)
-  }
-  const at = Number(focus?.at)
-  const n = Number(now)
-  // 旧墙钟形状同样要求 now>=at（时间倒流/跨进程残留下宁可 fail-open 多弹，不要错误抑制）
-  return Number.isFinite(at) && Number.isFinite(n) && n >= at && (n - at) < FOCUS_FRESH_MS
-}
-
-// 组合门控：静音(quiet/snooze) > 焦点门控 > ALWAYS_NOTIFY。
-// snoozeUntil/quiet 由调用方传入当前值；now 是墙钟（静音时段用），monoNow 是单调毫秒
-// （焦点新鲜度用，缺省由 isFocusFresh 现取）。返回 true=该弹，false=抑制。
-function shouldNotifyNow(now, focus, quietActive, snoozeUntil, always, sid, monoNow) {
-  if (quietActive) return false
-  if (isSnoozed(now, snoozeUntil)) return false
-  if (always) return true // ALWAYS_NOTIFY 只反选焦点门控，不能反选静音
-  const fresh = isFocusFresh(now, focus, monoNow)
-  return shouldNotify(fresh, focus?.away === true, focus?.sessionId, sid)
-}
-
-// 阶段三：approval/request waterfall 的"只观察 + 委派"answerer 工厂（纯函数，便于测试）。
-// 硬约束（健康审核员 FINAL 放行条件）：
-//   - fire-and-forget：绝不 await 通知，否则永不 settle 的通知会把 next() 挡住 → 审批卡死
-//   - catch 必须留痕（不能空吞）
-//   - finally 里必须 `return next()`：只调不 return → outcome=undefined → normalize 成
-//     'unavailable' → 所有审批被意外否决（C2 测试 T9 已锁死此变体）
-//   - next() 每轮只调一次（cordis 有 called 守卫，调两次会抛错）
-function makeApprovalAnswerer(send, log) {
-  return function approvalAnswerer(req, next) {
-    try {
-      void send(req).catch((err) => log('notify failed', err))
-    } catch (err) {
-      log('sync notify error', err)
-    } finally {
-      return next()
-    }
-  }
-}
 
 // 状态：按会话缓冲最后一轮回复文本（turn/end 不带文本，必须从 assistant/message 取）
 const drafts = new Map() // sessionId -> { turn, text, at }
@@ -1457,16 +1300,6 @@ function isDuplicate(key) {
   return false
 }
 
-// 把 assistant/message 的 content 里的 text 块拼成纯文本
-function extractText(message) {
-  const content = message?.content
-  if (!Array.isArray(content)) return ''
-  let out = ''
-  for (const block of content) {
-    if (block?.type === 'text' && typeof block.text === 'string') out += block.text
-  }
-  return out
-}
 
 // 把 DSH 的审批 reason 翻译成人话三元组（标题/副标题/正文），供 toast 分层显示。
 // 纯函数，便于测试。输入示例：
@@ -1511,47 +1344,7 @@ function formatApproval(toolName, reason, locale) {
   }
 }
 
-// XML 1.0 里非法的字符 + 孤立代理项（审计 R4）。这两类一旦进 toast XML，
-// XmlDocument.LoadXml 会抛 0xC00CE508，整条通知静默消失，而失败只写进默认关闭的 diag。
-const XML_ILLEGAL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFE\uFFFF]/g
-const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
-function xmlSafe(text) {
-  return String(text ?? '').replace(LONE_SURROGATE_RE, '').replace(XML_ILLEGAL_RE, '')
-}
 
-// 把 DSH 回复原文清洗成适合原生 toast 的纯文本摘要（对齐 Claude/Codex 的克制风格）。
-// 去掉：emoji（各种 unicode 符号/表情区）、markdown 强调符、换行/制表、多余空白。
-// 纯函数便于测试。注意：中文/日文等表意文字保留，只剥装饰性符号。
-function sanitizeForToast(text) {
-  let s = String(text ?? '')
-  // 先剔除 XML 非法码点与孤立代理项（审计 R4：否则整条 toast 解析失败、静默丢失）
-  s = xmlSafe(s)
-  // 去 emoji / 装饰符号：用 unicode property escape（Node 支持），删掉 Extended_Pictographic + 杂项符号
-  try {
-    s = s.replace(/[\p{Extended_Pictographic}\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}\u{2190}-\u{21FF}\u{2900}-\u{297F}\u{2B00}-\u{2BFF}\u{1F1E6}-\u{1F1FF}]/gu, '')
-  } catch { /* 老 Node 不支持 property escape：退化为只删常见 emoji 区 */ s = s.replace(/[\uD83C-\uDBFF][\uDC00-\uDFFF]/g, '') }
-  s = s
-    .replace(/\*\*|__|`/g, '')        // markdown 强调/代码符
-    .replace(/^#{1,6}\s*/gm, '')      // markdown 标题符
-    .replace(/^\s*[-*+]\s+/gm, '')    // markdown 列表符
-    .replace(/[\r\n\t]+/g, ' ')       // 换行/制表 → 空格
-    .replace(/\s{2,}/g, ' ')          // 连续空白压成一个
-    .trim()
-  // 截到 140 个码点（审计 R4：按 UTF-16 单元切会把代理对切成孤立代理项，XML 直接失败）
-  const cps = Array.from(s)
-  if (cps.length > 140) {
-    let cut = cps.slice(0, 140).join('')
-    const lastStop = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('！'), cut.lastIndexOf('？'), cut.lastIndexOf('. '), cut.lastIndexOf(' '))
-    if (lastStop > 80) cut = cut.slice(0, lastStop + (cut[lastStop] === ' ' ? 0 : 1))
-    s = cut.trim() + '…'
-  }
-  return s
-}
-
-function clampSoundVolume(value, fallback = 100) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
-  return Math.max(0, Math.min(100, Math.round(value)))
-}
 
 function isValidCustomAudioPath(p, { rejectTraversal = false } = {}) {
   if (typeof p !== 'string' || p.length === 0 || p.length > 4096) return false
@@ -1616,45 +1409,6 @@ function buildToastTagAndGroup(kind, sessionId, approvalKey) {
   return { tag: tag.slice(0, 64), group: TOAST_GROUP_DEFAULT }
 }
 
-function formatTurnDuration(durationMs) {
-  if (!Number.isFinite(durationMs) || durationMs < 1000) return ''
-  const sec = Math.floor(durationMs / 1000)
-  if (sec < 60) return sec + 's'
-  const min = Math.floor(sec / 60)
-  if (min < 60) {
-    const remSec = sec % 60
-    return remSec > 0 ? min + 'm ' + remSec + 's' : min + 'm'
-  }
-  const hrs = Math.floor(min / 60)
-  const remMin = min % 60
-  return remMin > 0 ? hrs + 'h ' + remMin + 'm' : hrs + 'h'
-}
-
-function formatToolDigest(tools) {
-  let entries = []
-  if (tools instanceof Map) entries = [...tools.entries()]
-  else if (tools && typeof tools === 'object' && !Array.isArray(tools)) entries = Object.entries(tools)
-  if (!entries.length) return ''
-  const clean = []
-  for (const [rawName, rawCount] of entries) {
-    const name = String(rawName || '').replace(/[\s\u0000-\u001f\u007f]+/g, '').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 24)
-    const count = Number(rawCount)
-    if (!name || !Number.isFinite(count) || count <= 0) continue
-    clean.push([name, Math.floor(count)])
-  }
-  if (!clean.length) return ''
-  clean.sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
-  return clean.slice(0, 3).map(([name, count]) => (count > 1 ? name + ' ×' + count : name)).join(', ')
-}
-
-function buildCompletionMeta(stats, now = Date.now()) {
-  if (!stats || typeof stats !== 'object') return ''
-  const duration = Number.isFinite(stats.turnStartedAt) && now >= stats.turnStartedAt
-    ? formatTurnDuration(now - stats.turnStartedAt)
-    : (Number.isFinite(stats.durationMs) ? formatTurnDuration(stats.durationMs) : '')
-  const digest = stats.tools ? formatToolDigest(stats.tools) : ''
-  return [duration, digest].filter(Boolean).join(' · ')
-}
 
 function recordTurnTool(map, sid, toolName, now = Date.now()) {
   if (!(map instanceof Map) || typeof sid !== 'string' || !sid) return
@@ -1695,12 +1449,6 @@ function formatCompletion(title, body, meta) {
   }
 }
 
-// 子代理过滤（源码实证 SessionHeader：origin==='subagent' || delegationDepth>0）。
-// 主会话通知已覆盖子代理工作，子代理自己不再弹，避免重复打扰。纯函数便于测试。
-function isSubagent(session) {
-  const h = session?.header
-  return h?.origin === 'subagent' || ((h?.delegationDepth ?? 0) > 0)
-}
 
 // needs-input（用户在场外提问 / 计划审阅）的三元组。
 // 数据源：tool/call 的 arguments（JSON 文本）。纯函数便于测试。
@@ -1772,113 +1520,6 @@ function formatIdle(sessionTitle) {
   }
 }
 
-// PowerShell 5.1 脚本：用 WinRT ToastNotificationManager 弹原生 toast。
-// 传值走环境变量 + \uXXXX 纯 ASCII，绕开 PS 5.1 的 GBK 管道乱码；
-// XML 转义用 SecurityElement::Escape 防注入。自建 AUMID 'DshNotification'（已注册）。
-// 三行 text（标题/副标题/正文）+ 可配置音效。
-// 🔴 故意不放 <image>：appLogoOverride 会变成正文大圆圈；鲸鱼改由 AUMID 身份链
-//    （纯路径 IconUri + 带 AUMID 属性的快捷方式 + 进程声明）显示在标题栏左侧小图标位。
-const TOAST_SCRIPT = `param(
-  [string]$Tag = '',
-  [string]$Group = ''
-)
-$ErrorActionPreference = 'Stop'
-# 摘掉外部编译器的库路径：用户机器上 LIB/INCLUDE 可能指向已删除的 旧版 VC 目录，
-# 会让下面那步现场编译直接失败，整条通知脚本就中止了（真机根因，2026-11-29）。
-foreach ($v in 'LIB','INCLUDE','LIBPATH') { try { Remove-Item -Path ('Env:' + $v) -ErrorAction SilentlyContinue } catch { } }
-# 让 stderr 走 UTF-8：Node 侧按 UTF-8 解码，否则中文报错会变成一堆 ◆◆（实测踩过）
-try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
-# 通知身份：由 Host 侧解析后注入（优先用 DSH 自带身份，见 identity.js）。
-# 实测（2026-11-29）：CreateToastNotifier(显式 AUMID) **不需要**先声明进程 AUMID，
-# 所以这里不再现场编译 C# —— 那段编译依赖 csc 与干净的 PATH，正是用户机器上失败的那一步
-# （用户的 LIB/INCLUDE 指向已删除的 旧版 VC 目录 → Add-Type 失败 → 整条脚本中止 → 一条都不弹）。
-$aumid = $env:DSH_TOAST_AUMID
-if (-not $aumid) { $aumid = 'DshNotification' }
-function Decode-UE([string]$s) {
-  if (-not $s) { return '' }
-  return [regex]::Replace($s, '\\\\u([0-9a-fA-F]{4})', {
-    param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16)
-  })
-}
-$t = [System.Security.SecurityElement]::Escape((Decode-UE $env:DSH_TOAST_TITLE))
-$s = [System.Security.SecurityElement]::Escape((Decode-UE $env:DSH_TOAST_SUBTITLE))
-$b = [System.Security.SecurityElement]::Escape((Decode-UE $env:DSH_TOAST_BODY))
-$audio = $env:DSH_TOAST_AUDIO
-if (-not $audio) { $audio = 'Notification.IM' }
-$audioXml = if ($audio -eq 'None') { '<audio silent="true"/>' } else { '<audio src="ms-winsoundevent:' + [System.Security.SecurityElement]::Escape($audio) + '" loop="false"/>' }
-# 点击回跳（实验性，默认关）：点 toast 用协议激活拉起 DSH。非打包 AUMID 的协议激活行为
-# 需真机验证——设 DSH_NOTIFICATION_CLICK=1 开启。launch 指向已注册的 dsh:// 协议。
-$click = $env:DSH_TOAST_CLICK
-$launchXml = ''
-$launch = $env:DSH_TOAST_LAUNCH
-if (-not $launch) { $launch = 'dsh://open' }
-if ($click -eq '1') { $launchXml = ' activationType="protocol" launch="' + [System.Security.SecurityElement]::Escape($launch) + '"' }
-# 审批通知长显：scenario="reminder" 在没有后台激活按钮的桌面路径上会被系统静默忽略
-# （官方文档原话，2026-12-13 平台盘点实证），真实上限是 duration="long" 的约 25 秒；
-# reminder 属性保留着不做实际承诺。文案因此只写"长显"，不写"驻留直到处理"。
-$stickyXml = ''
-if ($env:DSH_TOAST_STICKY -eq '1') { $stickyXml = ' scenario="reminder" duration="long"' }
-# toast 按钮（默认关）：XML 已由 Node 侧转义，这里只还原 unicode 转义，不再二次转义。
-# 关闭时不追加任何内容，保证默认 toast XML 与改动前逐字节一致。
-$bodyXml = $audioXml
-if ($env:DSH_TOAST_ACTIONS) { $bodyXml = $audioXml + [Environment]::NewLine + (Decode-UE $env:DSH_TOAST_ACTIONS) }
-$xml = @"
-<toast useButtonStyle="true"$launchXml$stickyXml>
-  <visual><binding template="ToastGeneric">
-    <text>$t</text>
-    <text>$s</text>
-    <text>$b</text>
-  </binding></visual>
-  $bodyXml
-</toast>
-"@
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType=WindowsRuntime] | Out-Null
-$doc = New-Object Windows.Data.Xml.Dom.XmlDocument
-$doc.LoadXml($xml)
-$toast = New-Object Windows.UI.Notifications.ToastNotification($doc)
-$tagVal = if ($Tag) { $Tag } else { [string]$env:DSH_TOAST_TAG }
-$groupVal = if ($Group) { $Group } else { [string]$env:DSH_TOAST_GROUP }
-if ($tagVal) {
-  $tagSafe = [regex]::Replace($tagVal, '[^A-Za-z0-9._-]', '')
-  if ($tagSafe.Length -gt 64) { $tagSafe = $tagSafe.Substring(0, 64) }
-  if ($tagSafe) { try { $toast.Tag = $tagSafe } catch { } }
-}
-if ($groupVal) {
-  $groupSafe = [regex]::Replace($groupVal, '[^A-Za-z0-9._-]', '')
-  if ($groupSafe.Length -gt 64) { $groupSafe = $groupSafe.Substring(0, 64) }
-  if ($groupSafe) { try { $toast.Group = $groupSafe } catch { } }
-}
-# Tier-1 平台小件：重启后自动清除通知中心里的残留 toast（避免看到过期审批卡误点；1903+ 支持）
-try { $toast.ExpiresOnReboot = $true } catch { }
-$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid)
-# 🔴 2026-11-30 用户模拟复核 P0-1/P1-1：系统以 MANIFEST / 用户 / 策略为由禁用时，
-# Show() 不抛异常、通知被**静默丢弃** → 旧脚本仍 exit 0，Host 把它当"投递成功"，
-# 状态行于是显示绿色"最近一条真发成功"。Show 前先读 Setting：命中已知禁用值就
-# 写 stderr 并以退出码 3 结束，把"静默丢弃"变成可见失败（Host 侧据此记确定性失败）。
-# 读 Setting 失败时 fail-open（继续 Show），不因为探测异常把正常通知拦掉。
-$notifierSetting = $null
-try { $notifierSetting = [string]$notifier.Setting } catch { $notifierSetting = $null }
-$knownDisabled = @('DisabledForApplication','DisabledForUser','DisabledByGroupPolicy','DisabledByManifest')
-if ($notifierSetting -and ($knownDisabled -contains $notifierSetting)) {
-  [Console]::Error.WriteLine('toast suppressed by Windows: Setting=' + $notifierSetting)
-  exit 3
-}
-$notifier.Show($toast)
-`
-// 兜底脚本的概念已取消（2026-11-29）：旧版这里会"去掉现场编译 C# 的标记块再发一次"，
-// 但现在 toast 路径不再编译任何东西，失败只可能来自 WinRT/系统侧，重试同一脚本没有意义。
-// 保留这个导出名是为了让 __test 与旧测试不炸；它现在与 TOAST_SCRIPT 完全相同。
-const TOAST_SCRIPT_BASIC = TOAST_SCRIPT
-
-// toast 脚本在 Show 前发现"Windows 明确禁用"时的退出码（见 TOAST_SCRIPT 里的 $knownDisabled）。
-// 这是**确定性失败**：脚本本身没坏，是系统拒绝显示，再回退 TOAST_SCRIPT_BASIC 重跑同一脚本
-// 只会再被拒一次、还会把"静默丢弃"伪装成"发过了"——所以绝不为这个码回退。
-export const TOAST_SUPPRESSED_EXIT = 3
-/** 纯函数（便于单测）：这次投递结果是不是"系统明确拒发"的确定性失败。 */
-export function isSuppressedDelivery(result) {
-  return Boolean(result && result.code === TOAST_SUPPRESSED_EXIT)
-}
 
 /**
  * 语音播报念什么（纯函数，便于单测，P2-7）。
@@ -2234,9 +1875,12 @@ async function deliverTyped(formatted, opts = {}) {
       && (process.env.DSH_NOTIFICATION_NO_TOAST !== '1' || Boolean(webhookFetchOverride))) {
       const targetUrl = WEBHOOK_URL
       const targetTemplate = WEBHOOK_TEMPLATE
+      // 🔒 安全红线：签名密钥只作为本次外发的快照传入，绝不写日志/历史/诊断。
+      const targetSecret = WEBHOOK_SECRET
       void webhookSender.send({
         url: targetUrl,
         template: targetTemplate,
+        secret: targetSecret,
         kind: formatted.kind,
         title: formatted.title,
         subtitle: formatted.subtitle,
@@ -2244,8 +1888,17 @@ async function deliverTyped(formatted, opts = {}) {
         fetchFn: webhookFetchOverride || undefined,
         allowLoopbackHttp: webhookAllowLoopbackOverride,
       }).then((r) => {
-        if (r && !r.ok && !r.dropped) {
+        if (!r || r.dropped) return
+        if (!r.ok) {
           actionDiag('webhook failed: host=' + redactWebhookUrl(targetUrl) + ' err=' + String(r.error || r.status || 'unknown').slice(0, 60))
+        }
+        const whStatus = r.ok ? 'sent' : (r.timeout ? 'timeout' : 'failed')
+        if (HISTORY_ENABLED && process.env.DSH_NOTIFICATION_NO_TOAST !== '1') {
+          void historyStore.updateWebhookResult({
+            ts: historyTs,
+            kind: formatted.kind,
+            sessionId: typeof sid === 'string' ? sid : undefined,
+          }, whStatus).catch(() => { /* fail-open */ })
         }
       }).catch(() => { /* fail-open */ })
     }
@@ -3987,6 +3640,7 @@ export function apply(ctx, hooks = {}) {
   dirtySettingFields.clear()
   WEBHOOK_ENABLED = false
   WEBHOOK_URL = ''
+  WEBHOOK_SECRET = ''
   WEBHOOK_TEMPLATE = 'generic'
   WEBHOOK_TRIGGER = 'away'
   NOTIFY_SUBAGENT_ERRORS = false
@@ -4172,6 +3826,7 @@ export function apply(ctx, hooks = {}) {
     respectSystemDnd: RESPECT_SYSTEM_DND,
     webhookEnabled: WEBHOOK_ENABLED,
     webhookUrl: WEBHOOK_URL,
+    webhookSecret: WEBHOOK_SECRET,
     webhookTemplate: WEBHOOK_TEMPLATE,
     webhookTrigger: WEBHOOK_TRIGGER,
     notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
@@ -4222,6 +3877,7 @@ export function apply(ctx, hooks = {}) {
         // 离席 Webhook 与 DSH 0.4 子代理出错提醒（0.7.1）：按白名单恢复
         if (useDisk('webhookEnabled') && typeof s.webhookEnabled === 'boolean') WEBHOOK_ENABLED = s.webhookEnabled
         if (useDisk('webhookUrl') && typeof s.webhookUrl === 'string') WEBHOOK_URL = s.webhookUrl
+        if (useDisk('webhookSecret') && typeof s.webhookSecret === 'string') WEBHOOK_SECRET = s.webhookSecret
         if (useDisk('webhookTemplate') && typeof s.webhookTemplate === 'string' && WEBHOOK_TEMPLATES.includes(s.webhookTemplate)) WEBHOOK_TEMPLATE = s.webhookTemplate
         if (useDisk('webhookTrigger') && typeof s.webhookTrigger === 'string' && WEBHOOK_TRIGGERS.includes(s.webhookTrigger)) WEBHOOK_TRIGGER = s.webhookTrigger
         if (useDisk('notifySubagentErrors') && typeof s.notifySubagentErrors === 'boolean') NOTIFY_SUBAGENT_ERRORS = s.notifySubagentErrors
@@ -4804,6 +4460,7 @@ export function apply(ctx, hooks = {}) {
       historyEnabled: HISTORY_ENABLED, mutedSessions: [...MUTED_SESSIONS],
       respectSystemDnd: RESPECT_SYSTEM_DND, language: LANGUAGE_SETTING,
       webhookEnabled: WEBHOOK_ENABLED, webhookUrl: WEBHOOK_URL,
+      webhookSecret: WEBHOOK_SECRET,
       webhookTemplate: WEBHOOK_TEMPLATE, webhookTrigger: WEBHOOK_TRIGGER,
       notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
       // 并发版本号（F15）：client 每次 POST 带回它看到的 rev；不匹配即 409，不让旧视图的差量覆盖新值。
@@ -4979,6 +4636,17 @@ export function apply(ctx, hooks = {}) {
                 else webhookUrlInvalid = true
               }
             }
+            // 加签密钥（0.7.2）：空串=关闭签名；非法值绝不覆盖已保存密钥、绝不回显/落日志。
+            let webhookSecretInvalid = false
+            if (Object.prototype.hasOwnProperty.call(body, 'webhookSecret')) {
+              if (typeof body.webhookSecret === 'string') {
+                const secCheck = validateWebhookSecret(body.webhookSecret)
+                if (secCheck.ok) WEBHOOK_SECRET = secCheck.secret
+                else webhookSecretInvalid = true
+              } else {
+                webhookSecretInvalid = true
+              }
+            }
             if (typeof body.notifySubagentErrors === 'boolean') NOTIFY_SUBAGENT_ERRORS = body.notifySubagentErrors
             // 🔔 按会话免打扰：必须是数组；元素按 sessionId 形状严格过滤、去重、最多 200 个
             if (Array.isArray(body.mutedSessions)) MUTED_SESSIONS = normalizeMutedSessions(body.mutedSessions, false)
@@ -5001,6 +4669,7 @@ export function apply(ctx, hooks = {}) {
             const KIND_KEY = { success: 'host.config.kindSuccess', approval: 'host.config.kindApproval', 'needs-input': 'host.config.kindNeedsInput', error: 'host.config.kindError' }
             const warnings = []
             if (webhookUrlInvalid) warnings.push(th(effectiveLanguage, 'host.webhook.invalidUrl'))
+            if (webhookSecretInvalid) warnings.push(th(effectiveLanguage, 'host.webhook.invalidSecret'))
             for (const k of Object.keys(CUSTOM_SOUNDS)) {
               if (!await validatePlayableFileAsync(CUSTOM_SOUNDS[k])) {
                 const kindLabel = KIND_KEY[k] ? th(effectiveLanguage, KIND_KEY[k]) : k
@@ -5065,6 +4734,7 @@ export function apply(ctx, hooks = {}) {
           respectSystemDnd: RESPECT_SYSTEM_DND,
           webhookEnabled: WEBHOOK_ENABLED,
           webhookUrl: WEBHOOK_URL,
+          webhookSecret: WEBHOOK_SECRET,
           webhookTemplate: WEBHOOK_TEMPLATE,
           webhookTrigger: WEBHOOK_TRIGGER,
           notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
@@ -5117,7 +4787,7 @@ export function apply(ctx, hooks = {}) {
     if (has('webhookTemplate') && typeof s.webhookTemplate === 'string' && WEBHOOK_TEMPLATES.includes(s.webhookTemplate)) WEBHOOK_TEMPLATE = s.webhookTemplate
     if (has('webhookTrigger') && typeof s.webhookTrigger === 'string' && WEBHOOK_TRIGGERS.includes(s.webhookTrigger)) WEBHOOK_TRIGGER = s.webhookTrigger
     if (has('notifySubagentErrors') && typeof s.notifySubagentErrors === 'boolean') NOTIFY_SUBAGENT_ERRORS = s.notifySubagentErrors
-    // 🔒 安全红线：导入绝不应用 webhookUrl / webhookEnabled（parseImportedConfig 已剥离，这里纵深防御）。
+    // 🔒 安全红线：导入绝不应用 webhookUrl / webhookEnabled / webhookSecret（parseImportedConfig 已剥离，这里纵深防御）。
     if (has('language') && typeof s.language === 'string' && SETTING_VALUES.includes(s.language)) LANGUAGE_SETTING = s.language
     // 暂停按钮已下线：导入绝不允许复活；snoozeUntil 永远不由导入写入。
     PAUSE_BUTTONS = false
@@ -5216,6 +4886,13 @@ export function apply(ctx, hooks = {}) {
           sendJson(200, { ok: false, status: 0, error: check.error, message: th(effectiveLanguage, 'host.webhook.invalidUrl') })
           return
         }
+        const hasSecret = Object.prototype.hasOwnProperty.call(body, 'secret')
+        const rawSecret = hasSecret ? body.secret : WEBHOOK_SECRET
+        const secretCheck = validateWebhookSecret(rawSecret)
+        if (!secretCheck.ok) {
+          sendJson(200, { ok: false, status: 0, error: 'invalid-secret', message: th(effectiveLanguage, 'host.webhook.invalidSecret') })
+          return
+        }
         if (process.env.DSH_NOTIFICATION_NO_TOAST === '1' && !webhookFetchOverride) {
           sendJson(200, { ok: true, skipped: true, status: 0, host: check.host, message: th(effectiveLanguage, 'host.test.noteNoToast') })
           return
@@ -5223,6 +4900,7 @@ export function apply(ctx, hooks = {}) {
         const result = await sendWebhookNotification({
           url: check.url,
           template,
+          secret: secretCheck.secret,
           kind: 'success',
           title: th(effectiveLanguage, 'host.webhook.testTitle'),
           subtitle: '',
@@ -5589,6 +5267,7 @@ export function apply(ctx, hooks = {}) {
             approvalButtons: APPROVAL_BUTTONS,
             approveEnabled: APPROVE_ENABLED,
             webhookEnabled: WEBHOOK_ENABLED,
+            webhookSigned: Boolean(WEBHOOK_SECRET),
             webhookTemplate: WEBHOOK_TEMPLATE,
             webhookTrigger: WEBHOOK_TRIGGER,
             notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
@@ -5635,6 +5314,7 @@ export function apply(ctx, hooks = {}) {
             approvalButtons: APPROVAL_BUTTONS,
             approveEnabled: APPROVE_ENABLED,
             webhookEnabled: WEBHOOK_ENABLED,
+            webhookSigned: Boolean(WEBHOOK_SECRET),
             webhookTemplate: WEBHOOK_TEMPLATE,
             webhookTrigger: WEBHOOK_TRIGGER,
             notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,

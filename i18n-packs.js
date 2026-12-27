@@ -258,6 +258,7 @@ export const PACKS = {
     "host.webhook.testOk": "Webhook 測試推送成功（HTTP {status}）",
     "host.webhook.testFailed": "Webhook 測試推送失敗：{reason}",
     "host.webhook.invalidUrl": "Webhook 位址無效（僅支援公網 HTTPS 位址，且不含內嵌憑證）",
+    "host.webhook.invalidSecret": "Webhook 加簽金鑰無效（最長 512 字元，不可包含控制字元）",
     "host.subagent.titlePrefix": "子代理",
   },
   "ja": {
@@ -515,6 +516,7 @@ export const PACKS = {
     "host.webhook.testOk": "Webhook テストプッシュに成功しました（HTTP {status}）",
     "host.webhook.testFailed": "Webhook テストプッシュに失敗しました：{reason}",
     "host.webhook.invalidUrl": "Webhook URL が無効です（公開 HTTPS アドレスのみ対応、埋め込み認証情報なし）",
+    "host.webhook.invalidSecret": "Webhook 署名シークレットが無効です（最大 512 文字、制御文字は不可）",
     "host.subagent.titlePrefix": "サブエージェント",
   },
   "ru": {
@@ -772,6 +774,7 @@ export const PACKS = {
     "host.webhook.testOk": "Тестовый Webhook успешно отправлен (HTTP {status})",
     "host.webhook.testFailed": "Не удалось отправить тестовый Webhook: {reason}",
     "host.webhook.invalidUrl": "Недопустимый URL Webhook (только публичный HTTPS без встроенных учётных данных)",
+    "host.webhook.invalidSecret": "Недопустимый секрет подписи Webhook (до 512 символов, без управляющих символов)",
     "host.subagent.titlePrefix": "Субагент",
   },
   "ko": {
@@ -1029,6 +1032,7 @@ export const PACKS = {
     "host.webhook.testOk": "Webhook 테스트 푸시 성공(HTTP {status})",
     "host.webhook.testFailed": "Webhook 테스트 푸시 실패: {reason}",
     "host.webhook.invalidUrl": "잘못된 Webhook 주소예요(공개 HTTPS 주소만 지원하며 내장 자격 증명은 허용하지 않아요)",
+    "host.webhook.invalidSecret": "Webhook 서명 시크릿이 올바르지 않아요(최대 512자, 제어 문자 불가)",
     "host.subagent.titlePrefix": "하위 에이전트",
   },
 }

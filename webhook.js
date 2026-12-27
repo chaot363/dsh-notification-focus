@@ -1,8 +1,11 @@
 // origin: deepseek-v4.1-flash/w071p-webhook-mod | 2026-12-26T00:00:00+08:00 | Away-from-desk metadata-only Webhook notification module (zero deps, SSRF-hardened, never throws)
 
+import { createHmac } from 'node:crypto'
+
 export const WEBHOOK_TEMPLATES = Object.freeze(['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack'])
 export const WEBHOOK_TRIGGERS = Object.freeze(['away', 'urgent', 'always'])
 export const MAX_WEBHOOK_URL_LEN = 2048
+export const MAX_WEBHOOK_SECRET_LEN = 512
 
 const MAX_TITLE_LEN = 140
 const MAX_SUBTITLE_LEN = 140
@@ -17,6 +20,47 @@ const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F]/g
 const CONTROL_OR_SPACE_RE = /[\u0000-\u001F\u007F-\u009F\s]/
 const PRINTABLE_ASCII_RE = /^[\x20-\x7E]+$/
 const IPV4_RE = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/
+const SECRET_CONTROL_RE = /[\u0000-\u001F\u007F]/
+
+/**
+ * Validate an optional webhook signing secret.
+ * '' is valid (= unsigned); non-empty secrets must be <= 512 chars with no
+ * ASCII control characters (never trimmed silently — keep the exact string).
+ */
+export function validateWebhookSecret(rawSecret) {
+  if (typeof rawSecret !== 'string') return { ok: false, secret: '', error: 'invalid-type' }
+  if (rawSecret.length > MAX_WEBHOOK_SECRET_LEN) return { ok: false, secret: '', error: 'too-long' }
+  if (SECRET_CONTROL_RE.test(rawSecret)) return { ok: false, secret: '', error: 'invalid-characters' }
+  return { ok: true, secret: rawSecret, error: '' }
+}
+
+/**
+ * Official DingTalk custom-robot signing:
+ *   stringToSign = `${timestamp}\n${secret}`
+ *   sign = base64(HMAC-SHA256(key=secret, data=stringToSign))
+ */
+export function computeDingtalkSign(secret, timestampMs) {
+  const ts = String(Math.floor(Number(timestampMs)))
+  const stringToSign = `${ts}\n${secret}`
+  const sign = createHmac('sha256', Buffer.from(secret, 'utf8'))
+    .update(stringToSign, 'utf8')
+    .digest('base64')
+  return { timestamp: ts, sign }
+}
+
+/**
+ * Official Feishu (Lark) custom-bot v2 signing:
+ *   stringToSign = `${timestamp}\n${secret}`
+ *   sign = base64(HMAC-SHA256(key=stringToSign, data=''))
+ */
+export function computeFeishuSign(secret, timestampSec) {
+  const ts = String(Math.floor(Number(timestampSec)))
+  const stringToSign = `${ts}\n${secret}`
+  const sign = createHmac('sha256', Buffer.from(stringToSign, 'utf8'))
+    .update('')
+    .digest('base64')
+  return { timestamp: ts, sign }
+}
 
 function urlError(error) {
   return { ok: false, url: '', host: '', error }
@@ -183,6 +227,8 @@ export function buildWebhookPayload(options = {}) {
     subtitle = '',
     body = '',
     timestamp = new Date().toISOString(),
+    secret = '',
+    nowMs = Date.now(),
   } = options && typeof options === 'object' ? options : {}
 
   const safeTitle = sanitizeField(title, MAX_TITLE_LEN)
@@ -229,10 +275,18 @@ export function buildWebhookPayload(options = {}) {
   }
 
   if (tpl === 'feishu') {
+    const secretCheck = typeof secret === 'string' && secret.length > 0
+      ? validateWebhookSecret(secret)
+      : null
+    let signFields = null
+    if (secretCheck && secretCheck.ok) {
+      const { timestamp: ts, sign } = computeFeishuSign(secretCheck.secret, Math.floor(Number(nowMs) / 1000))
+      signFields = { timestamp: ts, sign }
+    }
     return {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ msg_type: 'text', content: { text: summaryText } }),
+      body: JSON.stringify({ msg_type: 'text', content: { text: summaryText }, ...(signFields || {}) }),
     }
   }
 
@@ -287,6 +341,8 @@ export async function sendWebhookNotification(options = {}) {
     timeoutMs = DEFAULT_TIMEOUT_MS,
     fetchFn,
     allowLoopbackHttp = false,
+    secret = '',
+    nowMs = Date.now(),
   } = options && typeof options === 'object' ? options : {}
 
   let check
@@ -299,13 +355,39 @@ export async function sendWebhookNotification(options = {}) {
     return { ok: false, status: 0, host: '', error: check.error, timeout: false }
   }
 
+  const secretCheck = validateWebhookSecret(secret)
+  if (!secretCheck.ok) {
+    return { ok: false, status: 0, host: check.host, error: 'invalid-secret', timeout: false }
+  }
+  const safeSecret = secretCheck.secret
+  const tpl = WEBHOOK_TEMPLATES.includes(template) ? template : 'generic'
+
   let timer = null
   let timedOut = false
   try {
-    const payload = buildWebhookPayload({ template, kind, title, subtitle, body })
+    const payload = buildWebhookPayload({
+      template: tpl,
+      kind,
+      title,
+      subtitle,
+      body,
+      secret: tpl === 'feishu' ? safeSecret : '',
+      nowMs,
+    })
     const fetchImpl = typeof fetchFn === 'function' ? fetchFn : globalThis.fetch
     if (typeof fetchImpl !== 'function') {
       return { ok: false, status: 0, host: check.host, error: 'network-error', timeout: false }
+    }
+
+    // DingTalk signs via query params (timestamp + sign) on the webhook URL.
+    // Never expose the signed URL in results or errors; host stays check.host.
+    let fetchUrl = check.url
+    if (tpl === 'dingtalk' && safeSecret.length > 0) {
+      const u = new URL(check.url)
+      const { timestamp, sign } = computeDingtalkSign(safeSecret, nowMs)
+      u.searchParams.set('timestamp', timestamp)
+      u.searchParams.set('sign', sign)
+      fetchUrl = u.toString()
     }
 
     const parsedTimeout = Number(timeoutMs)
@@ -326,7 +408,7 @@ export async function sendWebhookNotification(options = {}) {
 
     let resp
     try {
-      const fetchPromise = Promise.resolve().then(() => fetchImpl(check.url, {
+      const fetchPromise = Promise.resolve().then(() => fetchImpl(fetchUrl, {
         method: payload.method,
         headers: payload.headers,
         body: payload.body,
@@ -348,6 +430,43 @@ export async function sendWebhookNotification(options = {}) {
 
     const status = Number(resp?.status || 0)
     const isOk = Boolean(resp && resp.ok)
+    if (isOk && (tpl === 'dingtalk' || tpl === 'wecom' || tpl === 'feishu') && typeof resp.text === 'function') {
+      let parsedBody = null
+      const textPromise = Promise.resolve().then(() => resp.text())
+      // Same guard as fetchPromise: a body read that rejects after the timeout wins
+      // the race must never surface as an UnhandledRejection in Node.
+      textPromise.catch(() => {})
+      let rawText = null
+      try {
+        rawText = await Promise.race([textPromise, timeoutPromise])
+      } catch {
+        rawText = null // body read error / stubbed mock: keep ok:true
+      }
+      if (timedOut || rawText === TIMEOUT) {
+        return { ok: false, status: 0, host: check.host, error: 'timeout', timeout: true }
+      }
+      try {
+        if (typeof rawText === 'string' && rawText.length > 0) {
+          parsedBody = JSON.parse(rawText.slice(0, 4096))
+        }
+      } catch {
+        parsedBody = null // non-JSON / read error: keep ok:true
+      }
+      if (parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)) {
+        if (tpl === 'dingtalk' || tpl === 'wecom') {
+          if (typeof parsedBody.errcode === 'number' && Number.isFinite(parsedBody.errcode) && parsedBody.errcode !== 0) {
+            return { ok: false, status, host: check.host, error: 'app-error-' + parsedBody.errcode, timeout: false }
+          }
+        } else if (tpl === 'feishu') {
+          if (typeof parsedBody.code === 'number' && Number.isFinite(parsedBody.code) && parsedBody.code !== 0) {
+            return { ok: false, status, host: check.host, error: 'app-error-' + parsedBody.code, timeout: false }
+          }
+          if (typeof parsedBody.StatusCode === 'number' && Number.isFinite(parsedBody.StatusCode) && parsedBody.StatusCode !== 0) {
+            return { ok: false, status, host: check.host, error: 'app-error-' + parsedBody.StatusCode, timeout: false }
+          }
+        }
+      }
+    }
     return {
       ok: isOk,
       status,

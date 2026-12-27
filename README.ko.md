@@ -103,6 +103,14 @@ DSH Desktop을 위해 만들어진, 언제 조용해야 할지 아는 Windows �
 - **Linux TTS 및 네이티브 선택기:** `spd-say` / `espeak-ng` / `espeak` 음성과 `zenity` / `kdialog` 오디오 선택기를 Freedesktop D-Bus 전달, fail-open DND와 함께 제공합니다.
 - **명시적 전달 채널:** `DSH_NOTIFICATION_CHANNEL`을 `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`으로 지정할 수 있습니다(아래 환경 변수 레퍼런스 참조).
 
+**0.7.2 하이라이트**
+
+- **DingTalk / Feishu Webhook 서명:** 선택형 `webhookSecret`(최대 512자, 제어 문자 불가)으로 DingTalk과 Feishu의 공식 HMAC-SHA256 서명을 지원합니다. 서명 시크릿 입력란은 해당 두 템플릿을 선택할 때만 표시되며, 시크릿은 내보내기·로그·진단 보고서에 절대 포함되지 않습니다(헬스 체크는 `, signed=yes`만 추가).
+- **HTTP 200 애플리케이션 오류 코드 감지:** Webhook이 HTTP 200을 반환해도 응답 본문에 서비스 오류 코드(Feishu, DingTalk, WeCom)가 있으면 실패로 처리하며, 응답 본문 읽기는 요청 타임아웃과 경합합니다.
+- **기록 Webhook 전달 상태 배지:** **기록 및 백업** 탭에서 각 기록 항목의 Webhook 전달 결과 배지(성공 / 실패 / 타임아웃)를 표시합니다.
+- **Showcase 스크린샷 새로고침:** 5개의 16:9 Showcase 카드(`01-hero-overview` ~ `05-history-crossplatform`)를 새로 고쳐 오래된 "원격 휴대폰 푸시 없음" 문구를 제거하고 8개 템플릿 서명 Webhook과 기록 배지를 강조했습니다.
+- **Host 모듈화 및 격리 tarball 검증:** `index.js`에서 동작 변경 없이 `gating-policy.js`, `toast-text.js`, `toast-script.js`를 추출했으며, 기여자는 `node tools/verify-tarball.mjs --build --clean`으로 발행 전 7개 항목 격리 검증을 실행할 수 있습니다.
+
 **0.7.1 하이라이트**
 
 - **4개 탭 설정 레이아웃:** **일반 및 알림**, **오디오 및 음성**, **조용한 시간 및 규칙**, **기록 및 백업**. 라이트/다크 표면 계층을 다듬었습니다.
@@ -121,7 +129,7 @@ DSH Desktop을 위해 만들어진, 언제 조용해야 할지 아는 Windows �
 **CLI 빠른 설치:**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.1
+dsh.cmd plugin add dsh-notification-focus@0.7.2
 ```
 
 **또는 DSH UI에서 설치:**
@@ -129,7 +137,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.1
 1. DSH에서 **플러그인 → 플러그인 추가**를 열고 다음을 입력합니다:
 
 ```
-dsh-notification-focus@0.7.1
+dsh-notification-focus@0.7.2
 ```
 
 > 버전을 반드시 고정하세요. DSH에 포함된 pnpm은 출시 후 최소 24시간의 유예 기간을 두므로, 방금 업데이트한 뒤 패키지 이름만 적으면 이전 버전이 설치될 수 있습니다. 설치 후 플러그인 페이지에서 버전을 확인하세요.

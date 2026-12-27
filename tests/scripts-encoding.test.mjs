@@ -73,7 +73,7 @@ test('预编译产物随包存在且非空', () => {
 })
 
 test('toast 脚本不再现场编译 C#（用户机器上的历史失败根因）', () => {
-  const src = readFileSync(join(root, 'index.js'), 'utf8')
+  const src = readFileSync(join(root, 'toast-script.js'), 'utf8')
   const start = src.indexOf('const TOAST_SCRIPT = `')
   const end = src.indexOf('const TOAST_SCRIPT_BASIC')
   assert.ok(start > 0 && end > start, '找不到 TOAST_SCRIPT 定义')

@@ -864,7 +864,7 @@ test('webhook UI: renders in rules tab with enable toggle, masked URL + show/hid
 })
 
 // ── 12. Stage A feature: Test Webhook POST + inline result + URL validation
-test('webhook test: POSTs { url, template } to /api/dsh-notify/webhook/test and shows inline status; non-HTTPS warns and is not saved', async () => {
+test('webhook test: POSTs { url, template, secret } to /api/dsh-notify/webhook/test and shows inline status; non-HTTPS warns and is not saved', async () => {
   const okMount = await mountSettings('panel', {
     config: { rev: 0, webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: 'bark', webhookTrigger: 'away' },
     webhookResponder: async () => jsonResponse({ ok: true, message: 'HTTP 200' }),
@@ -880,7 +880,7 @@ test('webhook test: POSTs { url, template } to /api/dsh-notify/webhook/test and 
     const call = fetchCalls.find((c) => c.method === 'POST' && c.url.includes('/api/dsh-notify/webhook/test'))
     assert.ok(call, '测试必须 POST /api/dsh-notify/webhook/test')
     assert.equal(call.url, '/api/dsh-notify/webhook/test')
-    assert.deepEqual(JSON.parse(call.body), { url: 'https://example.com/hook', template: 'bark' })
+    assert.deepEqual(JSON.parse(call.body), { url: 'https://example.com/hook', template: 'bark', secret: '' })
     const rulesAfter = findOne(after, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
     const status = findOne(rulesAfter, (h) => h.props && h.props.role === 'status' &&
       String(h.props.className || '').includes('dshnotify-inline-ok'))

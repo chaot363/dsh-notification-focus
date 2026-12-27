@@ -10,6 +10,7 @@ import { dirname, resolve, join } from 'node:path'
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
 const hostSrc = readFileSync(resolve(root, 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+const toastScriptSrc = readFileSync(resolve(root, 'toast-script.js'), 'utf8').replace(/\r\n/g, '\n')
 const clientSrc = readFileSync(resolve(root, 'client.js'), 'utf8').replace(/\r\n/g, '\n')
 const scriptPath = resolve(root, 'preview-sound.ps1')
 const scriptSrc = readFileSync(scriptPath, 'utf8')
@@ -45,7 +46,7 @@ test('preview script knows every sound choice and the silent option', () => {
 test('preview uses the same ms-winsoundevent source the toast body uses', () => {
   assert.ok(scriptSrc.includes('ms-winsoundevent:$Sound'))
   // toast XML 侧同样是 ms-winsoundevent:<name>，两边同源才叫"听到的就是会响的"
-  assert.ok(hostSrc.includes("ms-winsoundevent:' + [System.Security.SecurityElement]::Escape($audio)"), 'toast 音频属性必须转义后拼接（死角审查 P3-12）')
+  assert.ok(toastScriptSrc.includes("ms-winsoundevent:' + [System.Security.SecurityElement]::Escape($audio)"), 'toast 音频属性必须转义后拼接（死角审查 P3-12）')
 })
 
 test('preview script exit codes: 0 for None, 2 for an unknown sound', () => {

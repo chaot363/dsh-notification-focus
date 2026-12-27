@@ -103,6 +103,14 @@ Native Windows toasts for DSH Desktop that know when to stay quiet. Four event t
 - **Linux TTS & native picker:** `spd-say` / `espeak-ng` / `espeak` speech and `zenity` / `kdialog` audio picker, alongside Freedesktop D-Bus delivery and fail-open DND.
 - **Explicit delivery channel:** set `DSH_NOTIFICATION_CHANNEL` to `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web` (see the environment variables reference below).
 
+**0.7.2 highlights**
+
+- **DingTalk / Feishu Webhook signing:** optional `webhookSecret` (up to 512 characters, control characters rejected) adds official HMAC-SHA256 signing for DingTalk and Feishu; the signing-secret field is shown only for those two templates, and the secret is never exported, logged or included in diagnostic reports (health diagnostics only append `, signed=yes`).
+- **HTTP 200 application-level error detection:** Webhook responses that return HTTP 200 with a provider error code (Feishu, DingTalk, WeCom) are now detected as failures, and reading the response body is raced against the request timeout.
+- **History Webhook delivery badges:** the **History & Backup** tab shows a per-entry Webhook delivery status badge (delivered / failed / timeout).
+- **Refreshed showcase screenshots:** all five 16:9 showcase cards (`01-hero-overview` through `05-history-crossplatform`) were refreshed, removing the outdated "no remote phone push" wording and highlighting the 8-template signed Webhook and history badges.
+- **Modular Host and isolated tarball verifier:** `gating-policy.js`, `toast-text.js` and `toast-script.js` were extracted from `index.js` with zero behavior change, and contributors can run `node tools/verify-tarball.mjs --build --clean` for a 7-point pre-publish tarball verification.
+
 **0.7.1 highlights**
 
 - **Four-tab settings layout:** **General & Alerts**, **Audio & Voice**, **Quiet & Rules**, and **History & Backup**, with polished light/dark surface elevation.
@@ -121,7 +129,7 @@ Requirements: **DSH Desktop 0.3 / 0.4** (`>=0.3.0-rc.1`; 0.2.x is not supported 
 **Quick CLI Install:**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.1
+dsh.cmd plugin add dsh-notification-focus@0.7.2
 ```
 
 **Or install from the DSH UI:**
@@ -129,7 +137,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.1
 1. In DSH, open **Plugins → Add plugin** and enter:
 
 ```
-dsh-notification-focus@0.7.1
+dsh-notification-focus@0.7.2
 ```
 
 > Pin the version. DSH bundles pnpm with a 24-hour minimum release age, so a bare package name can resolve to an older release right after an update. Check the version on the plugin page after installing.
@@ -365,6 +373,14 @@ MIT (see the bundled `LICENSE`). Third-party licenses are in `THIRD_PARTY_NOTICE
 - **Linux 语音与原生选择器：** `spd-say` / `espeak-ng` / `espeak` 语音播报与 `zenity` / `kdialog` 音频选择器，配合 Freedesktop D-Bus 通知与 fail-open 免打扰探测。
 - **显式投递通道：** 可通过 `DSH_NOTIFICATION_CHANNEL` 指定 `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`（见下方环境变量参考）。
 
+**0.7.2 亮点**
+
+- **钉钉 / 飞书 Webhook 加签：** 可选 `webhookSecret`（最长 512 字符，禁止控制字符）为钉钉与飞书提供官方 HMAC-SHA256 加签；仅在选择这两种模板时显示加签密钥输入框，密钥绝不会被导出、写入日志或诊断报告（健康检查仅追加 `, signed=yes`）。
+- **HTTP 200 业务错误码检测：** Webhook 返回 HTTP 200 但响应体含服务商错误码（飞书、钉钉、企业微信）时会被判定为失败，且响应体读取会与请求超时竞速。
+- **历史记录 Webhook 投递状态徽章：** 「历史与备份」分区为每条记录显示 Webhook 投递结果徽章（成功 / 失败 / 超时）。
+- **Showcase 展示图焕新：** 五张 16:9 展示图（`01-hero-overview` 至 `05-history-crossplatform`）全部更新，移除过时的「无远程手机推送」表述，突出 8 模板加签 Webhook 与历史徽章。
+- **Host 模块化与隔离 tarball 验收：** 从 `index.js` 零行为变更地拆出 `gating-policy.js`、`toast-text.js` 与 `toast-script.js`；贡献者可运行 `node tools/verify-tarball.mjs --build --clean` 完成 7 项发布前隔离验收。
+
 **0.7.1 亮点**
 
 - **四分区设置页：** **通用与提醒（General & Alerts）**、**音频与语音（Audio & Voice）**、**静默与规则（Quiet & Rules）**、**历史与备份（History & Backup）**，浅色/深色表面层次更精致。
@@ -383,7 +399,7 @@ MIT (see the bundled `LICENSE`). Third-party licenses are in `THIRD_PARTY_NOTICE
 **命令行快速安装：**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.1
+dsh.cmd plugin add dsh-notification-focus@0.7.2
 ```
 
 **或在 DSH 界面安装：**
@@ -391,7 +407,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.1
 1. 在 DSH 打开 **插件 → 添加插件**，输入：
 
 ```
-dsh-notification-focus@0.7.1
+dsh-notification-focus@0.7.2
 ```
 
 > 请带上版本号。DSH 内置的 pnpm 有 24 小时最短发布年龄限制，刚发版后只写包名可能解析到旧版本。装完在插件页确认版本号。

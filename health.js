@@ -621,7 +621,8 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
   if (settingsSummary?.webhookEnabled === true) {
     const safeTemplate = WEBHOOK_TEMPLATES.includes(settingsSummary.webhookTemplate) ? settingsSummary.webhookTemplate : 'generic'
     const safeTrigger = WEBHOOK_TRIGGERS.includes(settingsSummary.webhookTrigger) ? settingsSummary.webhookTrigger : 'away'
-    put('webhook', 'on (template=' + safeTemplate + ', trigger=' + safeTrigger + ')')
+    const signedPart = settingsSummary.webhookSigned === true ? ', signed=yes' : ''
+    put('webhook', 'on (template=' + safeTemplate + ', trigger=' + safeTrigger + signedPart + ')')
   }
   if (settingsSummary?.notifySubagentErrors === true) {
     put('subagentErrors', 'on')

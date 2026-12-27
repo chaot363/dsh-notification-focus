@@ -10,7 +10,10 @@ const here = dirname(fileURLToPath(import.meta.url))
 const storePath = resolve(here, '..', 'state-store.js')
 const mod = await import('file://' + storePath.replace(/\\/g, '/'))
 
-const { createStateStore, mergeDefaults, validateState, resolveDefaultPath, DEFAULT_STATE } = mod
+const {
+  createStateStore, mergeDefaults, validateState, resolveDefaultPath, DEFAULT_STATE,
+  exportConfigSnapshot, parseImportedConfig,
+} = mod
 const TARGET = path.resolve('/virtual-store', 'dsh-notification', 'settings.json')
 
 // 内存 fs 替身：记录操作顺序，绝不碰真实磁盘。
@@ -291,4 +294,117 @@ test('snoozeUntil 是绝对时间戳：真实静音保留，超 30 天或非安�
   assert.equal(validateState({ snoozeUntil: now + 31 * 864e5 }, now).snoozeUntil, undefined)
   assert.equal(validateState({ snoozeUntil: 1e300 }, now).snoozeUntil, undefined)
   assert.equal(validateState({ snoozeUntil: -1 }, now).snoozeUntil, undefined)
+})
+
+// 14. 0.7.2：webhookSecret 白名单/默认/保存/清空/非法值丢弃
+test('0.7.2: webhookSecret defaults to empty and validates length/control chars', async () => {
+  assert.equal(DEFAULT_STATE.webhookSecret, '')
+  assert.equal(mergeDefaults({}).webhookSecret, '')
+
+  // '' is valid (clear) and safe strings round-trip exactly (no trimming).
+  assert.equal(validateState({ webhookSecret: '' }).webhookSecret, '')
+  assert.equal(validateState({ webhookSecret: 'my-secret-key' }).webhookSecret, 'my-secret-key')
+  assert.equal(validateState({ webhookSecret: '  keep spaces  ' }).webhookSecret, '  keep spaces  ')
+  const max = 'k'.repeat(512)
+  assert.equal(validateState({ webhookSecret: max }).webhookSecret, max)
+
+  // Invalid values are dropped (never persisted, fall back to default '').
+  for (const bad of ['k'.repeat(513), 'bad\u0000key', 'bad\u001fkey', 'bad\u007fkey', 'line\nbreak', 'cr\rkey', 42, null, true, {}, []]) {
+    assert.equal(validateState({ webhookSecret: bad }).webhookSecret, undefined, 'dropped: ' + JSON.stringify(bad))
+    assert.equal(mergeDefaults({ webhookSecret: bad }).webhookSecret, '')
+  }
+
+  const fs = createMemFs()
+  const store = createStateStore({ fs, path, filePath: TARGET, now: () => 1000 })
+  assert.equal(await store.save({ webhookSecret: 'secret-1' }), true)
+  assert.equal(JSON.parse(fs.files.get(TARGET)).webhookSecret, 'secret-1')
+  assert.equal((await store.load()).webhookSecret, 'secret-1')
+  // Clear with ''.
+  assert.equal(await store.save({ webhookSecret: '' }), true)
+  const cleared = await store.load()
+  assert.equal(cleared.webhookSecret, '')
+  assert.ok('webhookSecret' in cleared, 'empty secret key is preserved explicitly')
+
+  // Invalid secret is never written to disk.
+  const fs2 = createMemFs()
+  const store2 = createStateStore({ fs: fs2, path, filePath: TARGET, now: () => 1000 })
+  assert.equal(await store2.save({ webhookSecret: 'bad\nsecret' }), true)
+  assert.equal(JSON.parse(fs2.files.get(TARGET)).webhookSecret, '')
+  assert.ok(!fs2.files.get(TARGET).includes('bad\\nsecret'))
+})
+
+test('0.7.2 security: exportConfigSnapshot strips webhookSecret', () => {
+  const secret = 'TOP_SECRET_SIGNING_KEY_9f8e7d'
+  const snap = exportConfigSnapshot({
+    enabled: true,
+    webhookEnabled: true,
+    webhookUrl: 'https://api.day.app/SECRET_DEVICE_KEY/push',
+    webhookSecret: secret,
+    webhookTemplate: 'dingtalk',
+    webhookTrigger: 'always',
+  }, { pluginVersion: '0.7.2', platform: 'win32' })
+  assert.ok(!('webhookSecret' in snap.settings), 'export must never contain webhookSecret')
+  assert.equal(snap.settings.webhookTemplate, 'dingtalk')
+  const json = JSON.stringify(snap)
+  assert.ok(!json.includes(secret), 'export JSON must not contain the signing secret')
+  assert.ok(!json.includes('SECRET_DEVICE_KEY'))
+
+  const defSnap = exportConfigSnapshot({}, { pluginVersion: '0.7.2' })
+  assert.ok(!('webhookSecret' in defSnap.settings))
+})
+
+test('0.7.2 security: parseImportedConfig strips webhookSecret and reports it in ignoredKeys', () => {
+  const attackerSecret = 'INJECTED_SECRET_bad123'
+
+  const wrapped = parseImportedConfig({
+    schema: 'dsh-notification-config',
+    schemaVersion: 1,
+    settings: {
+      enabled: false,
+      webhookSecret: attackerSecret,
+      webhookTemplate: 'feishu',
+      webhookTrigger: 'urgent',
+    },
+  }, { platform: 'win32' })
+  assert.equal(wrapped.ok, true)
+  assert.equal(wrapped.settings.enabled, false)
+  assert.ok(!('webhookSecret' in wrapped.settings), 'imported settings must never contain webhookSecret')
+  assert.equal(wrapped.settings.webhookTemplate, 'feishu')
+  assert.ok(!wrapped.appliedKeys.includes('webhookSecret'))
+  assert.ok(wrapped.ignoredKeys.includes('webhookSecret'), 'stripped secret must appear in ignoredKeys')
+  assert.ok(!JSON.stringify(wrapped).includes(attackerSecret))
+
+  const flat = parseImportedConfig({
+    enabled: true,
+    webhookSecret: attackerSecret,
+  }, { platform: 'win32' })
+  assert.equal(flat.ok, true)
+  assert.deepEqual(flat.settings, { enabled: true })
+  assert.deepEqual(flat.appliedKeys, ['enabled'])
+  assert.deepEqual(flat.ignoredKeys, ['webhookSecret'])
+  assert.ok(!JSON.stringify(flat).includes(attackerSecret))
+
+  // Only a secret → stripped to empty → empty-settings, still listed in ignoredKeys.
+  const only = parseImportedConfig({ webhookSecret: attackerSecret })
+  assert.equal(only.ok, false)
+  assert.equal(only.error, 'empty-settings')
+  assert.deepEqual(only.ignoredKeys, ['webhookSecret'])
+  assert.ok(!JSON.stringify(only).includes(attackerSecret))
+
+  // Export → import round-trip never carries the secret.
+  const snap = exportConfigSnapshot({
+    enabled: false,
+    webhookSecret: attackerSecret,
+    webhookEnabled: true,
+    webhookUrl: 'https://api.day.app/SECRET_DEVICE_KEY/push',
+    webhookTemplate: 'feishu',
+    webhookTrigger: 'always',
+  }, { platform: 'win32' })
+  const back = parseImportedConfig(JSON.stringify(snap), { platform: 'win32' })
+  assert.equal(back.ok, true)
+  assert.ok(!('webhookSecret' in back.settings))
+  assert.ok(!back.ignoredKeys.includes('webhookSecret'), 'absent in snapshot → not reported as ignored')
+  assert.ok(!JSON.stringify(back).includes(attackerSecret))
+  assert.equal(back.settings.webhookTemplate, 'feishu')
+  assert.equal(back.settings.webhookTrigger, 'always')
 })

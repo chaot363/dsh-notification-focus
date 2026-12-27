@@ -22,7 +22,9 @@ const TS_FUTURE_SLACK = 60 * 1000
 const SESSION_RE = /^[A-Za-z0-9_.:-]{1,200}$/
 // 投递结果（可选字段，向后兼容）：旧文件没有它，读出来就是 undefined。
 export const VALID_RESULTS = Object.freeze(['delivered', 'suppressed', 'failed', 'timeout'])
-const ALLOWED_KEYS = Object.freeze(['ts', 'kind', 'title', 'subtitle', 'sessionId', 'result'])
+// Webhook 投递结果（0.7.2+，可选字段，向后兼容）：只存离散状态，绝不存 URL/主机/错误体/密钥。
+export const VALID_WEBHOOK_RESULTS = Object.freeze(['sent', 'failed', 'timeout'])
+const ALLOWED_KEYS = Object.freeze(['ts', 'kind', 'title', 'subtitle', 'sessionId', 'result', 'webhookResult'])
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -80,6 +82,9 @@ function sanitizeItem(item, upperTs) {
   }
   if (typeof item.result === 'string' && VALID_RESULTS.includes(item.result)) {
     out.result = item.result
+  }
+  if (typeof item.webhookResult === 'string' && VALID_WEBHOOK_RESULTS.includes(item.webhookResult)) {
+    out.webhookResult = item.webhookResult
   }
   // 只输出白名单键，天然挡掉 token / apiKey / password / __proto__ 等。
   for (const k of Object.keys(out)) {
@@ -287,6 +292,31 @@ export function createHistoryStore(options = {}) {
     return job
   }
 
+  // 补录 Webhook 投递结果（可选字段，向后兼容）：只记录离散状态，
+  // 定位/落盘/readFailed 保护语义与 updateResult 完全一致，绝不 throw。
+  function updateWebhookResult(match, webhookResult) {
+    const ref = match && typeof match === 'object' ? match : {}
+    if (!Number.isInteger(ref.ts) || !VALID_KINDS.includes(ref.kind)) return Promise.resolve(false)
+    if (!VALID_WEBHOOK_RESULTS.includes(String(webhookResult))) return Promise.resolve(false)
+    const job = queue.then(async () => {
+      if (readFailed) {
+        await readFromDisk()
+        if (readFailed) return false
+      }
+      const matchSid = typeof ref.sessionId === 'string' && SESSION_RE.test(ref.sessionId) ? ref.sessionId : undefined
+      const idx = items.findIndex((it) => it.ts === ref.ts && it.kind === ref.kind
+        && (matchSid === undefined || it.sessionId === matchSid))
+      if (idx < 0) return false
+      const next = items.slice()
+      next[idx] = { ...next[idx], webhookResult }
+      const ok = await writeItems(next)
+      if (ok) items = next
+      return ok
+    })
+    queue = job.catch(() => true)
+    return job
+  }
+
   // 当前内存项的降序副本；外部修改返回值不会影响存储内部。
   // 展示侧同样过滤过期项（内存基线可能来自数天前的 load）。
   // 条目本身也浅拷贝：调用方改 it.title 之类的字段不能污染内部账本。
@@ -296,7 +326,7 @@ export function createHistoryStore(options = {}) {
   }
 
   return {
-    filePath: target, load, add, clear, list, updateResult,
+    filePath: target, load, add, clear, list, updateResult, updateWebhookResult,
     // 诊断用：最近一次读盘是否失败（损坏/被锁）。调用方据此把"空历史"与"读失败"分开显示。
     get readFailed() { return readFailed },
   }

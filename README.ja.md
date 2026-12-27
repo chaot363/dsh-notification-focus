@@ -103,6 +103,14 @@ DSH Desktop のための Windows ネイティブ通知。見ているときに�
 - **Linux の TTS とネイティブピッカー：** `spd-say` / `espeak-ng` / `espeak` の読み上げと `zenity` / `kdialog` の音声ピッカーを、Freedesktop D-Bus 配信と fail-open DND と組み合わせます。
 - **配信チャネルの明示指定：** `DSH_NOTIFICATION_CHANNEL` に `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web` を指定できます（下の環境変数リファレンス参照）。
 
+**0.7.2 ハイライト**
+
+- **DingTalk / Feishu Webhook 署名：** 任意の `webhookSecret`（最大 512 文字、制御文字不可）で DingTalk と Feishu の公式 HMAC-SHA256 署名に対応。署名シークレット欄は該当 2 テンプレート選択時のみ表示され、シークレットはエクスポート・ログ・診断レポートに一切含まれません（ヘルスチェックは `, signed=yes` のみ追記）。
+- **HTTP 200 のアプリケーションエラー検出：** Webhook が HTTP 200 を返しても本文にサービス側のエラーコード（Feishu / DingTalk / WeCom）が含まれる場合は失敗として扱い、本文の読み取りはリクエストのタイムアウトと競合させます。
+- **履歴の Webhook 配信ステータスバッジ：** 「履歴とバックアップ」タブに、各履歴エントリの Webhook 配信結果バッジ（成功 / 失敗 / タイムアウト）を表示します。
+- **Showcase スクリーンショット刷新：** 5 枚の 16:9 Showcase カード（`01-hero-overview` 〜 `05-history-crossplatform`）を刷新し、古い「リモート携帯電話へのプッシュなし」という文言を削除して、8 テンプレートの署名付き Webhook と履歴バッジを強調しました。
+- **Host のモジュール化と隔離 tarball 検証：** `index.js` から `gating-policy.js`、`toast-text.js`、`toast-script.js` を挙動を変えずに抽出し、`node tools/verify-tarball.mjs --build --clean` で公開前の 7 項目の隔離検証を実行できます。
+
 **0.7.1 ハイライト**
 
 - **4 タブの設定レイアウト：** **一般と通知**、**オーディオと音声**、**静音とルール**、**履歴とバックアップ**。ライト／ダークの面の階層も磨き上げました。
@@ -121,7 +129,7 @@ DSH Desktop のための Windows ネイティブ通知。見ているときに�
 **CLI での簡易インストール：**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.1
+dsh.cmd plugin add dsh-notification-focus@0.7.2
 ```
 
 **または DSH の UI から：**
@@ -129,7 +137,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.1
 1. DSH で**プラグイン → プラグインを追加**を開き、次を入力します：
 
 ```
-dsh-notification-focus@0.7.1
+dsh-notification-focus@0.7.2
 ```
 
 > バージョンを固定してください。DSH 同梱の pnpm は公開から 24 時間の最短経過時間を必要とするため、直後のアップデートでパッケージ名のみだと古い版が選ばれることがあります。インストール後にプラグインページでバージョンを確認してください。

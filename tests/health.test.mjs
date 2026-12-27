@@ -1033,3 +1033,73 @@ test('issue4: buildIssueUrl 标题随健康级别动态变化，正文顶部带�
   assert.equal(decodeURIComponent(enUrl.split('?title=')[1].split('&')[0]), '[Auto-diagnosis] Notification issue feedback')
   assert.ok(!CJK_RE.test(decodeURIComponent(enUrl.split('&body=')[1])), '英文 issue 正文不得残留 CJK')
 })
+
+// ── 0.7.2: webhook signing summary (signed=yes) must never leak the secret ──
+test('0.7.2: buildDiagnosticReport shows signed=yes only when webhookEnabled && webhookSigned, never leaks secret', () => {
+  const secret = 'TOP_SECRET_SIGNING_KEY_12345'
+  const base = {
+    health: { code: 'ok', level: 'ok', title: '' },
+    probe: { ...goodProbe },
+    psOk: true,
+    lastDelivery: null,
+  }
+
+  // Both flags true → signed=yes appended to the exact existing line shape.
+  const signed = buildDiagnosticReport({
+    ...base,
+    settingsSummary: {
+      webhookEnabled: true,
+      webhookTemplate: 'dingtalk',
+      webhookTrigger: 'always',
+      webhookSigned: true,
+      // Extra fields that a careless host might pass must never be rendered.
+      webhookSecret: secret,
+      webhookSecretLength: 987654,
+    },
+  })
+  const signedLines = signed.split('\n').filter((l) => l.startsWith('webhook:'))
+  assert.equal(signedLines.length, 1)
+  assert.equal(signedLines[0], 'webhook: on (template=dingtalk, trigger=always, signed=yes)')
+  assert.ok(!signed.includes(secret), 'report must never include the signing secret')
+  assert.ok(!signed.includes('987654'), 'report must never include the secret length')
+  const section = signed.split('== 插件设置与最近动作 ==')[1]
+  assert.ok(section.includes('webhook: on (template=dingtalk, trigger=always, signed=yes)'))
+
+  // webhookEnabled true but webhookSigned false/missing → exact 0.7.1 format.
+  for (const summary of [
+    { webhookEnabled: true, webhookTemplate: 'dingtalk', webhookTrigger: 'always' },
+    { webhookEnabled: true, webhookTemplate: 'dingtalk', webhookTrigger: 'always', webhookSigned: false },
+    { webhookEnabled: true, webhookTemplate: 'dingtalk', webhookTrigger: 'always', webhookSigned: 'yes' },
+    { webhookEnabled: true, webhookTemplate: 'dingtalk', webhookTrigger: 'always', webhookSigned: 1 },
+  ]) {
+    const text = buildDiagnosticReport({ ...base, settingsSummary: summary })
+    const lines = text.split('\n').filter((l) => l.startsWith('webhook:'))
+    assert.equal(lines.length, 1, JSON.stringify(summary))
+    assert.equal(lines[0], 'webhook: on (template=dingtalk, trigger=always)', JSON.stringify(summary))
+    assert.ok(!/signed=/.test(text))
+  }
+
+  // webhookSigned true but webhookEnabled not true → no webhook line at all.
+  for (const summary of [
+    { webhookSigned: true, webhookTemplate: 'dingtalk', webhookTrigger: 'away' },
+    { webhookEnabled: false, webhookSigned: true, webhookTemplate: 'dingtalk', webhookTrigger: 'away' },
+    { webhookEnabled: 'true', webhookSigned: true },
+  ]) {
+    const text = buildDiagnosticReport({ ...base, settingsSummary: summary })
+    assert.ok(!/^webhook:/m.test(text), JSON.stringify(summary))
+    assert.ok(!/signed=yes/.test(text))
+  }
+
+  // Signed summary appears in every locale and the secret never leaks.
+  for (const locale of ['zh', 'en', 'zh-Hant', 'ja', 'ru', 'ko']) {
+    const text = buildDiagnosticReport({
+      ...base,
+      settingsSummary: {
+        webhookEnabled: true, webhookTemplate: 'feishu', webhookTrigger: 'away',
+        webhookSigned: true, webhookSecret: secret,
+      },
+    }, locale)
+    assert.ok(text.includes('webhook: on (template=feishu, trigger=away, signed=yes)'), 'locale=' + locale)
+    assert.ok(!text.includes(secret), 'locale=' + locale + ' leaked secret')
+  }
+})

@@ -6,7 +6,11 @@ import {
   WEBHOOK_TEMPLATES,
   WEBHOOK_TRIGGERS,
   MAX_WEBHOOK_URL_LEN,
+  MAX_WEBHOOK_SECRET_LEN,
   validateWebhookUrl,
+  validateWebhookSecret,
+  computeDingtalkSign,
+  computeFeishuSign,
   redactWebhookUrl,
   shouldSendWebhook,
   buildWebhookPayload,
@@ -855,4 +859,415 @@ test('createWebhookSender validates URLs through sendWebhookNotification', async
   })
   assert.equal(called, false)
   assert.equal(sender.pendingCount(), 0)
+})
+
+// ── 0.7.2: signing secrets + DingTalk/Feishu HMAC + app-level JSON errors ──
+
+test('0.7.2: validateWebhookSecret accepts empty/safe strings and rejects bad input', () => {
+  assert.equal(MAX_WEBHOOK_SECRET_LEN, 512)
+
+  assert.deepEqual(validateWebhookSecret(''), { ok: true, secret: '', error: '' })
+  // Exact string is preserved (never silently trimmed).
+  assert.deepEqual(validateWebhookSecret('  SecRET-with spaces  '), {
+    ok: true, secret: '  SecRET-with spaces  ', error: '',
+  })
+  const max = 's'.repeat(512)
+  assert.deepEqual(validateWebhookSecret(max), { ok: true, secret: max, error: '' })
+  assert.deepEqual(validateWebhookSecret('密钥🔑-unicode'), { ok: true, secret: '密钥🔑-unicode', error: '' })
+
+  for (const raw of [undefined, null, 42, true, {}, [], () => {}]) {
+    assert.deepEqual(validateWebhookSecret(raw), { ok: false, secret: '', error: 'invalid-type' }, String(raw))
+  }
+  assert.deepEqual(validateWebhookSecret('s'.repeat(513)), { ok: false, secret: '', error: 'too-long' })
+  for (const bad of ['a\u0000b', 'a\u001fb', 'a\u007fb', 'line1\nline2', 'tab\there', 'cr\rhere']) {
+    assert.deepEqual(validateWebhookSecret(bad), { ok: false, secret: '', error: 'invalid-characters' }, JSON.stringify(bad))
+  }
+})
+
+test('0.7.2: computeDingtalkSign matches the official HMAC-SHA256 vector', () => {
+  const secret = 'SECtest-secret-123'
+  const out = computeDingtalkSign(secret, 1700000000123)
+  assert.deepEqual(out, {
+    timestamp: '1700000000123',
+    sign: 'UpkgH+UCstoUxQk66kLkq1VswGHbdr7Mxnd/Mhi+5Js=',
+  })
+  // Fractional milliseconds are floored into the timestamp string.
+  assert.deepEqual(computeDingtalkSign(secret, 1700000000123.987), out)
+})
+
+test('0.7.2: computeFeishuSign matches the official HMAC-SHA256 vector (key=stringToSign, data="")', () => {
+  const secret = 'SECtest-secret-123'
+  const out = computeFeishuSign(secret, 1700000000)
+  assert.deepEqual(out, {
+    timestamp: '1700000000',
+    sign: 'QoYX4FZW4G1EXK2I7ralnC+a8vFNj8k//bUsu4yvLR8=',
+  })
+  // Different secret proves the HMAC key is `${timestamp}\n${secret}`, not secret alone.
+  assert.deepEqual(computeFeishuSign('feishu-secret-abc', 1700000000), {
+    timestamp: '1700000000',
+    sign: 'BNrkOVH4bA8eR8idZQa7kA3h/NvtShFdUuNud4zr1mw=',
+  })
+  // Fractional seconds are floored.
+  assert.deepEqual(computeFeishuSign(secret, 1700000000.999), out)
+})
+
+test('0.7.2: buildWebhookPayload feishu signs only with a non-empty secret; other templates unchanged', () => {
+  const args = { kind: 'error', title: 'T', subtitle: 'S', body: 'B' }
+  const unsignedFeishu = buildWebhookPayload({ ...args, template: 'feishu', nowMs: 1700000000123 })
+  assert.equal(
+    unsignedFeishu.body,
+    JSON.stringify({ msg_type: 'text', content: { text: 'T\nS\nB' } }),
+    'unsigned feishu payload must stay byte-identical to 0.7.1',
+  )
+  const emptySecret = buildWebhookPayload({ ...args, template: 'feishu', secret: '', nowMs: 1700000000123 })
+  assert.equal(emptySecret.body, unsignedFeishu.body)
+  // Invalid secret is ignored here (sendWebhookNotification rejects it earlier).
+  const invalidSecret = buildWebhookPayload({ ...args, template: 'feishu', secret: 'bad\nkey', nowMs: 1700000000123 })
+  assert.equal(invalidSecret.body, unsignedFeishu.body)
+
+  const signed = buildWebhookPayload({
+    ...args, template: 'feishu', secret: 'SECtest-secret-123', nowMs: 1700000000123,
+  })
+  assert.deepEqual(signed.headers, { 'content-type': 'application/json' })
+  assert.equal(signed.method, 'POST')
+  assert.deepEqual(JSON.parse(signed.body), {
+    msg_type: 'text',
+    content: { text: 'T\nS\nB' },
+    timestamp: '1700000000',
+    sign: 'QoYX4FZW4G1EXK2I7ralnC+a8vFNj8k//bUsu4yvLR8=',
+  })
+  assert.deepEqual(Object.keys(JSON.parse(signed.body)), ['msg_type', 'content', 'timestamp', 'sign'])
+
+  // Non-feishu templates never embed signing fields in the body.
+  for (const template of ['dingtalk', 'wecom', 'slack', 'generic']) {
+    const base = buildWebhookPayload({ ...args, template, timestamp: 'fixed' })
+    const withSecret = buildWebhookPayload({
+      ...args, template, timestamp: 'fixed', secret: 'SECtest-secret-123', nowMs: 1700000000123,
+    })
+    assert.equal(withSecret.body, base.body, template + ' body must stay byte-identical')
+  }
+})
+
+test('0.7.2: sendWebhookNotification DingTalk signing appends query params and never leaks the secret', async () => {
+  const secret = 'SECtest-secret-123'
+  const calls = []
+  const res = await sendWebhookNotification({
+    url: 'https://oapi.dingtalk.com/robot/send?access_token=TOKEN123&foo=bar',
+    template: 'dingtalk',
+    kind: 'error',
+    title: 'Alert',
+    subtitle: 'Sub',
+    body: 'Body',
+    secret,
+    nowMs: 1700000000123,
+    fetchFn: async (url, init) => {
+      calls.push({ url, init })
+      return { ok: true, status: 200, text: async () => '{"errcode":0,"errmsg":"ok"}' }
+    },
+  })
+  assert.deepEqual(res, { ok: true, status: 200, host: 'oapi.dingtalk.com', error: '', timeout: false })
+  assert.equal(calls.length, 1)
+  const called = new URL(calls[0].url)
+  assert.equal(called.origin + called.pathname, 'https://oapi.dingtalk.com/robot/send')
+  assert.equal(called.searchParams.get('access_token'), 'TOKEN123', 'existing query params preserved')
+  assert.equal(called.searchParams.get('foo'), 'bar', 'existing query params preserved')
+  assert.equal(called.searchParams.get('timestamp'), '1700000000123')
+  assert.equal(called.searchParams.get('sign'), 'UpkgH+UCstoUxQk66kLkq1VswGHbdr7Mxnd/Mhi+5Js=')
+  // Payload body shape stays the same as 0.7.1 (signing lives in the URL).
+  assert.equal(calls[0].init.body, JSON.stringify({ msgtype: 'text', text: { content: 'Alert\nSub\nBody' } }))
+  assert.equal(calls[0].init.redirect, 'error')
+
+  const serialized = JSON.stringify(res)
+  for (const leak of [secret, 'TOKEN123', 'sign=', 'UpkgH+UCstoUxQk66kLkq1VswGHbdr7Mxnd/Mhi+5Js=', 'access_token', 'robot/send']) {
+    assert.ok(!serialized.includes(leak), `result leaked ${leak}`)
+  }
+})
+
+test('0.7.2: sendWebhookNotification DingTalk without secret leaves the URL untouched', async () => {
+  let calledUrl = ''
+  const res = await sendWebhookNotification({
+    url: 'https://oapi.dingtalk.com/robot/send?access_token=TOKEN123',
+    template: 'dingtalk',
+    title: 'T',
+    fetchFn: async (url) => {
+      calledUrl = url
+      return { ok: true, status: 200 }
+    },
+  })
+  assert.equal(res.ok, true)
+  assert.equal(calledUrl, 'https://oapi.dingtalk.com/robot/send?access_token=TOKEN123')
+})
+
+test('0.7.2: sendWebhookNotification Feishu signing embeds timestamp/sign in JSON body', async () => {
+  const secret = 'SECtest-secret-123'
+  const calls = []
+  const res = await sendWebhookNotification({
+    url: 'https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN-abc',
+    template: 'feishu',
+    kind: 'success',
+    title: 'Done',
+    subtitle: 'Sub',
+    body: 'Body',
+    secret,
+    nowMs: 1700000000123,
+    fetchFn: async (url, init) => {
+      calls.push({ url, init })
+      return { ok: true, status: 200, text: async () => '{"code":0,"msg":"success"}' }
+    },
+  })
+  assert.deepEqual(res, { ok: true, status: 200, host: 'open.feishu.cn', error: '', timeout: false })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, 'https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN-abc')
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    msg_type: 'text',
+    content: { text: 'Done\nSub\nBody' },
+    timestamp: '1700000000',
+    sign: 'QoYX4FZW4G1EXK2I7ralnC+a8vFNj8k//bUsu4yvLR8=',
+  })
+  const serialized = JSON.stringify(res)
+  for (const leak of [secret, 'TOKEN-abc', 'hook/v2', 'sign']) {
+    assert.ok(!serialized.includes(leak), `result leaked ${leak}`)
+  }
+})
+
+test('0.7.2: sendWebhookNotification rejects invalid secrets before fetching', async () => {
+  let called = 0
+  const fetchFn = async () => {
+    called++
+    return { ok: true, status: 200 }
+  }
+  for (const secret of [
+    'bad\u0000secret',
+    'bad\nsecret',
+    'bad\u007fsecret',
+    's'.repeat(513),
+    null,
+    42,
+    {},
+  ]) {
+    const res = await sendWebhookNotification({ url: 'https://example.com/hook', secret, fetchFn })
+    assert.deepEqual(res, {
+      ok: false,
+      status: 0,
+      host: 'example.com',
+      error: 'invalid-secret',
+      timeout: false,
+    }, 'secret=' + JSON.stringify(secret))
+    const serialized = JSON.stringify(res)
+    assert.ok(!serialized.includes('bad') && !serialized.includes('ssss'))
+  }
+  assert.equal(called, 0)
+
+  // URL validation still runs first (host stays '' for invalid URLs).
+  const badUrl = await sendWebhookNotification({
+    url: 'http://example.com/hook',
+    secret: 'bad\nsecret',
+    fetchFn,
+  })
+  assert.deepEqual(badUrl, { ok: false, status: 0, host: '', error: 'https-required', timeout: false })
+  assert.equal(called, 0)
+})
+
+test('0.7.2: HTTP 200 application-level JSON errors are detected for DingTalk and WeCom', async () => {
+  for (const [template, errcode] of [['dingtalk', 310000], ['wecom', 93000]]) {
+    for (const body of [
+      { errcode, errmsg: 'sign not match; token=TOPSECRET' },
+      JSON.stringify({ errcode, errmsg: 'internal failure' }),
+    ]) {
+      const res = await sendWebhookNotification({
+        url: 'https://example.com/hook?token=TOPSECRET',
+        template,
+        title: 'T',
+        fetchFn: async () => ({
+          ok: true,
+          status: 200,
+          text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+        }),
+      })
+      assert.deepEqual(res, {
+        ok: false,
+        status: 200,
+        host: 'example.com',
+        error: 'app-error-' + errcode,
+        timeout: false,
+      }, `${template} ${errcode}`)
+      assert.ok(!JSON.stringify(res).includes('TOPSECRET'), 'never leak URL token or error body')
+    }
+  }
+})
+
+test('0.7.2: HTTP 200 application-level JSON errors are detected for Feishu code and StatusCode', async () => {
+  for (const payload of [
+    { code: 19021, msg: 'sign match fail' },
+    { StatusCode: 19021, StatusMessage: 'sign match fail' },
+    { code: 0, StatusCode: 19021, msg: 'mixed' },
+  ]) {
+    const res = await sendWebhookNotification({
+      url: 'https://open.feishu.cn/open-apis/bot/v2/hook/SECRET',
+      template: 'feishu',
+      title: 'T',
+      fetchFn: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(payload) }),
+    })
+    assert.deepEqual(res, {
+      ok: false,
+      status: 200,
+      host: 'open.feishu.cn',
+      error: 'app-error-19021',
+      timeout: false,
+    }, JSON.stringify(payload))
+    assert.ok(!JSON.stringify(res).includes('SECRET'))
+  }
+  // code has priority over StatusCode when non-zero.
+  const both = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    template: 'feishu',
+    fetchFn: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ code: 11111, StatusCode: 22222 }),
+    }),
+  })
+  assert.equal(both.error, 'app-error-11111')
+  assert.equal(both.ok, false)
+})
+
+test('0.7.2: HTTP 200 success / non-JSON / missing-or-throwing text() stay ok:true', async () => {
+  for (const template of ['dingtalk', 'wecom', 'feishu']) {
+    const successBodies = template === 'feishu'
+      ? ['{"code":0,"msg":"success"}', '{"StatusCode":0}', 'not json at all', '', '{"code":0,"extra":'] // last is truncated JSON
+      : ['{"errcode":0,"errmsg":"ok"}', 'not json at all', '', '{"errcode":0']
+    for (const body of successBodies) {
+      const res = await sendWebhookNotification({
+        url: 'https://example.com/hook',
+        template,
+        fetchFn: async () => ({ ok: true, status: 200, text: async () => body }),
+      })
+      assert.deepEqual(res, { ok: true, status: 200, host: 'example.com', error: '', timeout: false }, template + ' body=' + body)
+    }
+  }
+
+  // Mock without .text() (legacy stubs) stays ok:true.
+  const noText = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    template: 'dingtalk',
+    fetchFn: async () => ({ ok: true, status: 200 }),
+  })
+  assert.deepEqual(noText, { ok: true, status: 200, host: 'example.com', error: '', timeout: false })
+
+  // .text() that rejects is ignored.
+  const throwingText = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    template: 'feishu',
+    fetchFn: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => { throw new Error('body stream broke') },
+    }),
+  })
+  assert.deepEqual(throwingText, { ok: true, status: 200, host: 'example.com', error: '', timeout: false })
+
+  // Response bodies are bounded to the first 4096 chars before JSON.parse.
+  const padded = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    template: 'dingtalk',
+    fetchFn: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ pad: 'x'.repeat(5000), errcode: 310000 }),
+    }),
+  })
+  assert.equal(padded.ok, true, 'truncated JSON past 4096 chars is ignored')
+
+  // App-error fields only apply to dingtalk/wecom/feishu, never generic/other templates.
+  for (const template of ['generic', 'slack', 'bark', 'discord', 'ntfy']) {
+    let textCalled = 0
+    const other = await sendWebhookNotification({
+      url: 'https://example.com/hook',
+      template,
+      fetchFn: async () => ({
+        ok: true,
+        status: 200,
+        text: async () => {
+          textCalled++
+          return JSON.stringify({ errcode: 310000, code: 19021 })
+        },
+      }),
+    })
+    assert.equal(other.ok, true, template)
+    assert.equal(textCalled, 0, template + ' must not consume the response body')
+  }
+
+  // Non-2xx still maps to http-<status>.
+  let textCalledOnError = 0
+  const httpErr = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    template: 'dingtalk',
+    fetchFn: async () => ({
+      ok: false,
+      status: 500,
+      text: async () => {
+        textCalledOnError++
+        return JSON.stringify({ errcode: 310000 })
+      },
+    }),
+  })
+  assert.deepEqual(httpErr, { ok: false, status: 500, host: 'example.com', error: 'http-500', timeout: false })
+  assert.equal(textCalledOnError, 0)
+})
+
+test('0.7.2: hanging resp.text() on HTTP 200 is bounded by timeoutMs (dingtalk/wecom/feishu)', async () => {
+  const unhandled = []
+  const onUnhandled = (reason) => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    for (const template of ['dingtalk', 'wecom', 'feishu']) {
+      let aborted = false
+      const started = Date.now()
+      const res = await sendWebhookNotification({
+        url: 'https://example.com/hook?token=TOPSECRET',
+        template,
+        title: 'T',
+        secret: template === 'wecom' ? '' : 'SECtest-secret-123',
+        timeoutMs: 25,
+        fetchFn: (url, init) => {
+          // Ref'd keepalive cleared on abort so Node 20/22/24 stay alive long enough
+          // for the (unref'd) timeout timer to win the race.
+          const keepalive = setTimeout(() => {}, 5000)
+          init.signal.addEventListener('abort', () => {
+            clearTimeout(keepalive)
+            aborted = true
+          })
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            // 200 headers arrived, but the body stream stalls; the late rejection
+            // after the timeout fires proves zero UnhandledRejection.
+            text: () => new Promise((resolve, reject) => {
+              const bodyTimer = setTimeout(() => reject(new Error('late body failure after timeout')), 40)
+              init.signal.addEventListener('abort', () => {
+                clearTimeout(bodyTimer)
+                setTimeout(() => reject(new Error('late body AbortError')), 20)
+              })
+            }),
+          })
+        },
+      })
+      assert.deepEqual(res, {
+        ok: false,
+        status: 0,
+        host: 'example.com',
+        error: 'timeout',
+        timeout: true,
+      }, template)
+      assert.equal(aborted, true, template + ' must abort the request signal on timeout')
+      assert.ok(Date.now() - started < 2000, template + ' timeout should fire promptly')
+      assert.ok(!JSON.stringify(res).includes('TOPSECRET'))
+      assert.ok(!JSON.stringify(res).includes('SECtest-secret-123'))
+    }
+    // Wait past the late body rejections so any unhandled rejection would surface.
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    assert.deepEqual(unhandled, [])
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled)
+  }
 })

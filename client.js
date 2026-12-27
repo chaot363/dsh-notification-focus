@@ -163,6 +163,18 @@ const STRINGS_UI = {
     'ui.webhook.urlWarn': '地址必须以 https:// 开头，当前输入无效，未保存',
     'ui.webhook.show': '显示', 'ui.webhook.hide': '隐藏',
     'ui.webhook.testBtn': '测试 Webhook', 'ui.webhook.testOk': '测试成功：Webhook 已接受推送', 'ui.webhook.testFailed': '测试失败：请检查地址、网络或目标服务',
+    'ui.field.webhookSecret': 'Webhook 加签密钥',
+    'ui.webhook.secretTitle': '加签密钥（可选）',
+    'ui.webhook.secretDesc': '用于 {provider} HMAC-SHA256 加签；不会写入配置备份或诊断报告。',
+    'ui.webhook.secretPlaceholder': '填写加签密钥（留空不签名）',
+    'ui.webhook.secretAria': 'Webhook 加签密钥',
+    'ui.webhook.secretWarn': '密钥无效（最长 512 字符，不能包含控制字符），未保存',
+    'ui.history.webhookBadge.sent': 'Webhook ✓',
+    'ui.history.webhookBadge.failed': 'Webhook ×',
+    'ui.history.webhookBadge.timeout': 'Webhook 超时',
+    'ui.history.webhookTip.sent': 'Webhook 推送成功',
+    'ui.history.webhookTip.failed': 'Webhook 推送失败',
+    'ui.history.webhookTip.timeout': 'Webhook 推送超时',
   },
   en: {
     'ui.loading': 'Loading…',
@@ -289,6 +301,18 @@ const STRINGS_UI = {
     'ui.webhook.urlWarn': 'The URL must start with https://; the current value is invalid and was not saved',
     'ui.webhook.show': 'Show', 'ui.webhook.hide': 'Hide',
     'ui.webhook.testBtn': 'Test webhook', 'ui.webhook.testOk': 'Test succeeded: the webhook accepted the push', 'ui.webhook.testFailed': 'Test failed: check the URL, network, or target service',
+    'ui.field.webhookSecret': 'Webhook signing secret',
+    'ui.webhook.secretTitle': 'Signing secret (optional)',
+    'ui.webhook.secretDesc': 'Adds HMAC-SHA256 signing for {provider}; never included in JSON backups or diagnostics.',
+    'ui.webhook.secretPlaceholder': 'SEC… / signing secret (optional)',
+    'ui.webhook.secretAria': 'Webhook signing secret',
+    'ui.webhook.secretWarn': 'Invalid secret (max 512 chars, no control characters); not saved',
+    'ui.history.webhookBadge.sent': 'Webhook ✓',
+    'ui.history.webhookBadge.failed': 'Webhook ×',
+    'ui.history.webhookBadge.timeout': 'Webhook timeout',
+    'ui.history.webhookTip.sent': 'Webhook delivered',
+    'ui.history.webhookTip.failed': 'Webhook delivery failed',
+    'ui.history.webhookTip.timeout': 'Webhook delivery timed out',
   },
 }
 // P2 四语语言包（client 键）：键集与 zh/en 全等，th/tUi 链自然命中，先于下方解析代码生效。
@@ -615,6 +639,18 @@ Object.assign(STRINGS_UI, {
     "ui.webhook.testBtn": "測試 Webhook",
     "ui.webhook.testOk": "測試成功：Webhook 已接受推送",
     "ui.webhook.testFailed": "測試失敗：請檢查位址、網路或目標服務",
+    "ui.field.webhookSecret": "Webhook 加簽金鑰",
+    "ui.webhook.secretTitle": "加簽金鑰（可選）",
+    "ui.webhook.secretDesc": "用於 {provider} HMAC-SHA256 加簽；不會寫入設定備份或診斷報告。",
+    "ui.webhook.secretPlaceholder": "填寫加簽金鑰（留空不簽名）",
+    "ui.webhook.secretAria": "Webhook 加簽金鑰",
+    "ui.webhook.secretWarn": "金鑰無效（最長 512 字元，不可包含控制字元），未儲存",
+    "ui.history.webhookBadge.sent": "Webhook ✓",
+    "ui.history.webhookBadge.failed": "Webhook ×",
+    "ui.history.webhookBadge.timeout": "Webhook 逾時",
+    "ui.history.webhookTip.sent": "Webhook 推送成功",
+    "ui.history.webhookTip.failed": "Webhook 推送失敗",
+    "ui.history.webhookTip.timeout": "Webhook 推送逾時",
   },
   "ja": {
     "ui.loading": "読み込み中…",
@@ -938,6 +974,18 @@ Object.assign(STRINGS_UI, {
     "ui.webhook.testBtn": "Webhook をテスト",
     "ui.webhook.testOk": "テスト成功: Webhook がプッシュを受け付けました",
     "ui.webhook.testFailed": "テスト失敗: URL・ネットワーク・送信先サービスを確認してください",
+    "ui.field.webhookSecret": "Webhook 署名シークレット",
+    "ui.webhook.secretTitle": "署名シークレット（任意）",
+    "ui.webhook.secretDesc": "{provider} の HMAC-SHA256 署名に使用します。設定バックアップや診断レポートには含まれません。",
+    "ui.webhook.secretPlaceholder": "署名シークレットを入力（空欄で署名なし）",
+    "ui.webhook.secretAria": "Webhook 署名シークレット",
+    "ui.webhook.secretWarn": "シークレットが無効です（最大 512 文字、制御文字不可）。保存されませんでした",
+    "ui.history.webhookBadge.sent": "Webhook ✓",
+    "ui.history.webhookBadge.failed": "Webhook ×",
+    "ui.history.webhookBadge.timeout": "Webhook タイムアウト",
+    "ui.history.webhookTip.sent": "Webhook の送信に成功しました",
+    "ui.history.webhookTip.failed": "Webhook の送信に失敗しました",
+    "ui.history.webhookTip.timeout": "Webhook の送信がタイムアウトしました",
   },
   "ru": {
     "ui.loading": "Загрузка…",
@@ -1261,6 +1309,18 @@ Object.assign(STRINGS_UI, {
     "ui.webhook.testBtn": "Проверить Webhook",
     "ui.webhook.testOk": "Проверка успешна: webhook принял отправку",
     "ui.webhook.testFailed": "Проверка не удалась: проверьте URL, сеть или целевой сервис",
+    "ui.field.webhookSecret": "Секрет подписи Webhook",
+    "ui.webhook.secretTitle": "Секрет подписи (необязательно)",
+    "ui.webhook.secretDesc": "Добавляет подпись HMAC-SHA256 для {provider}; не включается в резервные копии и диагностику.",
+    "ui.webhook.secretPlaceholder": "Секрет подписи (пусто — без подписи)",
+    "ui.webhook.secretAria": "Секрет подписи Webhook",
+    "ui.webhook.secretWarn": "Недопустимый секрет (до 512 символов, без управляющих символов); не сохранено",
+    "ui.history.webhookBadge.sent": "Webhook ✓",
+    "ui.history.webhookBadge.failed": "Webhook ×",
+    "ui.history.webhookBadge.timeout": "Webhook таймаут",
+    "ui.history.webhookTip.sent": "Webhook доставлен",
+    "ui.history.webhookTip.failed": "Ошибка доставки Webhook",
+    "ui.history.webhookTip.timeout": "Превышено время ожидания Webhook",
   },
   "ko": {
     "ui.loading": "로딩 중…",
@@ -1584,6 +1644,18 @@ Object.assign(STRINGS_UI, {
     "ui.webhook.testBtn": "Webhook 테스트",
     "ui.webhook.testOk": "테스트 성공: Webhook이 푸시를 받아들였어요",
     "ui.webhook.testFailed": "테스트 실패: 주소, 네트워크 또는 대상 서비스를 확인해 주세요",
+    "ui.field.webhookSecret": "Webhook 서명 시크릿",
+    "ui.webhook.secretTitle": "서명 시크릿 (선택)",
+    "ui.webhook.secretDesc": "{provider} HMAC-SHA256 서명에 사용됩니다. 설정 백업과 진단 보고서에는 포함되지 않아요.",
+    "ui.webhook.secretPlaceholder": "서명 시크릿 입력 (비워 두면 서명 안 함)",
+    "ui.webhook.secretAria": "Webhook 서명 시크릿",
+    "ui.webhook.secretWarn": "시크릿이 올바르지 않아(최대 512자, 제어 문자 불가) 저장되지 않았어요",
+    "ui.history.webhookBadge.sent": "Webhook ✓",
+    "ui.history.webhookBadge.failed": "Webhook ×",
+    "ui.history.webhookBadge.timeout": "Webhook 시간 초과",
+    "ui.history.webhookTip.sent": "Webhook 전송 성공",
+    "ui.history.webhookTip.failed": "Webhook 전송 실패",
+    "ui.history.webhookTip.timeout": "Webhook 전송 시간 초과",
   },
 })
 const I18N_PACK_LANGS = [
@@ -1786,6 +1858,7 @@ const FIELD_LABELS = {
   get webhookUrl() { return tUi('ui.field.webhook') },
   get webhookTemplate() { return tUi('ui.field.webhook') },
   get webhookTrigger() { return tUi('ui.field.webhook') },
+  get webhookSecret() { return tUi('ui.field.webhookSecret') },
 }
 // 保存条「重试」按钮覆盖的错误码：只有这些可重发的保存错误才给出口（结构化 key，跟随语言切换）。
 const RETRYABLE_SAVE_ERRORS = ['ui.err.save', 'ui.err.savePersist', 'ui.err.custom', 'ui.err.customPersist', 'ui.err.muted', 'ui.err.mutedPersist']
@@ -2761,6 +2834,9 @@ function webhookTemplateLabel(v) {
 function webhookUrlValid(v) {
   return typeof v === 'string' && /^https:\/\/\S+/i.test(v.trim())
 }
+function webhookSecretValid(v) {
+  return typeof v === 'string' && v.length <= 512 && !/[\u0000-\u001f\u007f]/.test(v)
+}
 
 // macOS native sound names: keep the localized meaning alongside the native name;
 // win32/linux/unknown return the exact classic label unchanged.
@@ -2964,11 +3040,16 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
 /* 工具栏里的小按钮与搜索框同高，视觉基线对齐 */
 .dshnotify-toolbar .dshnotify-mini{height:32px}
 .dshnotify-check{width:18px;height:18px;accent-color:var(--dsw-alias-state-business-primary,#4176e6);cursor:pointer}
-.dshnotify-history{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto;scrollbar-width:thin}
+.dshnotify-history{display:flex;flex-direction:column;gap:6px;max-height:264px;overflow:auto;scrollbar-width:thin}
 /* 空态给一张圆角虚线卡片，避免一行灰字显得像坏了 */
 .dshnotify-history-empty{margin-top:4px;padding:12px;border:1px dashed var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08))}
-.dshnotify-hitem{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:6px;background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08));font-size:12px}
-.dshnotify-hitem>span{flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.45;font-variant-numeric:tabular-nums}
+.dshnotify-hitem{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:8px;border:.5px solid var(--dsw-alias-border-l3,rgba(0,0,0,.08));background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08));font-size:12px}
+.dshnotify-hmain{flex:1;min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:6px;line-height:1.45;font-variant-numeric:tabular-nums}
+.dshnotify-htext{min-width:0;overflow-wrap:anywhere}
+.dshnotify-whbadge{display:inline-flex;align-items:center;flex:none;height:18px;padding:0 6px;border-radius:999px;font-size:10.5px;line-height:16px;font-weight:400;letter-spacing:.01em;white-space:nowrap;border:.5px solid transparent;vertical-align:middle}
+.dshnotify-whbadge-sent{color:var(--dsw-alias-state-success-primary,#1a7f37);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#1a7f37) 12%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#1a7f37) 34%,transparent)}
+.dshnotify-whbadge-failed{color:var(--dsw-alias-state-error-primary,#c62828);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c62828) 12%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c62828) 34%,transparent)}
+.dshnotify-whbadge-timeout{color:var(--dsw-alias-state-warn-label,#b8860b);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 13%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 36%,transparent)}
 .dshnotify-hitem button{flex:none;white-space:nowrap;cursor:pointer;background:none;border:none;border-radius:4px;padding:2px 4px;color:var(--dsw-alias-state-business-primary,#4176e6)}
 .dshnotify-hitem button:hover{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 12%,transparent)}
 .dshnotify-risk{font-size:11px;line-height:16px;color:var(--dsw-alias-state-warn-primary,#b26a00);padding:4px 10px;border-left:3px solid var(--dsw-alias-state-warn-primary,#b26a00);border-radius:0 6px 6px 0;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 8%,transparent)}
@@ -3032,8 +3113,18 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
 .dshnotify-switch{flex:none;min-width:52px;height:28px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:14px;background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08));color:var(--dsw-alias-label-secondary,#61666b);font:inherit;font-size:12px;line-height:18px;font-weight:400;cursor:pointer;transition:background .15s ease,border-color .15s ease,color .15s ease}
 .dshnotify-switch[aria-checked="true"]{background:var(--dsw-alias-state-business-primary,#4176e6);border-color:transparent;color:var(--dsw-alias-label-primary-foreground,#fff)}
 .dshnotify-switch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:2px}
-.dshnotify-urlrow{display:flex;align-items:center;gap:8px;flex:1 1 260px;min-width:0;max-width:100%;justify-content:flex-end;flex-wrap:wrap}
-.dshnotify-urlrow input{flex:1 1 220px;min-width:0;width:auto}
+.dshnotify-urlrow{display:flex;align-items:center;gap:8px;flex:1 1 260px;min-width:0;max-width:100%;justify-content:flex-end;flex-wrap:nowrap}
+.dshnotify-urlrow input{flex:1 1 auto;min-width:0;width:auto}
+.dshnotify-webhook-field-row{flex-wrap:wrap;row-gap:8px}
+.dshnotify-webhook-field-row>div:first-child{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+.dshnotify-secretrow{display:flex;align-items:center;gap:8px;flex:1 1 260px;min-width:0;max-width:100%;flex-wrap:nowrap;justify-content:flex-end}
+.dshnotify-secretrow input{flex:1 1 auto;min-width:0;width:auto;font-variant-numeric:tabular-nums}
+.dshnotify-secretrow button{flex:none}
+.dshnotify-webhook-secret-row{padding-left:12px;border-left:2px solid color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 35%,var(--dsw-alias-border-l3,rgba(0,0,0,.08)))}
+.dshnotify-webhook-secret-row .dshnotify-rowtitle{font-size:13px;line-height:19px;font-weight:400;color:var(--dsw-alias-label-primary,#0f1115)}
+.dshnotify-webhook-secret-row .dshnotify-rowdesc{margin-top:3px;font-size:12px;line-height:17px;color:var(--dsw-alias-label-secondary,#61666b)}
+.dshnotify-secret-input[type="password"]{letter-spacing:.08em}
+.dshnotify-secret-input[type="text"]{font-family:ui-monospace,"Cascadia Mono","Consolas",monospace;font-size:12px;letter-spacing:0}
 .dshnotify-inline-ok{font-size:12px;line-height:18px;color:var(--dsw-alias-state-success-primary,#1a7f37)}
 .dshnotify-import-textarea{width:100%;min-height:96px;box-sizing:border-box;resize:vertical;padding:8px 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:12px;line-height:18px}
 .dshnotify-gh-link{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#81858c);text-decoration:none;width:fit-content}
@@ -3216,7 +3307,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
     // （深色 = --dsw-alias-bg-base #151517）上。保存条跟随入口表面，避免深色下出现偏亮横带。
     function SettingsView(props = {}) {
       const surface = props && props.surface === 'base' ? 'base' : 'panel'
-    const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, soundVolume: 100, choices: [], minDurationSec: 0, notifySubagentErrors: false, idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: true, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], voicesLoadFailed: false, customSounds: {}, historyEnabled: true, historyItems: [], historyReadFailed: false, settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', saveErrorKey: '', configLoadFailed: false, clearPending: false, autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', historySessionFilter: 'all', copiedHistoryKey: '', copiedHistoryFailed: false, pickingAudio: '', sectionOpen: {}, muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null, webPermission: null, activeTab: readSettingsTab(), importOpen: false, importText: '', importError: '', importing: false, webhookEnabled: false, webhookUrl: '', webhookTemplate: 'generic', webhookTrigger: 'away', webhookUrlVisible: false, webhookTestStatus: '', webhookTestFailed: false, webhookTesting: false })
+      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, soundVolume: 100, choices: [], minDurationSec: 0, notifySubagentErrors: false, idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: true, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], voicesLoadFailed: false, customSounds: {}, historyEnabled: true, historyItems: [], historyReadFailed: false, settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', saveErrorKey: '', configLoadFailed: false, clearPending: false, autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', historySessionFilter: 'all', copiedHistoryKey: '', copiedHistoryFailed: false, pickingAudio: '', sectionOpen: {}, muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null, webPermission: null, activeTab: readSettingsTab(), importOpen: false, importText: '', importError: '', importing: false, webhookEnabled: false, webhookUrl: '', webhookTemplate: 'generic', webhookTrigger: 'away', webhookUrlVisible: false, webhookSecret: '', webhookSecretVisible: false, webhookSecretWarn: false, webhookTestStatus: '', webhookTestFailed: false, webhookTesting: false })
       // WS-2：从 status 读取 channel/platform（缺省按 Windows 原生渲染，保证既有 Windows 初始渲染零变化）。
       const statusSnap = state && state.selfCheck && typeof state.selfCheck === 'object' ? state.selfCheck : null
       const uiPlatform = statusSnap && typeof statusSnap.platform === 'string' && statusSnap.platform ? statusSnap.platform : 'win32'
@@ -3417,6 +3508,8 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             webhookUrl: typeof d.webhookUrl === 'string' ? d.webhookUrl : '',
             webhookTemplate: normalizeWebhookTemplate(d.webhookTemplate),
             webhookTrigger: normalizeWebhookTrigger(d.webhookTrigger),
+            webhookSecret: typeof d.webhookSecret === 'string' ? d.webhookSecret : '',
+            webhookSecretWarn: typeof d.webhookSecret === 'string' && !webhookSecretValid(d.webhookSecret),
             // 🔔 免打扰列表随配置一起读回；合并式 setState 不能丢掉 voices/historyItems
             mutedSessions: Array.isArray(d.mutedSessions) ? d.mutedSessions : (Array.isArray(s.mutedSessions) ? s.mutedSessions : []),
             // B10：Host 最近一次读设置文件失败时会带可选字段 settingsLoadFailure → 显示常驻提示；
@@ -3583,6 +3676,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         webhookUrl: typeof s.webhookUrl === 'string' ? s.webhookUrl.trim() : '',
         webhookTemplate: normalizeWebhookTemplate(s.webhookTemplate),
         webhookTrigger: normalizeWebhookTrigger(s.webhookTrigger),
+        webhookSecret: typeof s.webhookSecret === 'string' ? s.webhookSecret : '',
       })
       const configSignature = (s) => JSON.stringify(configFields(s))
       // F15：取 POST 发出时的完整配置快照，作为 409 冲突边界（不能等 409 回执到达再取——请求 RTT 内
@@ -3640,6 +3734,8 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
           }
           // 0.7.1: non-empty non-HTTPS webhook URLs stay local with an inline warning and never enter a save diff.
           if (k === 'webhookUrl' && now.webhookUrl && !webhookUrlValid(now.webhookUrl)) continue
+          // 0.7.2: invalid signing secrets stay local with an inline warning and never enter a save diff.
+          if (k === 'webhookSecret' && !webhookSecretValid(now.webhookSecret)) continue
           if (JSON.stringify(now[k]) !== JSON.stringify(base[k])) changed[k] = now[k]
         }
         return changed
@@ -3803,6 +3899,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         s.graceSeconds, s.minDurationSec, s.alwaysNotify, s.clickEnabled, s.approvalButtons, s.approveEnabled, s.ttsEnabled,
         s.ttsVoice, s.customSounds, s.historyEnabled, s.mutedSessions, s.respectSystemDnd, s.language,
         s.notifySubagentErrors, s.webhookEnabled, s.webhookUrl, s.webhookTemplate, s.webhookTrigger,
+        s.webhookSecret,
       ]
       const sameAutoSaveFields = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
       React.useEffect(() => {
@@ -4138,6 +4235,9 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
                   webhookUrl: typeof cfg.webhookUrl === 'string' ? cfg.webhookUrl : '',
                   webhookTemplate: normalizeWebhookTemplate(cfg.webhookTemplate),
                   webhookTrigger: normalizeWebhookTrigger(cfg.webhookTrigger),
+                  webhookSecret: typeof cfg.webhookSecret === 'string' ? cfg.webhookSecret : s.webhookSecret,
+                  webhookSecretVisible: false,
+                  webhookSecretWarn: false,
                   language: nextLang,
                   mutedSessions: Array.isArray(cfg.mutedSessions) ? cfg.mutedSessions.slice() : [],
                   settingsLoadFailure: (cfg.settingsLoadFailure && typeof cfg.settingsLoadFailure.reason === 'string')
@@ -4243,7 +4343,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         refreshUiEffectiveLocale()
         setState(s => ({ ...s, language: v, openSelect: null, saved: false }))
       }
-      const chooseWebhookTemplate = (value) => setState(s => ({ ...s, webhookTemplate: normalizeWebhookTemplate(value), openSelect: null, webhookTestStatus: '', webhookTestFailed: false, saved: false }))
+      const chooseWebhookTemplate = (value) => setState(s => ({ ...s, webhookTemplate: normalizeWebhookTemplate(value), openSelect: null, webhookSecretVisible: false, webhookTestStatus: '', webhookTestFailed: false, saved: false }))
       const chooseWebhookTrigger = (value) => setState(s => ({ ...s, webhookTrigger: normalizeWebhookTrigger(value), openSelect: null, saved: false }))
       const commitSelect = (key, value) => {
         if (key === TTS_SELECT) chooseVoice(value)
@@ -4591,14 +4691,24 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       const webhookUrl = typeof state.webhookUrl === 'string' ? state.webhookUrl : ''
       const webhookUrlTrimmed = webhookUrl.trim()
       const webhookUrlInvalid = webhookUrlTrimmed.length > 0 && !webhookUrlValid(webhookUrlTrimmed)
+      const webhookTpl = normalizeWebhookTemplate(state.webhookTemplate)
+      const showWebhookSecret = webhookTpl === 'dingtalk' || webhookTpl === 'feishu'
+      const webhookSecretProvider = webhookTemplateLabel(webhookTpl)
+      const webhookSecret = typeof state.webhookSecret === 'string' ? state.webhookSecret : ''
       const testWebhook = () => {
         if (stateRef.current && stateRef.current.webhookTesting) return
         const s0 = stateRef.current || {}
+        const s0Template = normalizeWebhookTemplate(s0.webhookTemplate)
+        const s0ShowSecret = s0Template === 'dingtalk' || s0Template === 'feishu'
         setState(s => ({ ...s, webhookTesting: true, webhookTestStatus: '', webhookTestFailed: false }))
         void fetch(WEBHOOK_TEST_ROUTE, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ url: typeof s0.webhookUrl === 'string' ? s0.webhookUrl : '', template: normalizeWebhookTemplate(s0.webhookTemplate) }),
+          body: JSON.stringify({
+            url: typeof s0.webhookUrl === 'string' ? s0.webhookUrl : '',
+            template: s0Template,
+            secret: s0ShowSecret ? (typeof s0.webhookSecret === 'string' ? s0.webhookSecret : '') : '',
+          }),
         })
           .then(async (r) => {
             const d = await r.json().catch(() => ({}))
@@ -4648,7 +4758,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.triggerTitle')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.triggerDesc'))),
           selectControl(WEBHOOK_TRIGGER_SELECT, { label: tUi('ui.webhook.triggerTitle') })),
-        sectionIsOpen('webhook') && h('div', { className: 'dshnotify-row' },
+        sectionIsOpen('webhook') && h('div', { className: 'dshnotify-row dshnotify-webhook-field-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.urlTitle')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.urlDesc')),
@@ -4670,6 +4780,29 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
               'aria-pressed': state.webhookUrlVisible ? 'true' : 'false',
               onClick: () => setState(s => ({ ...s, webhookUrlVisible: !s.webhookUrlVisible })),
             }, state.webhookUrlVisible ? tUi('ui.webhook.hide') : tUi('ui.webhook.show')))),
+        sectionIsOpen('webhook') && (showWebhookSecret ? h('div', { className: 'dshnotify-row dshnotify-webhook-field-row dshnotify-webhook-secret-row' },
+          h('div', null,
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.secretTitle')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.secretDesc', { provider: webhookSecretProvider })),
+            state.webhookSecretWarn ? h('div', { className: 'dshnotify-inline-warn', role: 'alert' }, tUi('ui.webhook.secretWarn')) : null),
+          h('div', { className: 'dshnotify-secretrow' },
+            h('input', {
+              type: state.webhookSecretVisible ? 'text' : 'password',
+              className: 'dshnotify-select dshnotify-secret-input',
+              autoComplete: 'off', spellCheck: false, maxLength: 512,
+              'aria-label': tUi('ui.webhook.secretAria'),
+              placeholder: tUi('ui.webhook.secretPlaceholder'),
+              value: webhookSecret,
+              onChange: (e) => {
+                const v = e.target.value
+                setState(s => ({ ...s, webhookSecret: v, webhookSecretWarn: !webhookSecretValid(v), webhookTestStatus: '', webhookTestFailed: false, saved: false }))
+              },
+            }),
+            h('button', {
+              type: 'button', className: 'dshnotify-mini',
+              'aria-pressed': state.webhookSecretVisible ? 'true' : 'false',
+              onClick: () => setState(s => ({ ...s, webhookSecretVisible: !s.webhookSecretVisible })),
+            }, state.webhookSecretVisible ? tUi('ui.webhook.hide') : tUi('ui.webhook.show')))) : null),
         sectionIsOpen('webhook') && h('div', { className: 'dshnotify-row' },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
             h('button', {
@@ -5327,8 +5460,17 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
               const rowKey = (it.ts || 0) + '-' + i
               const isCopied = state.copiedHistoryKey === rowKey && !state.copiedHistoryFailed
               const isCopyFailed = state.copiedHistoryKey === rowKey && state.copiedHistoryFailed
+              const wh = it && it.webhookResult
+              const whValid = wh === 'sent' || wh === 'failed' || wh === 'timeout'
               return h('div', { className: 'dshnotify-hitem', key: rowKey },
-                h('span', null, when + ' · ' + text),
+                h('span', { className: 'dshnotify-hmain' },
+                  h('span', { className: 'dshnotify-htext' }, when + ' · ' + text),
+                  whValid ? h('span', {
+                    className: 'dshnotify-whbadge dshnotify-whbadge-' + wh,
+                    title: tUi('ui.history.webhookTip.' + wh),
+                    'aria-label': tUi('ui.history.webhookTip.' + wh),
+                    'data-webhook-result': wh,
+                  }, tUi('ui.history.webhookBadge.' + wh)) : null),
                 h('div', { className: 'dshnotify-hactions' },
                   h('button', {
                     type: 'button',
