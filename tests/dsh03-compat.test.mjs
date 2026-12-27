@@ -88,13 +88,18 @@ test('DSH 0.3 内核：路由显式 auth=required；旧内核不传 auth 字段'
 
 // 源码守卫：处理器里不许再直接调用旧 API（只有 gateRequest 内部允许）
 test('所有路由统一走 gateRequest，不再直接调用 connection.requestRejection', () => {
+  const ROUTES_SRC = readFileSync(resolve(here, '..', 'routes.js'), 'utf8').replace(/\r\n/g, '\n')
   assert.ok(!/const rejection = connection\.requestRejection/.test(HOST_SRC))
   assert.ok(HOST_SRC.includes('const gateRequest'))
-  const count = (HOST_SRC.match(/const rejection = gateRequest\(req\)/g) || []).length
-  const registers = (HOST_SRC.match(/ctx\.effect\(\(\) => routeRegister\(\{/g) || []).length
-  assert.ok(registers > 0, '找不到 webServer.register 调用')
-  // 每条本地路由都必须有 gateRequest；数量相等才能防「新增路由忘带围栏」的漏网
-  assert.equal(count, registers, '每个 webServer.register 都必须带 gateRequest 围栏，实际：' + count + '/' + registers)
+  const count = (ROUTES_SRC.match(/const rejection = gateRequest\(req\)/g) || []).length
+  const guardedRoutes = (ROUTES_SRC.match(/guarded\(\{/g) || []).length
+  const rawRegisters = (ROUTES_SRC.match(/ctx\.effect\(\(\) => routeRegister\(\{/g) || []).length
+  const routeLabels = (ROUTES_SRC.match(/\}, 'dsh-notification:/g) || []).length
+  assert.ok(guardedRoutes > 0, '找不到 webServer.register 调用')
+  // 每条本地路由都必须经同一个 guarded 包装器（内部唯一 gateRequest 围栏）注册
+  assert.equal(count, 1, 'gateRequest 围栏必须收敛到单一 guarded 包装器，实际：' + count)
+  assert.equal(rawRegisters, 1, '仅 guarded 包装器允许直接调用 routeRegister，实际：' + rawRegisters)
+  assert.equal(guardedRoutes, routeLabels, '所有路由注册都必须通过 guarded 包装器，实际：' + guardedRoutes + '/' + routeLabels)
   // 0.3 显式 auth 契约：wrapper 必须带 auth:'required'
   assert.ok(HOST_SRC.includes("auth: 'required'"), 'routeRegister 在 0.3 必须显式声明 auth=required')
 })

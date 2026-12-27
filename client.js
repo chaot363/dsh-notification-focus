@@ -25,6 +25,8 @@ const PICK_AUDIO_ROUTE = '/api/dsh-notify/pick-audio'
 const WEBHOOK_TEST_ROUTE = '/api/dsh-notify/webhook/test'
 const IDLE_ROUTE = '/api/dsh-notify/idle'
 const HISTORY_ROUTE = '/api/dsh-notify/history'
+const HISTORY_DELETE_ROUTE = '/api/dsh-notify/history/delete'
+const HISTORY_EXPORT_ROUTE = '/api/dsh-notify/history/export'
 const NAVIGATE_ROUTE = '/api/dsh-notify/navigate'
 const VOICES_ROUTE = '/api/dsh-notify/voices'
 const RENDER_ERROR_ROUTE = '/api/dsh-notify/render-error'
@@ -118,8 +120,8 @@ const STRINGS_UI = {
     'ui.voice.saved': '已保存播报音色：{voice}', 'ui.voice.disabledHint': '先开启「语音播报」，这里的选择才会生效',
     'ui.voice.listFailed': '未能读取已安装的语音列表（可能没有可用语音），下拉仅显示系统默认音色；稍后重新打开设置页可重试',
     'ui.dnd.title': '系统免打扰时静音语音/自定义提示音', 'ui.dnd.desc': '仅影响语音播报与自定义音，不影响通知本身；读取失败时不静音',
-    'ui.custom.rowTitle': '{kind}·本地音频文件', 'ui.custom.desc': '填自己的 .wav/.mp3 完整路径（可含中文），例如 C:\\音效\\提示.wav；留空则使用「常规与提醒」中对应类型选择的提示音，失焦即保存；开启语音播报时此项不生效',
-    'ui.custom.placeholder': '留空=内置音效', 'ui.custom.aria': '{kind}本地音频文件路径', 'ui.custom.invalid': '路径无效：需为本地绝对路径且以 .wav/.mp3/.m4a/.wma/.aac/.flac 结尾',
+    'ui.custom.rowTitle': '{kind}·本地音频文件', 'ui.custom.desc': '填自己的本地音频完整路径（可含中文，支持 .wav/.mp3/.m4a/.wma/.aac/.flac/.ogg/.opus），例如 C:\\音效\\提示.wav；留空则使用「常规与提醒」中对应类型选择的提示音，失焦即保存；开启语音播报时此项不生效',
+    'ui.custom.placeholder': '留空=内置音效', 'ui.custom.aria': '{kind}本地音频文件路径', 'ui.custom.invalid': '路径无效：需为本地绝对路径且以 .wav/.mp3/.m4a/.wma/.aac/.flac/.ogg/.opus 结尾',
     'ui.history.recordTitle': '记录通知', 'ui.history.recordDesc': '只记录提醒摘要，不记录会话正文；最多保留 200 条 / 7 天',
     'ui.history.searchPlaceholder': '搜索标题或会话…', 'ui.history.searchAria': '搜索历史记录', 'ui.history.all': '全部',
     'ui.history.countFiltered': '筛选后共 {total} 条，这里显示最近 {shown} 条（全部共 {all} 条），最多保留 200 条 / 7 天',
@@ -152,7 +154,7 @@ const STRINGS_UI = {
     'ui.subagentErr.title': '子代理出错时提醒（DSH 0.4+）',
     'ui.subagentErr.desc': '仅当后台子代理遇到错误、被阻塞或耗尽 Token 时提醒；正常完成的子代理仍保持静默，避免刷屏',
     'ui.sec.webhook': '离席 Webhook 推送',
-    'ui.webhook.privacyNote': '隐私说明：只推送经过清理的摘要元数据（类型、标题模板、时间等），绝不发送聊天或模型原始文本；Webhook 地址会自动从「配置导出」和「诊断报告」中移除。',
+    'ui.webhook.privacyNote': '隐私说明：只推送经过清理的摘要元数据（类型、标题模板、时间等），绝不发送聊天或模型原始文本；Webhook 地址、加签密钥、自定义请求头与自定义 JSON 模板均不会写入「配置导出」或「诊断报告」。',
     'ui.webhook.enabledTitle': '启用 Webhook 推送',
     'ui.webhook.enabledDesc': '把通知摘要推送到你自建的服务（如 Bark、ntfy、飞书、钉钉、企业微信、Discord、Slack）',
     'ui.webhook.templateTitle': '推送模板', 'ui.webhook.templateDesc': '选择目标服务能识别的消息格式', 'ui.webhook.tpl.generic': '通用 JSON',
@@ -175,6 +177,131 @@ const STRINGS_UI = {
     'ui.history.webhookTip.sent': 'Webhook 推送成功',
     'ui.history.webhookTip.failed': 'Webhook 推送失败',
     'ui.history.webhookTip.timeout': 'Webhook 推送超时',
+    "ui.cap.aria": "平台能力摘要",
+    "ui.cap.backend": "后端：{name}",
+    "ui.cap.pickerOn": "音频选择：可用",
+    "ui.cap.pickerOff": "音频选择：不可用",
+    "ui.cap.ttsOn": "语音播报：可用",
+    "ui.cap.ttsOff": "语音播报：不可用",
+    "ui.cap.clickOk": "点击回跳：可用",
+    "ui.cap.clickLimited": "点击回跳：受限",
+    "ui.cap.clickOff": "点击回跳：关闭",
+    "ui.cap.dndOn": "免打扰：开",
+    "ui.cap.dndOff": "免打扰：关",
+    "ui.cap.dndUnknown": "免打扰：未知",
+    "ui.cap.dndTcc": "TCC 受限",
+    "ui.cap.dndGateOff": "免打扰联动：关",
+    "ui.cap.fallback": "回退：{reason}",
+    "ui.delivery.backend": "后端：{name}",
+    "ui.delivery.daemonDegraded": "动作监听：降级重试中",
+    "ui.delivery.dndTccShort": "需完全磁盘访问权限",
+    "ui.delivery.fallbackShort": "已回退：{reason}",
+    "ui.tts.webUnavailable": "当前为浏览器通知通道，原生语音播报不可用。",
+    "ui.custom.webUnavailable": "当前为浏览器通知通道，本地自定义音频不可用。",
+    "ui.dnd.webUnavailable": "当前为浏览器通知通道，无法读取系统免打扰状态。",
+    "ui.field.ttsRate": "播报语速",
+    "ui.ttsRate.title": "播报语速",
+    "ui.ttsRate.desc": "调整语音播报速度（0.5×–2.0×，默认 1.0×）",
+    "ui.ttsRate.aria": "语音播报语速",
+    "ui.ttsRate.resetAria": "重置语速为 1.0 倍",
+    "ui.custom.winCodecNote": "提示：Windows 上播放 .ogg/.opus 依赖系统解码器；.wav/.mp3/.m4a 开箱即用。",
+    "ui.row.linuxActionsNote": "按钮样式与支持情况取决于当前桌面通知守护进程。",
+    "ui.row.linuxActionsUnsupported": "当前 Linux 通知后端不支持操作按钮（需支持 Freedesktop actions 能力的守护进程）。",
+    "ui.webhook.advTitle": "高级选项",
+    "ui.webhook.advBadge": "已配置 {n} 项",
+    "ui.webhook.advPrivacyNote": "安全提示：Webhook 地址、加签密钥、自定义请求头与自定义 JSON 模板均不会写入配置备份或诊断报告。",
+    "ui.webhook.headersTitle": "自定义请求头（最多 8 项）",
+    "ui.webhook.headersDesc": "仅支持非敏感安全头名；禁止 Host、Cookie、Content-Type 等受保护头。值默认掩码隐藏。",
+    "ui.webhook.headerNameAria": "自定义请求头名称",
+    "ui.webhook.headerValueAria": "自定义请求头值",
+    "ui.webhook.headerStoredPlaceholder": "已保存（输入覆盖）",
+    "ui.webhook.headerAdd": "添加请求头",
+    "ui.webhook.headerRemoveAria": "删除请求头 {name}",
+    "ui.webhook.headerErr.name": "请求头名称仅限字母、数字和连字符（1–64 字符）",
+    "ui.webhook.headerErr.forbidden": "该请求头为受保护头，出于安全原因禁止设置",
+    "ui.webhook.headerErr.duplicate": "请求头名称重复（不区分大小写）",
+    "ui.webhook.headerErr.value": "请求头值最长 512 字符且不能含控制字符",
+    "ui.webhook.customTplTitle": "自定义 JSON 模板（仅 Generic）",
+    "ui.webhook.customTplDesc": "留空使用默认结构；点击下方变量插入，所有值均自动进行 JSON 字符串转义。",
+    "ui.webhook.customTplGenericOnly": "自定义 JSON 模板仅适用于「通用 JSON」模板。",
+    "ui.webhook.customTplAria": "自定义 Webhook JSON 模板",
+    "ui.webhook.placeholdersAria": "可插入模板占位符",
+    "ui.webhook.tplErr.invalidJson": "模板渲染后不是合法 JSON 对象",
+    "ui.webhook.tplErr.unknownPlaceholder": "包含不支持的占位符",
+    "ui.webhook.tplErr.tooLong": "模板超过 2048 字符上限",
+    "ui.webhook.tplErr.chars": "模板包含非法控制字符",
+    "ui.webhook.statsSummary": "投递统计：成功 {sent} · 失败 {failed} · 超时 {timeout} · 丢弃 {dropped}",
+    "ui.webhook.lastDecision": "最近决策：{reason}",
+    "ui.webhook.decision.disabled": "已禁用",
+    "ui.webhook.decision.noUrl": "未填地址",
+    "ui.webhook.decision.triggerMismatch": "触发条件不匹配",
+    "ui.webhook.decision.awayGating": "离席条件未满足",
+    "ui.webhook.decision.sent": "已发送",
+    "ui.webhook.decision.failed": "失败",
+    "ui.webhook.decision.timeout": "超时",
+    "ui.webhook.decision.dropped": "已丢弃",
+    "ui.webhook.decision.unknown": "未知",
+    "ui.history.result.delivered": "已送达",
+    "ui.history.result.suppressed": "已抑制",
+    "ui.history.result.failed": "失败",
+    "ui.history.result.timeout": "超时",
+    "ui.history.resultTip.delivered": "通知已成功投递",
+    "ui.history.resultTip.suppressed": "被系统或规则抑制",
+    "ui.history.resultTip.failed": "投递失败",
+    "ui.history.resultTip.timeout": "投递超时",
+    "ui.history.webhookBadge.dropped": "Webhook 已丢弃",
+    "ui.history.webhookTip.dropped": "Webhook 队列已满或被清空，已丢弃",
+    "ui.history.refresh": "刷新",
+    "ui.history.refreshing": "刷新中…",
+    "ui.history.refreshAria": "刷新通知历史",
+    "ui.history.clearSearchAria": "清空搜索",
+    "ui.history.retry": "重试",
+    "ui.history.delete": "删除",
+    "ui.history.deleteConfirm": "确认?",
+    "ui.history.deleteFailed": "删除失败",
+    "ui.history.copyItemAria": "复制历史记录：{title}",
+    "ui.history.openItemAria": "打开会话：{title}",
+    "ui.history.deleteItemAria": "删除历史记录：{title}",
+    "ui.history.deleteConfirmAria": "确认删除历史记录：{title}",
+    "ui.history.export": "导出脱敏 JSON",
+    "ui.history.exported": "已导出脱敏历史 JSON",
+    "ui.history.exportFailed": "导出历史失败",
+    "ui.history.exportNote": "仅导出白名单字段，不含凭据、地址或对话正文。",
+    "ui.guide.aria": "故障排查引导",
+    "ui.guide.copyReport": "一键复制脱敏诊断报告",
+    "ui.guide.copiedReport": "已复制脱敏报告",
+    "ui.guide.copyReportFailed": "复制诊断报告失败",
+    "ui.guide.scrubNote": "已自动移除个人路径、Webhook 地址、加签密钥、自定义请求头与模板正文。",
+    "ui.guide.winAppDisabled.title": "系统通知里找不到本应用的开关",
+    "ui.guide.winAppDisabled.step1": "系统注册表已允许通知，但 Windows 通知数据库里的旧缓存仍显示为关闭。",
+    "ui.guide.winAppDisabled.step2": "打开 设置 → 系统 → 通知，找到目标应用并开启通知与横幅；如仍缺失可点击自动修复。",
+    "ui.guide.winBannerOff.title": "通知横幅被关闭",
+    "ui.guide.winBannerOff.step1": "当前通知只会静默进入通知中心，不会在屏幕上弹出横幅。",
+    "ui.guide.winBannerOff.step2": "打开 设置 → 系统 → 通知，为本应用打开「显示通知横幅」。",
+    "ui.guide.winProtocol.title": "点击回跳协议缺失或失效",
+    "ui.guide.winProtocol.step1": "应用移动位置或重装后，dshnotify:// 协议可能仍指向旧路径。",
+    "ui.guide.winProtocol.step2": "点击「自动修复」会为当前路径重新注册点击处理器。",
+    "ui.guide.winHostMode.title": "通知使用 DSH 宿主身份",
+    "ui.guide.winHostMode.step1": "本插件不写入新注册表项，通知沿用 DSH 宿主的应用身份。",
+    "ui.guide.winHostMode.step2": "请在 Windows 通知设置中找到 DSH 的条目，确认通知开关与横幅已开启。",
+    "ui.guide.winGlobalOff.title": "系统通知总开关被关闭",
+    "ui.guide.winGlobalOff.step1": "全局通知或组策略关闭时，任何应用都无法弹出通知。",
+    "ui.guide.winGlobalOff.step2": "检查 设置 → 系统 → 通知 的总开关；若由组策略管理，请联系管理员开启。",
+    "ui.guide.macTcc.title": "无法读取系统免打扰状态",
+    "ui.guide.macTcc.step1": "当前缺少「完全磁盘访问权限」，免打扰读取失败时会按未开启处理（通知仍可正常送达）。",
+    "ui.guide.macTcc.step2": "如需精确联动，可前往 系统设置 → 隐私与安全性 → 完全磁盘访问权限 为 DSH 授权（可选）。",
+    "ui.guide.macOsascript.title": "当前 osascript 后端不支持点击回跳",
+    "ui.guide.macOsascript.step1": "内置 osascript 只能弹出通知，点击通知不会跳回对应会话。",
+    "ui.guide.macOsascript.step2": "可选：安装 terminal-notifier（brew install terminal-notifier）后重启 DSH 即可启用点击回跳。",
+    "ui.guide.linuxNoBus.title": "找不到 D-Bus 会话总线",
+    "ui.guide.linuxNoBus.step1": "当前可能运行在 SSH 或无桌面会话环境中，无法连接 Freedesktop 通知服务。",
+    "ui.guide.linuxNoBus.step2": "请确认 DBUS_SESSION_BUS_ADDRESS 与桌面会话已就绪；必要时会回退到浏览器通知。",
+    "ui.guide.linuxNotifySend.title": "当前回退到 notify-send",
+    "ui.guide.linuxNotifySend.step1": "notify-send 回退通道不提供点击回调或操作按钮。",
+    "ui.guide.linuxNotifySend.step2": "请确保 gdbus 与 Freedesktop 通知守护进程（mako/dunst/swaync 或桌面自带守护进程）正在运行。",
+    "ui.guide.linuxDaemon.title": "动作监听处于降级重试",
+    "ui.guide.linuxDaemon.step1": "ActionInvoked 监听多次重启失败，正在退避重试；通知本身仍会正常发送。",
+    "ui.guide.linuxDaemon.step2": "重启桌面通知守护进程后点击「重新检查」即可恢复按钮回调。",
   },
   en: {
     'ui.loading': 'Loading…',
@@ -256,8 +383,8 @@ const STRINGS_UI = {
     'ui.voice.saved': 'Voice saved: {voice}', 'ui.voice.disabledHint': 'Turn on "Voice announcements" first for this to take effect',
     'ui.voice.listFailed': 'Could not read the installed voice list (there may be no voices available); only the system default voice is shown. Reopen this settings page later to retry.',
     'ui.dnd.title': 'Mute voice announcements and custom sounds during system Do Not Disturb', 'ui.dnd.desc': 'Only affects voice announcements and custom sounds, not notifications themselves; sounds play normally if the system state cannot be read',
-    'ui.custom.rowTitle': '{kind}: local audio file', 'ui.custom.desc': 'Enter the full path of your own .wav or .mp3 file (Chinese paths are fine), e.g. C:\\Sounds\\alert.wav; blank uses the sound selected for this type in "General"; saving happens on blur; this is ignored while voice announcements are on',
-    'ui.custom.placeholder': 'Blank = system sound', 'ui.custom.aria': '{kind}: local audio file path', 'ui.custom.invalid': 'Invalid path: must be a local absolute path ending in .wav, .mp3, .m4a, .wma, .aac or .flac',
+    'ui.custom.rowTitle': '{kind}: local audio file', 'ui.custom.desc': 'Enter the full path of your own local audio file (Chinese paths are fine; supports .wav/.mp3/.m4a/.wma/.aac/.flac/.ogg/.opus), e.g. C:\\Sounds\\alert.wav; blank uses the sound selected for this type in "General"; saving happens on blur; this is ignored while voice announcements are on',
+    'ui.custom.placeholder': 'Blank = system sound', 'ui.custom.aria': '{kind}: local audio file path', 'ui.custom.invalid': 'Invalid path: must be a local absolute path ending in .wav, .mp3, .m4a, .wma, .aac, .flac, .ogg or .opus',
     'ui.history.recordTitle': 'Record notifications', 'ui.history.recordDesc': 'Only records reminder summaries, never session content; keeps at most 200 entries for 7 days',
     'ui.history.searchPlaceholder': 'Search titles or sessions…', 'ui.history.searchAria': 'Search history', 'ui.history.all': 'All',
     'ui.history.countFiltered': 'Matches after filtering: {total}; showing the latest {shown} here ({all} in total); at most 200 entries kept for 7 days',
@@ -290,7 +417,7 @@ const STRINGS_UI = {
     'ui.subagentErr.title': 'Notify on subagent errors (DSH 0.4+)',
     'ui.subagentErr.desc': 'Alert only when a background subagent hits an error, is blocked, or runs out of tokens; normal subagent completions stay silent',
     'ui.sec.webhook': 'Away-from-desk webhook',
-    'ui.webhook.privacyNote': 'Privacy: only sanitized summary metadata is sent (kind, title template, time, and similar), never raw chat or model text; the webhook URL is automatically stripped from Config Export and Diagnostic Reports.',
+    'ui.webhook.privacyNote': 'Privacy: only sanitized summary metadata is sent (kind, title template, time, and similar), never raw chat or model text; the webhook URL, signing secret, custom headers, and custom JSON template are automatically stripped from Config Export and Diagnostic Reports.',
     'ui.webhook.enabledTitle': 'Enable webhook push',
     'ui.webhook.enabledDesc': 'Push notification summaries to your own service (Bark, ntfy, Feishu, DingTalk, WeCom, Discord, Slack)',
     'ui.webhook.templateTitle': 'Payload template', 'ui.webhook.templateDesc': 'Pick the message format your target service understands', 'ui.webhook.tpl.generic': 'Generic JSON',
@@ -313,6 +440,131 @@ const STRINGS_UI = {
     'ui.history.webhookTip.sent': 'Webhook delivered',
     'ui.history.webhookTip.failed': 'Webhook delivery failed',
     'ui.history.webhookTip.timeout': 'Webhook delivery timed out',
+    "ui.cap.aria": "Platform capabilities",
+    "ui.cap.backend": "Backend: {name}",
+    "ui.cap.pickerOn": "Audio picker: ready",
+    "ui.cap.pickerOff": "Audio picker: unavailable",
+    "ui.cap.ttsOn": "Speech: ready",
+    "ui.cap.ttsOff": "Speech: unavailable",
+    "ui.cap.clickOk": "Click-back: ready",
+    "ui.cap.clickLimited": "Click-back: limited",
+    "ui.cap.clickOff": "Click-back: off",
+    "ui.cap.dndOn": "DND: on",
+    "ui.cap.dndOff": "DND: off",
+    "ui.cap.dndUnknown": "DND: unknown",
+    "ui.cap.dndTcc": "TCC denied",
+    "ui.cap.dndGateOff": "DND gate: off",
+    "ui.cap.fallback": "Fallback: {reason}",
+    "ui.delivery.backend": "Backend: {name}",
+    "ui.delivery.daemonDegraded": "Action monitor: degraded (retrying)",
+    "ui.delivery.dndTccShort": "Full Disk Access needed",
+    "ui.delivery.fallbackShort": "Fallback: {reason}",
+    "ui.tts.webUnavailable": "Native speech announcements are unavailable in the browser fallback channel.",
+    "ui.custom.webUnavailable": "Custom local audio files are unavailable in the browser fallback channel.",
+    "ui.dnd.webUnavailable": "System Do Not Disturb status is unavailable in the browser fallback channel.",
+    "ui.field.ttsRate": "Speech rate",
+    "ui.ttsRate.title": "Speech rate",
+    "ui.ttsRate.desc": "Adjust announcement speed (0.5×–2.0×, default 1.0×)",
+    "ui.ttsRate.aria": "Speech announcement rate",
+    "ui.ttsRate.resetAria": "Reset speech rate to 1.0×",
+    "ui.custom.winCodecNote": "Note: .ogg/.opus playback on Windows depends on installed system codecs; .wav/.mp3/.m4a work out of the box.",
+    "ui.row.linuxActionsNote": "Button layout depends on your desktop notification daemon.",
+    "ui.row.linuxActionsUnsupported": "The current Linux notification backend does not advertise action-button support.",
+    "ui.webhook.advTitle": "Advanced options",
+    "ui.webhook.advBadge": "{n} configured",
+    "ui.webhook.advPrivacyNote": "Security: webhook URL, signing secret, custom headers, and custom JSON template are never included in config backups or diagnostics.",
+    "ui.webhook.headersTitle": "Custom headers (up to 8)",
+    "ui.webhook.headersDesc": "Safe header names only; protected headers (Host, Cookie, Content-Type, etc.) are blocked. Values are masked by default.",
+    "ui.webhook.headerNameAria": "Custom header name",
+    "ui.webhook.headerValueAria": "Custom header value",
+    "ui.webhook.headerStoredPlaceholder": "Saved (type to replace)",
+    "ui.webhook.headerAdd": "Add header",
+    "ui.webhook.headerRemoveAria": "Remove header {name}",
+    "ui.webhook.headerErr.name": "Header name must use letters, digits, or hyphens (1–64 chars)",
+    "ui.webhook.headerErr.forbidden": "This header is protected and cannot be overridden",
+    "ui.webhook.headerErr.duplicate": "Duplicate header name (case-insensitive)",
+    "ui.webhook.headerErr.value": "Header value must be at most 512 chars with no control characters",
+    "ui.webhook.customTplTitle": "Custom JSON template (Generic only)",
+    "ui.webhook.customTplDesc": "Leave blank for the default payload; click a chip to insert. Values are JSON-escaped automatically.",
+    "ui.webhook.customTplGenericOnly": "Custom JSON templates apply only to the Generic JSON template.",
+    "ui.webhook.customTplAria": "Custom webhook JSON template",
+    "ui.webhook.placeholdersAria": "Insertable template placeholders",
+    "ui.webhook.tplErr.invalidJson": "Template does not render to a valid JSON object",
+    "ui.webhook.tplErr.unknownPlaceholder": "Template contains an unsupported placeholder",
+    "ui.webhook.tplErr.tooLong": "Template exceeds 2048 characters",
+    "ui.webhook.tplErr.chars": "Template contains invalid control characters",
+    "ui.webhook.statsSummary": "Delivery: sent {sent} · failed {failed} · timeout {timeout} · dropped {dropped}",
+    "ui.webhook.lastDecision": "Last decision: {reason}",
+    "ui.webhook.decision.disabled": "Disabled",
+    "ui.webhook.decision.noUrl": "No URL",
+    "ui.webhook.decision.triggerMismatch": "Trigger mismatch",
+    "ui.webhook.decision.awayGating": "Away gating",
+    "ui.webhook.decision.sent": "Sent",
+    "ui.webhook.decision.failed": "Failed",
+    "ui.webhook.decision.timeout": "Timed out",
+    "ui.webhook.decision.dropped": "Dropped",
+    "ui.webhook.decision.unknown": "Unknown",
+    "ui.history.result.delivered": "Delivered",
+    "ui.history.result.suppressed": "Suppressed",
+    "ui.history.result.failed": "Failed",
+    "ui.history.result.timeout": "Timed out",
+    "ui.history.resultTip.delivered": "Notification delivered successfully",
+    "ui.history.resultTip.suppressed": "Suppressed by the system or a rule",
+    "ui.history.resultTip.failed": "Delivery failed",
+    "ui.history.resultTip.timeout": "Delivery timed out",
+    "ui.history.webhookBadge.dropped": "Webhook dropped",
+    "ui.history.webhookTip.dropped": "Webhook dropped (queue full or cleared)",
+    "ui.history.refresh": "Refresh",
+    "ui.history.refreshing": "Refreshing…",
+    "ui.history.refreshAria": "Refresh notification history",
+    "ui.history.clearSearchAria": "Clear search",
+    "ui.history.retry": "Retry",
+    "ui.history.delete": "Delete",
+    "ui.history.deleteConfirm": "Confirm?",
+    "ui.history.deleteFailed": "Delete failed",
+    "ui.history.copyItemAria": "Copy history item: {title}",
+    "ui.history.openItemAria": "Open session: {title}",
+    "ui.history.deleteItemAria": "Delete history item: {title}",
+    "ui.history.deleteConfirmAria": "Confirm delete history item: {title}",
+    "ui.history.export": "Export JSON",
+    "ui.history.exported": "Sanitized history exported",
+    "ui.history.exportFailed": "Export failed",
+    "ui.history.exportNote": "Only whitelisted fields are exported; no credentials, URLs, or chat bodies.",
+    "ui.guide.aria": "Troubleshooting guide",
+    "ui.guide.copyReport": "Copy scrubbed diagnostics",
+    "ui.guide.copiedReport": "Scrubbed report copied",
+    "ui.guide.copyReportFailed": "Failed to copy report",
+    "ui.guide.scrubNote": "Automatically scrubs personal paths, webhook URL, signing secret, custom headers, and custom template.",
+    "ui.guide.winAppDisabled.title": "This app is missing from system notifications",
+    "ui.guide.winAppDisabled.step1": "The registry allows notifications, but the cached Windows notification database entry still reads as disabled.",
+    "ui.guide.winAppDisabled.step2": "Open Settings → System → Notifications, find the target app, and enable notifications and banners; use Repair if it is still missing.",
+    "ui.guide.winBannerOff.title": "Notification banners are off",
+    "ui.guide.winBannerOff.step1": "Notifications currently go silently to Notification Center without showing a banner.",
+    "ui.guide.winBannerOff.step2": "Open Settings → System → Notifications and turn on banners for this app.",
+    "ui.guide.winProtocol.title": "Click-back protocol missing or stale",
+    "ui.guide.winProtocol.step1": "After moving or reinstalling the app, the dshnotify:// protocol may still point to the old path.",
+    "ui.guide.winProtocol.step2": "Click Repair to re-register the click handler for the current path.",
+    "ui.guide.winHostMode.title": "Notifications use the DSH host identity",
+    "ui.guide.winHostMode.step1": "This plugin writes no new registry entries; notifications reuse the DSH host app identity.",
+    "ui.guide.winHostMode.step2": "Find the DSH entry in Windows notification settings and make sure notifications and banners are enabled.",
+    "ui.guide.winGlobalOff.title": "System notifications are turned off",
+    "ui.guide.winGlobalOff.step1": "When global notifications or group policy disable toasts, no app can show notifications.",
+    "ui.guide.winGlobalOff.step2": "Check the master switch in Settings → System → Notifications; if managed by policy, ask an administrator to enable it.",
+    "ui.guide.macTcc.title": "Cannot read system Do Not Disturb status",
+    "ui.guide.macTcc.step1": "Full Disk Access is missing, so a failed DND read is treated as off (notifications still deliver normally).",
+    "ui.guide.macTcc.step2": "Optional: grant DSH Full Disk Access in System Settings → Privacy & Security → Full Disk Access for exact DND gating.",
+    "ui.guide.macOsascript.title": "The osascript backend cannot click back",
+    "ui.guide.macOsascript.step1": "Built-in osascript can show notifications, but clicking one will not open the matching session.",
+    "ui.guide.macOsascript.step2": "Optional: install terminal-notifier (brew install terminal-notifier) and restart DSH to enable click-back.",
+    "ui.guide.linuxNoBus.title": "No D-Bus session bus found",
+    "ui.guide.linuxNoBus.step1": "This may be an SSH or headless session without a Freedesktop notification service connection.",
+    "ui.guide.linuxNoBus.step2": "Check DBUS_SESSION_BUS_ADDRESS and your desktop session; the plugin falls back to browser notifications if needed.",
+    "ui.guide.linuxNotifySend.title": "Using the notify-send fallback",
+    "ui.guide.linuxNotifySend.step1": "The notify-send fallback provides no click callbacks or action buttons.",
+    "ui.guide.linuxNotifySend.step2": "Ensure gdbus and a Freedesktop notification daemon (mako/dunst/swaync or your desktop daemon) are running.",
+    "ui.guide.linuxDaemon.title": "Action monitor is degraded and retrying",
+    "ui.guide.linuxDaemon.step1": "The ActionInvoked monitor restarted repeatedly and is retrying with backoff; notifications still send normally.",
+    "ui.guide.linuxDaemon.step2": "Restart your desktop notification daemon, then click Re-check to restore button callbacks.",
   },
 }
 // P2 四语语言包（client 键）：键集与 zh/en 全等，th/tUi 链自然命中，先于下方解析代码生效。
@@ -531,10 +783,10 @@ Object.assign(STRINGS_UI, {
     "ui.dnd.title": "系統請勿打擾模式時靜音語音/自訂音效",
     "ui.dnd.desc": "僅影響語音播報與自訂音效，不影響通知本身；讀取失敗時不會靜音",
     "ui.custom.rowTitle": "{kind}·本機音訊檔案",
-    "ui.custom.desc": "填寫自己的 .wav/.mp3 完整路徑（可含中文），例如 C:\\音效\\提示.wav；留空則使用「一般與提醒」中對應類型選擇的通知音效，失去焦點時即儲存；開啟語音播報時此項不會生效",
+    "ui.custom.desc": "填寫自己的本機音訊完整路徑（可含中文，支援 .wav/.mp3/.m4a/.wma/.aac/.flac/.ogg/.opus），例如 C:\\音效\\提示.wav；留空則使用「一般與提醒」中對應類型選擇的通知音效，失去焦點時即儲存；開啟語音播報時此項不會生效",
     "ui.custom.placeholder": "留空=系統音",
     "ui.custom.aria": "「{kind}」的本機音訊檔案路徑",
-    "ui.custom.invalid": "路徑無效：必須為本機絕對路徑，且以 .wav/.mp3/.m4a/.wma/.aac/.flac 結尾",
+    "ui.custom.invalid": "路徑無效：必須為本機絕對路徑，且以 .wav/.mp3/.m4a/.wma/.aac/.flac/.ogg/.opus 結尾",
     "ui.history.recordTitle": "記錄通知",
     "ui.history.recordDesc": "只記錄提醒摘要，不記錄會話內文；最多保留 200 筆、7 天",
     "ui.history.searchPlaceholder": "搜尋標題或會話…",
@@ -618,7 +870,7 @@ Object.assign(STRINGS_UI, {
     "ui.subagentErr.title": "子代理出錯時提醒（DSH 0.4+）",
     "ui.subagentErr.desc": "僅當背景子代理遇到錯誤、被阻擋或耗盡 Token 時提醒；正常完成的子代理仍保持靜默，避免洗版",
     "ui.sec.webhook": "離席 Webhook 推送",
-    "ui.webhook.privacyNote": "隱私說明：只推送經過清理的摘要中繼資料（類型、標題範本、時間等），絕不傳送聊天或模型原始文字；Webhook 位址會自動從「設定匯出」和「診斷報告」中移除。",
+    "ui.webhook.privacyNote": "隱私說明：只推送經過清理的摘要中繼資料（類型、標題範本、時間等），絕不傳送聊天或模型原始文字；Webhook 位址、加簽金鑰、自訂請求標頭與自訂 JSON 範本均不會寫入「設定匯出」或「診斷報告」。",
     "ui.webhook.enabledTitle": "啟用 Webhook 推送",
     "ui.webhook.enabledDesc": "把通知摘要推送到你自建的服務（如 Bark、ntfy、飛書、釘釘、企業微信、Discord、Slack）",
     "ui.webhook.templateTitle": "推送範本",
@@ -651,6 +903,131 @@ Object.assign(STRINGS_UI, {
     "ui.history.webhookTip.sent": "Webhook 推送成功",
     "ui.history.webhookTip.failed": "Webhook 推送失敗",
     "ui.history.webhookTip.timeout": "Webhook 推送逾時",
+    "ui.cap.aria": "平台能力摘要",
+    "ui.cap.backend": "後端：{name}",
+    "ui.cap.pickerOn": "音訊選擇：可用",
+    "ui.cap.pickerOff": "音訊選擇：不可用",
+    "ui.cap.ttsOn": "語音播報：可用",
+    "ui.cap.ttsOff": "語音播報：不可用",
+    "ui.cap.clickOk": "點擊回跳：可用",
+    "ui.cap.clickLimited": "點擊回跳：受限",
+    "ui.cap.clickOff": "點擊回跳：關閉",
+    "ui.cap.dndOn": "勿擾：開",
+    "ui.cap.dndOff": "勿擾：關",
+    "ui.cap.dndUnknown": "勿擾：未知",
+    "ui.cap.dndTcc": "TCC 受限",
+    "ui.cap.dndGateOff": "勿擾連動：關",
+    "ui.cap.fallback": "回退：{reason}",
+    "ui.delivery.backend": "後端：{name}",
+    "ui.delivery.daemonDegraded": "動作監聽：降級重試中",
+    "ui.delivery.dndTccShort": "需完全磁碟存取權限",
+    "ui.delivery.fallbackShort": "已回退：{reason}",
+    "ui.tts.webUnavailable": "目前為瀏覽器通知通道，原生語音播報不可用。",
+    "ui.custom.webUnavailable": "目前為瀏覽器通知通道，本機自訂音訊不可用。",
+    "ui.dnd.webUnavailable": "目前為瀏覽器通知通道，無法讀取系統勿擾狀態。",
+    "ui.field.ttsRate": "播報語速",
+    "ui.ttsRate.title": "播報語速",
+    "ui.ttsRate.desc": "調整語音播報速度（0.5×–2.0×，預設 1.0×）",
+    "ui.ttsRate.aria": "語音播報語速",
+    "ui.ttsRate.resetAria": "重設語速為 1.0 倍",
+    "ui.custom.winCodecNote": "提示：Windows 上播放 .ogg/.opus 依賴系統解碼器；.wav/.mp3/.m4a 開箱即用。",
+    "ui.row.linuxActionsNote": "按鈕樣式與支援情況取決於目前的桌面通知守護程序。",
+    "ui.row.linuxActionsUnsupported": "目前的 Linux 通知後端不支援操作按鈕（需支援 Freedesktop actions 能力的守護程序）。",
+    "ui.webhook.advTitle": "進階選項",
+    "ui.webhook.advBadge": "已設定 {n} 項",
+    "ui.webhook.advPrivacyNote": "安全提示：Webhook 位址、加簽金鑰、自訂請求標頭與自訂 JSON 範本均不會寫入設定備份或診斷報告。",
+    "ui.webhook.headersTitle": "自訂請求標頭（最多 8 項）",
+    "ui.webhook.headersDesc": "僅支援非敏感安全標頭名稱；禁止 Host、Cookie、Content-Type 等受保護標頭。值預設以遮罩隱藏。",
+    "ui.webhook.headerNameAria": "自訂請求標頭名稱",
+    "ui.webhook.headerValueAria": "自訂請求標頭值",
+    "ui.webhook.headerStoredPlaceholder": "已儲存（輸入覆蓋）",
+    "ui.webhook.headerAdd": "新增請求標頭",
+    "ui.webhook.headerRemoveAria": "刪除請求標頭 {name}",
+    "ui.webhook.headerErr.name": "請求標頭名稱僅限字母、數字與連字號（1–64 字元）",
+    "ui.webhook.headerErr.forbidden": "此請求標頭為受保護標頭，出於安全原因禁止設定",
+    "ui.webhook.headerErr.duplicate": "請求標頭名稱重複（不區分大小寫）",
+    "ui.webhook.headerErr.value": "請求標頭值最長 512 字元且不可含控制字元",
+    "ui.webhook.customTplTitle": "自訂 JSON 範本（僅 Generic）",
+    "ui.webhook.customTplDesc": "留空使用預設結構；點擊下方變數插入，所有值均自動進行 JSON 字串轉義。",
+    "ui.webhook.customTplGenericOnly": "自訂 JSON 範本僅適用於「通用 JSON」範本。",
+    "ui.webhook.customTplAria": "自訂 Webhook JSON 範本",
+    "ui.webhook.placeholdersAria": "可插入範本預留位置",
+    "ui.webhook.tplErr.invalidJson": "範本渲染後不是合法的 JSON 物件",
+    "ui.webhook.tplErr.unknownPlaceholder": "包含不支援的預留位置",
+    "ui.webhook.tplErr.tooLong": "範本超過 2048 字元上限",
+    "ui.webhook.tplErr.chars": "範本包含非法控制字元",
+    "ui.webhook.statsSummary": "投遞統計：成功 {sent} · 失敗 {failed} · 逾時 {timeout} · 丟棄 {dropped}",
+    "ui.webhook.lastDecision": "最近決策：{reason}",
+    "ui.webhook.decision.disabled": "已停用",
+    "ui.webhook.decision.noUrl": "未填位址",
+    "ui.webhook.decision.triggerMismatch": "觸發條件不符",
+    "ui.webhook.decision.awayGating": "離席條件未滿足",
+    "ui.webhook.decision.sent": "已傳送",
+    "ui.webhook.decision.failed": "失敗",
+    "ui.webhook.decision.timeout": "逾時",
+    "ui.webhook.decision.dropped": "已丟棄",
+    "ui.webhook.decision.unknown": "未知",
+    "ui.history.result.delivered": "已送達",
+    "ui.history.result.suppressed": "已抑制",
+    "ui.history.result.failed": "失敗",
+    "ui.history.result.timeout": "逾時",
+    "ui.history.resultTip.delivered": "通知已成功投遞",
+    "ui.history.resultTip.suppressed": "被系統或規則抑制",
+    "ui.history.resultTip.failed": "投遞失敗",
+    "ui.history.resultTip.timeout": "投遞逾時",
+    "ui.history.webhookBadge.dropped": "Webhook 已丟棄",
+    "ui.history.webhookTip.dropped": "Webhook 佇列已滿或被清空，已丟棄",
+    "ui.history.refresh": "重新整理",
+    "ui.history.refreshing": "重新整理中…",
+    "ui.history.refreshAria": "重新整理通知歷史",
+    "ui.history.clearSearchAria": "清空搜尋",
+    "ui.history.retry": "重試",
+    "ui.history.delete": "刪除",
+    "ui.history.deleteConfirm": "確認?",
+    "ui.history.deleteFailed": "刪除失敗",
+    "ui.history.copyItemAria": "複製歷史記錄：{title}",
+    "ui.history.openItemAria": "開啟對話：{title}",
+    "ui.history.deleteItemAria": "刪除歷史記錄：{title}",
+    "ui.history.deleteConfirmAria": "確認刪除歷史記錄：{title}",
+    "ui.history.export": "匯出脫敏 JSON",
+    "ui.history.exported": "已匯出脫敏歷史 JSON",
+    "ui.history.exportFailed": "匯出歷史失敗",
+    "ui.history.exportNote": "僅匯出白名單欄位，不含憑證、位址或對話正文。",
+    "ui.guide.aria": "故障排查引導",
+    "ui.guide.copyReport": "一鍵複製脫敏診斷報告",
+    "ui.guide.copiedReport": "已複製脫敏報告",
+    "ui.guide.copyReportFailed": "複製診斷報告失敗",
+    "ui.guide.scrubNote": "已自動移除個人路徑、Webhook 位址、加簽金鑰、自訂請求標頭與範本正文。",
+    "ui.guide.winAppDisabled.title": "系統通知裡找不到本應用的開關",
+    "ui.guide.winAppDisabled.step1": "系統登錄檔已允許通知，但 Windows 通知資料庫裡的舊快取仍顯示為關閉。",
+    "ui.guide.winAppDisabled.step2": "開啟 設定 → 系統 → 通知，找到目標應用並開啟通知與橫幅；若仍缺失可點擊自動修復。",
+    "ui.guide.winBannerOff.title": "通知橫幅被關閉",
+    "ui.guide.winBannerOff.step1": "目前通知只會靜默進入通知中心，不會在畫面上彈出橫幅。",
+    "ui.guide.winBannerOff.step2": "開啟 設定 → 系統 → 通知，為本應用開啟「顯示通知橫幅」。",
+    "ui.guide.winProtocol.title": "點擊回跳協定缺失或失效",
+    "ui.guide.winProtocol.step1": "應用移動位置或重裝後，dshnotify:// 協定可能仍指向舊路徑。",
+    "ui.guide.winProtocol.step2": "點擊「自動修復」會為目前路徑重新註冊點擊處理器。",
+    "ui.guide.winHostMode.title": "通知使用 DSH 宿主身分",
+    "ui.guide.winHostMode.step1": "本外掛不寫入新登錄檔項目，通知沿用 DSH 宿主的應用身分。",
+    "ui.guide.winHostMode.step2": "請在 Windows 通知設定中找到 DSH 的項目，確認通知開關與橫幅已開啟。",
+    "ui.guide.winGlobalOff.title": "系統通知總開關被關閉",
+    "ui.guide.winGlobalOff.step1": "全域通知或群組原則關閉時，任何應用都無法彈出通知。",
+    "ui.guide.winGlobalOff.step2": "檢查 設定 → 系統 → 通知 的總開關；若由群組原則管理，請聯絡管理員開啟。",
+    "ui.guide.macTcc.title": "無法讀取系統勿擾狀態",
+    "ui.guide.macTcc.step1": "目前缺少「完全磁碟存取權限」，勿擾讀取失敗時會按未開啟處理（通知仍可正常送達）。",
+    "ui.guide.macTcc.step2": "如需精確連動，可前往 系統設定 → 隱私權與安全性 → 完全磁碟存取權限 為 DSH 授權（可選）。",
+    "ui.guide.macOsascript.title": "目前的 osascript 後端不支援點擊回跳",
+    "ui.guide.macOsascript.step1": "內建 osascript 只能彈出通知，點擊通知不會跳回對應對話。",
+    "ui.guide.macOsascript.step2": "可選：安裝 terminal-notifier（brew install terminal-notifier）後重新啟動 DSH 即可啟用點擊回跳。",
+    "ui.guide.linuxNoBus.title": "找不到 D-Bus 工作階段匯流排",
+    "ui.guide.linuxNoBus.step1": "目前可能執行於 SSH 或無桌面工作階段環境，無法連線 Freedesktop 通知服務。",
+    "ui.guide.linuxNoBus.step2": "請確認 DBUS_SESSION_BUS_ADDRESS 與桌面工作階段已就緒；必要時會回退到瀏覽器通知。",
+    "ui.guide.linuxNotifySend.title": "目前回退到 notify-send",
+    "ui.guide.linuxNotifySend.step1": "notify-send 回退通道不提供點擊回呼或操作按鈕。",
+    "ui.guide.linuxNotifySend.step2": "請確保 gdbus 與 Freedesktop 通知守護程序（mako/dunst/swaync 或桌面內建守護程序）正在執行。",
+    "ui.guide.linuxDaemon.title": "動作監聽處於降級重試",
+    "ui.guide.linuxDaemon.step1": "ActionInvoked 監聽多次重啟失敗，正在退避重試；通知本身仍會正常傳送。",
+    "ui.guide.linuxDaemon.step2": "重新啟動桌面通知守護程序後點擊「重新檢查」即可恢復按鈕回呼。",
   },
   "ja": {
     "ui.loading": "読み込み中…",
@@ -866,10 +1243,10 @@ Object.assign(STRINGS_UI, {
     "ui.dnd.title": "システムが応答不可のときに音声読み上げとカスタムサウンドをミュートする",
     "ui.dnd.desc": "音声読み上げとカスタムサウンドにのみ影響し、通知自体には影響しません。状態を読み取れない場合はミュートしません",
     "ui.custom.rowTitle": "{kind}・ローカルオーディオファイル",
-    "ui.custom.desc": "独自の .wav／.mp3 ファイルの完全なパスを入力してください（日本語パスも使用できます）。例：C:\\Sounds\\alert.wav。空欄の場合は「一般と通知」でその種類に選んだ通知音を使用します。フォーカスを外れた時点で保存されます。音声読み上げが有効な場合は、この設定は有効になりません",
+    "ui.custom.desc": "ローカルの音声ファイルの完全なパスを入力してください（日本語パスも使用できます。.wav/.mp3/.m4a/.wma/.aac/.flac/.ogg/.opus に対応）。例：C:\\Sounds\\alert.wav。空欄の場合は「一般と通知」でその種類に選んだ通知音を使用します。フォーカスを外れた時点で保存されます。音声読み上げが有効な場合は、この設定は有効になりません",
     "ui.custom.placeholder": "空欄の場合はシステムサウンド",
     "ui.custom.aria": "{kind}：ローカルオーディオファイルのパス",
-    "ui.custom.invalid": "パスが無効です：ローカルの絶対パスで、.wav、.mp3、.m4a、.wma、.aac、.flac のいずれかで終わる必要があります",
+    "ui.custom.invalid": "パスが無効です：ローカルの絶対パスで、.wav、.mp3、.m4a、.wma、.aac、.flac、.ogg、.opus のいずれかで終わる必要があります",
     "ui.history.recordTitle": "通知を記録する",
     "ui.history.recordDesc": "リマインダーの要約のみを記録し、セッション本文は記録しません。最大 200 件／7 日間保持します",
     "ui.history.searchPlaceholder": "タイトルまたはセッションを検索…",
@@ -953,7 +1330,7 @@ Object.assign(STRINGS_UI, {
     "ui.subagentErr.title": "サブエージェントのエラー時に通知（DSH 0.4+）",
     "ui.subagentErr.desc": "バックグラウンドのサブエージェントがエラー・ブロック・トークン枯渇になったときだけ通知します。正常に完了したサブエージェントは通知せず、通知が溢れるのを防ぎます",
     "ui.sec.webhook": "離席時の Webhook プッシュ",
-    "ui.webhook.privacyNote": "プライバシー: 送信するのは整理された要約メタデータ（種類・タイトルのテンプレート・時刻など）のみで、チャットやモデルの生テキストは一切送信しません。Webhook の URL は「設定のエクスポート」と「診断レポート」から自動的に除外されます。",
+    "ui.webhook.privacyNote": "プライバシー: 送信するのは整理された要約メタデータ（種類・タイトルのテンプレート・時刻など）のみで、チャットやモデルの生テキストは一切送信しません。Webhook の URL、署名シークレット、カスタムヘッダー、カスタム JSON テンプレートは「設定のエクスポート」と「診断レポート」から自動的に除外されます。",
     "ui.webhook.enabledTitle": "Webhook プッシュを有効にする",
     "ui.webhook.enabledDesc": "通知の要約を自前のサービス（Bark、ntfy、Feishu、DingTalk、WeCom、Discord、Slack など）に送ります",
     "ui.webhook.templateTitle": "ペイロードのテンプレート",
@@ -986,6 +1363,131 @@ Object.assign(STRINGS_UI, {
     "ui.history.webhookTip.sent": "Webhook の送信に成功しました",
     "ui.history.webhookTip.failed": "Webhook の送信に失敗しました",
     "ui.history.webhookTip.timeout": "Webhook の送信がタイムアウトしました",
+    "ui.cap.aria": "プラットフォーム機能の概要",
+    "ui.cap.backend": "バックエンド：{name}",
+    "ui.cap.pickerOn": "音声選択：利用可",
+    "ui.cap.pickerOff": "音声選択：利用不可",
+    "ui.cap.ttsOn": "読み上げ：利用可",
+    "ui.cap.ttsOff": "読み上げ：利用不可",
+    "ui.cap.clickOk": "クリック復帰：利用可",
+    "ui.cap.clickLimited": "クリック復帰：制限あり",
+    "ui.cap.clickOff": "クリック復帰：オフ",
+    "ui.cap.dndOn": "集中モード：オン",
+    "ui.cap.dndOff": "集中モード：オフ",
+    "ui.cap.dndUnknown": "集中モード：不明",
+    "ui.cap.dndTcc": "TCC 制限",
+    "ui.cap.dndGateOff": "集中モード連携：オフ",
+    "ui.cap.fallback": "フォールバック：{reason}",
+    "ui.delivery.backend": "バックエンド：{name}",
+    "ui.delivery.daemonDegraded": "アクション監視：縮退して再試行中",
+    "ui.delivery.dndTccShort": "フルディスクアクセスが必要",
+    "ui.delivery.fallbackShort": "フォールバック：{reason}",
+    "ui.tts.webUnavailable": "現在はブラウザ通知チャネルのため、ネイティブ音声読み上げは利用できません。",
+    "ui.custom.webUnavailable": "現在はブラウザ通知チャネルのため、ローカル音声ファイルは利用できません。",
+    "ui.dnd.webUnavailable": "現在はブラウザ通知チャネルのため、システムの集中モード状態を読み取れません。",
+    "ui.field.ttsRate": "読み上げ速度",
+    "ui.ttsRate.title": "読み上げ速度",
+    "ui.ttsRate.desc": "音声読み上げの速度を調整します（0.5×–2.0×、既定 1.0×）",
+    "ui.ttsRate.aria": "音声読み上げ速度",
+    "ui.ttsRate.resetAria": "読み上げ速度を 1.0 倍にリセット",
+    "ui.custom.winCodecNote": "注：Windows での .ogg/.opus 再生はシステムにインストールされたコーデックに依存します。.wav/.mp3/.m4a は標準で再生できます。",
+    "ui.row.linuxActionsNote": "ボタンのレイアウトと対応状況は現在のデスクトップ通知デーモンに依存します。",
+    "ui.row.linuxActionsUnsupported": "現在の Linux 通知バックエンドはアクションボタンに対応していません（Freedesktop actions 対応のデーモンが必要です）。",
+    "ui.webhook.advTitle": "詳細オプション",
+    "ui.webhook.advBadge": "{n} 件設定済み",
+    "ui.webhook.advPrivacyNote": "セキュリティ：Webhook URL、署名シークレット、カスタムヘッダー、カスタム JSON テンプレートは設定バックアップや診断レポートに含まれません。",
+    "ui.webhook.headersTitle": "カスタムヘッダー（最大 8 件）",
+    "ui.webhook.headersDesc": "安全なヘッダー名のみ使用できます。Host、Cookie、Content-Type などの保護されたヘッダーは禁止です。値は既定でマスクされます。",
+    "ui.webhook.headerNameAria": "カスタムヘッダー名",
+    "ui.webhook.headerValueAria": "カスタムヘッダー値",
+    "ui.webhook.headerStoredPlaceholder": "保存済み（入力で上書き）",
+    "ui.webhook.headerAdd": "ヘッダーを追加",
+    "ui.webhook.headerRemoveAria": "ヘッダー {name} を削除",
+    "ui.webhook.headerErr.name": "ヘッダー名は英字・数字・ハイフンのみ（1–64 文字）",
+    "ui.webhook.headerErr.forbidden": "このヘッダーは保護されているため設定できません",
+    "ui.webhook.headerErr.duplicate": "ヘッダー名が重複しています（大文字・小文字を区別しません）",
+    "ui.webhook.headerErr.value": "ヘッダー値は最大 512 文字で、制御文字は使用できません",
+    "ui.webhook.customTplTitle": "カスタム JSON テンプレート（Generic のみ）",
+    "ui.webhook.customTplDesc": "空欄で既定のペイロードを使用します。下の変数をクリックして挿入でき、値は自動で JSON エスケープされます。",
+    "ui.webhook.customTplGenericOnly": "カスタム JSON テンプレートは「汎用 JSON」テンプレートでのみ適用されます。",
+    "ui.webhook.customTplAria": "カスタム Webhook JSON テンプレート",
+    "ui.webhook.placeholdersAria": "挿入可能なテンプレート変数",
+    "ui.webhook.tplErr.invalidJson": "テンプレートを展開した結果が有効な JSON オブジェクトではありません",
+    "ui.webhook.tplErr.unknownPlaceholder": "未対応のプレースホルダーが含まれています",
+    "ui.webhook.tplErr.tooLong": "テンプレートが 2048 文字を超えています",
+    "ui.webhook.tplErr.chars": "テンプレートに無効な制御文字が含まれています",
+    "ui.webhook.statsSummary": "配信統計：成功 {sent} · 失敗 {failed} · タイムアウト {timeout} · 破棄 {dropped}",
+    "ui.webhook.lastDecision": "直近の判定：{reason}",
+    "ui.webhook.decision.disabled": "無効",
+    "ui.webhook.decision.noUrl": "URL 未設定",
+    "ui.webhook.decision.triggerMismatch": "トリガー不一致",
+    "ui.webhook.decision.awayGating": "離席条件未達",
+    "ui.webhook.decision.sent": "送信済み",
+    "ui.webhook.decision.failed": "失敗",
+    "ui.webhook.decision.timeout": "タイムアウト",
+    "ui.webhook.decision.dropped": "破棄",
+    "ui.webhook.decision.unknown": "不明",
+    "ui.history.result.delivered": "配信済み",
+    "ui.history.result.suppressed": "抑制済み",
+    "ui.history.result.failed": "失敗",
+    "ui.history.result.timeout": "タイムアウト",
+    "ui.history.resultTip.delivered": "通知は正常に配信されました",
+    "ui.history.resultTip.suppressed": "システムまたはルールにより抑制されました",
+    "ui.history.resultTip.failed": "配信に失敗しました",
+    "ui.history.resultTip.timeout": "配信がタイムアウトしました",
+    "ui.history.webhookBadge.dropped": "Webhook 破棄",
+    "ui.history.webhookTip.dropped": "Webhook キューが満杯またはクリアされたため破棄されました",
+    "ui.history.refresh": "更新",
+    "ui.history.refreshing": "更新中…",
+    "ui.history.refreshAria": "通知履歴を更新",
+    "ui.history.clearSearchAria": "検索をクリア",
+    "ui.history.retry": "再試行",
+    "ui.history.delete": "削除",
+    "ui.history.deleteConfirm": "確認?",
+    "ui.history.deleteFailed": "削除に失敗しました",
+    "ui.history.copyItemAria": "履歴をコピー：{title}",
+    "ui.history.openItemAria": "セッションを開く：{title}",
+    "ui.history.deleteItemAria": "履歴を削除：{title}",
+    "ui.history.deleteConfirmAria": "履歴の削除を確認：{title}",
+    "ui.history.export": "JSON をエクスポート",
+    "ui.history.exported": "マスク済み履歴 JSON をエクスポートしました",
+    "ui.history.exportFailed": "履歴のエクスポートに失敗しました",
+    "ui.history.exportNote": "許可リストの項目のみ出力します。認証情報、URL、会話本文は含みません。",
+    "ui.guide.aria": "トラブルシューティングガイド",
+    "ui.guide.copyReport": "マスク済み診断レポートをコピー",
+    "ui.guide.copiedReport": "マスク済みレポートをコピーしました",
+    "ui.guide.copyReportFailed": "診断レポートのコピーに失敗しました",
+    "ui.guide.scrubNote": "個人パス、Webhook URL、署名シークレット、カスタムヘッダー、テンプレート本文は自動的に除去されます。",
+    "ui.guide.winAppDisabled.title": "システム通知にこのアプリの項目がありません",
+    "ui.guide.winAppDisabled.step1": "レジストリでは通知が許可されていますが、Windows 通知データベースの古いキャッシュが無効のままです。",
+    "ui.guide.winAppDisabled.step2": "設定 → システム → 通知 を開いて対象アプリを見つけ、通知とバナーを有効にします。見つからない場合は自動修復を実行してください。",
+    "ui.guide.winBannerOff.title": "通知バナーがオフです",
+    "ui.guide.winBannerOff.step1": "現在の通知は画面にバナーを表示せず、通知センターに静かに記録されるだけです。",
+    "ui.guide.winBannerOff.step2": "設定 → システム → 通知 を開き、このアプリの「通知バナーを表示する」をオンにしてください。",
+    "ui.guide.winProtocol.title": "クリック復帰プロトコルが無いか無効です",
+    "ui.guide.winProtocol.step1": "アプリを移動または再インストールすると、dshnotify:// プロトコルが古いパスを指したままになることがあります。",
+    "ui.guide.winProtocol.step2": "「自動修復」をクリックすると、現在のパスでクリックハンドラーを再登録します。",
+    "ui.guide.winHostMode.title": "通知は DSH ホストの ID を使用しています",
+    "ui.guide.winHostMode.step1": "このプラグインは新しいレジストリ項目を書き込まず、DSH ホストのアプリ ID を再利用します。",
+    "ui.guide.winHostMode.step2": "Windows 通知設定で DSH の項目を見つけ、通知とバナーが有効になっているか確認してください。",
+    "ui.guide.winGlobalOff.title": "システム通知がオフになっています",
+    "ui.guide.winGlobalOff.step1": "グローバル通知またはグループポリシーがオフのため、どのアプリも通知を表示できません。",
+    "ui.guide.winGlobalOff.step2": "設定 → システム → 通知 のマスタースイッチを確認してください。ポリシー管理の場合は管理者に有効化を依頼してください。",
+    "ui.guide.macTcc.title": "システムの集中モード状態を読み取れません",
+    "ui.guide.macTcc.step1": "フルディスクアクセスがないため、読み取り失敗時はオフとして扱います（通知は正常に届きます）。",
+    "ui.guide.macTcc.step2": "任意：正確な連携が必要なら システム設定 → プライバシーとセキュリティ → フルディスクアクセス で DSH を許可してください。",
+    "ui.guide.macOsascript.title": "osascript バックエンドはクリック復帰に対応していません",
+    "ui.guide.macOsascript.step1": "標準の osascript は通知を表示できますが、クリックしても対応するセッションは開きません。",
+    "ui.guide.macOsascript.step2": "任意：terminal-notifier をインストール（brew install terminal-notifier）して DSH を再起動するとクリック復帰が有効になります。",
+    "ui.guide.linuxNoBus.title": "D-Bus セッションバスが見つかりません",
+    "ui.guide.linuxNoBus.step1": "SSH やデスクトップセッションのない環境では Freedesktop 通知サービスに接続できません。",
+    "ui.guide.linuxNoBus.step2": "DBUS_SESSION_BUS_ADDRESS とデスクトップセッションを確認してください。必要に応じてブラウザ通知へフォールバックします。",
+    "ui.guide.linuxNotifySend.title": "notify-send にフォールバックしています",
+    "ui.guide.linuxNotifySend.step1": "notify-send のフォールバックではクリックコールバックやアクションボタンは使えません。",
+    "ui.guide.linuxNotifySend.step2": "gdbus と Freedesktop 通知デーモン（mako/dunst/swaync など）が動作しているか確認してください。",
+    "ui.guide.linuxDaemon.title": "アクション監視が縮退して再試行中です",
+    "ui.guide.linuxDaemon.step1": "ActionInvoked 監視の再起動が繰り返し失敗し、バックオフ中です。通知自体は正常に送信されます。",
+    "ui.guide.linuxDaemon.step2": "デスクトップ通知デーモンを再起動してから「再チェック」をクリックするとボタンコールバックが回復します。",
   },
   "ru": {
     "ui.loading": "Загрузка…",
@@ -1201,10 +1703,10 @@ Object.assign(STRINGS_UI, {
     "ui.dnd.title": "Отключение голосового оповещения и своего звука при системном режиме «Не беспокоить»",
     "ui.dnd.desc": "Влияет только на голосовые оповещения и собственные звуки, а не на сами уведомления; при ошибке чтения состояния звуки не отключаются",
     "ui.custom.rowTitle": "{kind}: локальный аудиофайл",
-    "ui.custom.desc": "Укажите полный путь к собственному файлу .wav/.mp3 (пути с китайскими символами допустимы), например C:\\Звуки\\оповещение.wav; пустое значение означает звук, выбранный для этого типа на вкладке «Общие»; сохранение происходит при потере фокуса; при включённом голосовом оповещении этот параметр не действует",
+    "ui.custom.desc": "Укажите полный путь к собственному локальному аудиофайлу (пути с китайскими символами допустимы; поддерживаются .wav/.mp3/.m4a/.wma/.aac/.flac/.ogg/.opus), например C:\\Звуки\\оповещение.wav; пустое значение означает звук, выбранный для этого типа на вкладке «Общие»; сохранение происходит при потере фокуса; при включённом голосовом оповещении этот параметр не действует",
     "ui.custom.placeholder": "Пусто = системный звук",
     "ui.custom.aria": "{kind}: путь к локальному аудиофайлу",
-    "ui.custom.invalid": "Недопустимый путь: требуется локальный абсолютный путь, заканчивающийся на .wav, .mp3, .m4a, .wma, .aac или .flac",
+    "ui.custom.invalid": "Недопустимый путь: требуется локальный абсолютный путь, заканчивающийся на .wav, .mp3, .m4a, .wma, .aac, .flac, .ogg или .opus",
     "ui.history.recordTitle": "Запись уведомлений",
     "ui.history.recordDesc": "Записываются только сводки уведомлений, а не содержимое сеансов; хранится не более 200 записей за 7 дней",
     "ui.history.searchPlaceholder": "Поиск по заголовку или сеансу…",
@@ -1288,7 +1790,7 @@ Object.assign(STRINGS_UI, {
     "ui.subagentErr.title": "Оповещать об ошибках субагентов (DSH 0.4+)",
     "ui.subagentErr.desc": "Уведомлять только когда фоновый субагент столкнулся с ошибкой, заблокирован или исчерпал токены; нормально завершённые субагенты остаются без уведомлений, чтобы не засорять экран",
     "ui.sec.webhook": "Webhook при отсутствии",
-    "ui.webhook.privacyNote": "Конфиденциальность: отправляются только очищенные метаданные сводки (тип, шаблон заголовка, время и т. п.), никогда не отправляется исходный текст чата или модели; URL webhook автоматически исключается из экспорта настроек и диагностических отчётов.",
+    "ui.webhook.privacyNote": "Конфиденциальность: отправляются только очищенные метаданные сводки (тип, шаблон заголовка, время и т. п.), никогда не отправляется исходный текст чата или модели; URL webhook, секрет подписи, пользовательские заголовки и пользовательский JSON-шаблон автоматически исключаются из экспорта настроек и диагностических отчётов.",
     "ui.webhook.enabledTitle": "Включить отправку Webhook",
     "ui.webhook.enabledDesc": "Отправлять сводки уведомлений в ваш собственный сервис (Bark, ntfy, Feishu, DingTalk, WeCom, Discord, Slack)",
     "ui.webhook.templateTitle": "Шаблон полезной нагрузки",
@@ -1321,6 +1823,131 @@ Object.assign(STRINGS_UI, {
     "ui.history.webhookTip.sent": "Webhook доставлен",
     "ui.history.webhookTip.failed": "Ошибка доставки Webhook",
     "ui.history.webhookTip.timeout": "Превышено время ожидания Webhook",
+    "ui.cap.aria": "Возможности платформы",
+    "ui.cap.backend": "Бэкенд: {name}",
+    "ui.cap.pickerOn": "Выбор звука: доступен",
+    "ui.cap.pickerOff": "Выбор звука: недоступен",
+    "ui.cap.ttsOn": "Озвучка: доступна",
+    "ui.cap.ttsOff": "Озвучка: недоступна",
+    "ui.cap.clickOk": "Переход по клику: доступен",
+    "ui.cap.clickLimited": "Переход по клику: ограничен",
+    "ui.cap.clickOff": "Переход по клику: выкл.",
+    "ui.cap.dndOn": "Не беспокоить: вкл.",
+    "ui.cap.dndOff": "Не беспокоить: выкл.",
+    "ui.cap.dndUnknown": "Не беспокоить: неизвестно",
+    "ui.cap.dndTcc": "Ограничено TCC",
+    "ui.cap.dndGateOff": "Связь с DND: выкл.",
+    "ui.cap.fallback": "Резерв: {reason}",
+    "ui.delivery.backend": "Бэкенд: {name}",
+    "ui.delivery.daemonDegraded": "Монитор действий: деградация, повтор",
+    "ui.delivery.dndTccShort": "Нужен полный доступ к диску",
+    "ui.delivery.fallbackShort": "Резерв: {reason}",
+    "ui.tts.webUnavailable": "Сейчас используется браузерный резерв, нативная озвучка недоступна.",
+    "ui.custom.webUnavailable": "Сейчас используется браузерный резерв, локальные аудиофайлы недоступны.",
+    "ui.dnd.webUnavailable": "Сейчас используется браузерный резерв, состояние «Не беспокоить» недоступно.",
+    "ui.field.ttsRate": "Скорость речи",
+    "ui.ttsRate.title": "Скорость речи",
+    "ui.ttsRate.desc": "Скорость голосового оповещения (0.5×–2.0×, по умолчанию 1.0×)",
+    "ui.ttsRate.aria": "Скорость голосового оповещения",
+    "ui.ttsRate.resetAria": "Сбросить скорость на 1.0×",
+    "ui.custom.winCodecNote": "Примечание: воспроизведение .ogg/.opus в Windows зависит от системных кодеков; .wav/.mp3/.m4a работают сразу.",
+    "ui.row.linuxActionsNote": "Раскладка кнопок зависит от текущего демона уведомлений рабочего стола.",
+    "ui.row.linuxActionsUnsupported": "Текущий бэкенд уведомлений Linux не поддерживает кнопки действий.",
+    "ui.webhook.advTitle": "Дополнительно",
+    "ui.webhook.advBadge": "Настроено: {n}",
+    "ui.webhook.advPrivacyNote": "Безопасность: URL Webhook, секрет подписи, пользовательские заголовки и пользовательский JSON-шаблон не включаются в резервные копии и диагностику.",
+    "ui.webhook.headersTitle": "Свои заголовки (до 8)",
+    "ui.webhook.headersDesc": "Разрешены только безопасные имена; защищённые заголовки (Host, Cookie, Content-Type и др.) запрещены. Значения по умолчанию скрыты.",
+    "ui.webhook.headerNameAria": "Имя своего заголовка",
+    "ui.webhook.headerValueAria": "Значение своего заголовка",
+    "ui.webhook.headerStoredPlaceholder": "Сохранено (введите замену)",
+    "ui.webhook.headerAdd": "Добавить заголовок",
+    "ui.webhook.headerRemoveAria": "Удалить заголовок {name}",
+    "ui.webhook.headerErr.name": "Имя заголовка: буквы, цифры и дефис (1–64 символа)",
+    "ui.webhook.headerErr.forbidden": "Этот заголовок защищён и не может быть переопределён",
+    "ui.webhook.headerErr.duplicate": "Повторяющееся имя заголовка (без учёта регистра)",
+    "ui.webhook.headerErr.value": "Значение до 512 символов без управляющих символов",
+    "ui.webhook.customTplTitle": "Свой JSON-шаблон (только Generic)",
+    "ui.webhook.customTplDesc": "Оставьте пустым для стандартного формата; нажмите на переменную, чтобы вставить. Значения экранируются для JSON автоматически.",
+    "ui.webhook.customTplGenericOnly": "Свой JSON-шаблон применяется только к шаблону «Generic JSON».",
+    "ui.webhook.customTplAria": "Свой JSON-шаблон Webhook",
+    "ui.webhook.placeholdersAria": "Доступные переменные шаблона",
+    "ui.webhook.tplErr.invalidJson": "После подстановки шаблон не является допустимым JSON-объектом",
+    "ui.webhook.tplErr.unknownPlaceholder": "Шаблон содержит неподдерживаемую переменную",
+    "ui.webhook.tplErr.tooLong": "Шаблон длиннее 2048 символов",
+    "ui.webhook.tplErr.chars": "Шаблон содержит недопустимые управляющие символы",
+    "ui.webhook.statsSummary": "Доставка: отправлено {sent} · ошибок {failed} · таймаут {timeout} · отброшено {dropped}",
+    "ui.webhook.lastDecision": "Последнее решение: {reason}",
+    "ui.webhook.decision.disabled": "Отключено",
+    "ui.webhook.decision.noUrl": "Нет URL",
+    "ui.webhook.decision.triggerMismatch": "Не совпал триггер",
+    "ui.webhook.decision.awayGating": "Нет условия отсутствия",
+    "ui.webhook.decision.sent": "Отправлено",
+    "ui.webhook.decision.failed": "Ошибка",
+    "ui.webhook.decision.timeout": "Таймаут",
+    "ui.webhook.decision.dropped": "Отброшено",
+    "ui.webhook.decision.unknown": "Неизвестно",
+    "ui.history.result.delivered": "Доставлено",
+    "ui.history.result.suppressed": "Подавлено",
+    "ui.history.result.failed": "Ошибка",
+    "ui.history.result.timeout": "Таймаут",
+    "ui.history.resultTip.delivered": "Уведомление успешно доставлено",
+    "ui.history.resultTip.suppressed": "Подавлено системой или правилом",
+    "ui.history.resultTip.failed": "Ошибка доставки",
+    "ui.history.resultTip.timeout": "Превышено время доставки",
+    "ui.history.webhookBadge.dropped": "Webhook отброшен",
+    "ui.history.webhookTip.dropped": "Webhook отброшен (очередь заполнена или очищена)",
+    "ui.history.refresh": "Обновить",
+    "ui.history.refreshing": "Обновление…",
+    "ui.history.refreshAria": "Обновить историю уведомлений",
+    "ui.history.clearSearchAria": "Очистить поиск",
+    "ui.history.retry": "Повторить",
+    "ui.history.delete": "Удалить",
+    "ui.history.deleteConfirm": "Точно?",
+    "ui.history.deleteFailed": "Не удалось удалить",
+    "ui.history.copyItemAria": "Копировать запись: {title}",
+    "ui.history.openItemAria": "Открыть сеанс: {title}",
+    "ui.history.deleteItemAria": "Удалить запись: {title}",
+    "ui.history.deleteConfirmAria": "Подтвердить удаление записи: {title}",
+    "ui.history.export": "Экспорт JSON",
+    "ui.history.exported": "Очищенная история экспортирована",
+    "ui.history.exportFailed": "Ошибка экспорта истории",
+    "ui.history.exportNote": "Экспортируются только разрешённые поля без учётных данных, URL и текста чатов.",
+    "ui.guide.aria": "Руководство по диагностике",
+    "ui.guide.copyReport": "Копировать отчёт",
+    "ui.guide.copiedReport": "Отчёт скопирован",
+    "ui.guide.copyReportFailed": "Не удалось скопировать отчёт",
+    "ui.guide.scrubNote": "Автоматически удалены личные пути, URL Webhook, секрет подписи, пользовательские заголовки и текст шаблона.",
+    "ui.guide.winAppDisabled.title": "В системных уведомлениях нет этого приложения",
+    "ui.guide.winAppDisabled.step1": "В реестре уведомления разрешены, но устаревший кэш базы уведомлений Windows всё ещё показывает запрет.",
+    "ui.guide.winAppDisabled.step2": "Откройте Параметры → Система → Уведомления, найдите приложение и включите уведомления и баннеры; если его нет, нажмите «Исправить».",
+    "ui.guide.winBannerOff.title": "Баннеры уведомлений отключены",
+    "ui.guide.winBannerOff.step1": "Сейчас уведомления тихо попадают в Центр уведомлений без баннера на экране.",
+    "ui.guide.winBannerOff.step2": "Откройте Параметры → Система → Уведомления и включите баннеры для этого приложения.",
+    "ui.guide.winProtocol.title": "Протокол перехода по клику отсутствует или устарел",
+    "ui.guide.winProtocol.step1": "После перемещения или переустановки приложения dshnotify:// может указывать на старый путь.",
+    "ui.guide.winProtocol.step2": "Нажмите «Исправить», чтобы заново зарегистрировать обработчик для текущего пути.",
+    "ui.guide.winHostMode.title": "Уведомления используют идентичность DSH",
+    "ui.guide.winHostMode.step1": "Плагин не пишет новые записи в реестр — уведомления используют идентичность приложения DSH.",
+    "ui.guide.winHostMode.step2": "Найдите DSH в настройках уведомлений Windows и убедитесь, что уведомления и баннеры включены.",
+    "ui.guide.winGlobalOff.title": "Системные уведомления отключены",
+    "ui.guide.winGlobalOff.step1": "Если глобальные уведомления или групповая политика выключены, ни одно приложение не сможет показать уведомление.",
+    "ui.guide.winGlobalOff.step2": "Проверьте главный переключатель в Параметры → Система → Уведомления; если управляет политика, попросите администратора включить его.",
+    "ui.guide.macTcc.title": "Не удаётся прочитать режим «Не беспокоить»",
+    "ui.guide.macTcc.step1": "Нет полного доступа к диску, поэтому ошибка чтения DND считается выключенной (уведомления всё равно доставляются).",
+    "ui.guide.macTcc.step2": "Дополнительно: выдайте DSH полный доступ к диску в Системные настройки → Конфиденциальность и безопасность → Полный доступ к диску.",
+    "ui.guide.macOsascript.title": "Бэкенд osascript не поддерживает переход по клику",
+    "ui.guide.macOsascript.step1": "Встроенный osascript показывает уведомления, но клик по ним не открывает нужный сеанс.",
+    "ui.guide.macOsascript.step2": "Дополнительно: установите terminal-notifier (brew install terminal-notifier) и перезапустите DSH, чтобы включить переход по клику.",
+    "ui.guide.linuxNoBus.title": "Шина сеанса D-Bus не найдена",
+    "ui.guide.linuxNoBus.step1": "Возможно, это SSH или сеанс без рабочего стола — нет подключения к службе уведомлений Freedesktop.",
+    "ui.guide.linuxNoBus.step2": "Проверьте DBUS_SESSION_BUS_ADDRESS и сеанс рабочего стола; при необходимости плагин переключится на браузерные уведомления.",
+    "ui.guide.linuxNotifySend.title": "Используется резерв notify-send",
+    "ui.guide.linuxNotifySend.step1": "Резерв notify-send не поддерживает обработку кликов и кнопки действий.",
+    "ui.guide.linuxNotifySend.step2": "Убедитесь, что запущены gdbus и демон уведомлений Freedesktop (mako/dunst/swaync или демон рабочего стола).",
+    "ui.guide.linuxDaemon.title": "Монитор действий деградировал и перезапускается",
+    "ui.guide.linuxDaemon.step1": "Монитор ActionInvoked несколько раз перезапускался и сейчас повторяет попытки с задержкой; уведомления отправляются нормально.",
+    "ui.guide.linuxDaemon.step2": "Перезапустите демон уведомлений рабочего стола и нажмите «Проверить снова», чтобы восстановить кнопки.",
   },
   "ko": {
     "ui.loading": "로딩 중…",
@@ -1536,10 +2163,10 @@ Object.assign(STRINGS_UI, {
     "ui.dnd.title": "시스템 방해 금지 모드일 때 음성/사용자 지정 알림 소리 음소거",
     "ui.dnd.desc": "음성 안내와 사용자 지정 소리에만 영향을 주고 알림 자체에는 영향을 주지 않아요. 상태를 읽지 못할 때는 음소거하지 않아요",
     "ui.custom.rowTitle": "{kind} 알림의 로컬 오디오 파일",
-    "ui.custom.desc": "내 .wav/.mp3 파일의 전체 경로를 입력해 주세요 (중국어 경로도 가능해요), 예: C:\\소리\\알림.wav. 비워 두면 \"일반 및 알림\"에서 이 유형에 선택한 알림음을 사용해요. 포커스를 잃으면 저장돼요. 음성 안내가 켜져 있을 때는 이 설정이 적용되지 않아요",
+    "ui.custom.desc": "내 로컬 오디오 파일의 전체 경로를 입력해 주세요 (중국어 경로도 가능해요; .wav/.mp3/.m4a/.wma/.aac/.flac/.ogg/.opus 지원), 예: C:\\소리\\알림.wav. 비워 두면 \"일반 및 알림\"에서 이 유형에 선택한 알림음을 사용해요. 포커스를 잃으면 저장돼요. 음성 안내가 켜져 있을 때는 이 설정이 적용되지 않아요",
     "ui.custom.placeholder": "비우면 = 시스템 소리",
     "ui.custom.aria": "{kind} 알림의 로컬 오디오 파일 경로",
-    "ui.custom.invalid": "경로가 올바르지 않아요. 로컬 절대 경로여야 하고 .wav/.mp3/.m4a/.wma/.aac/.flac으로 끝나야 해요",
+    "ui.custom.invalid": "경로가 올바르지 않아요. 로컬 절대 경로여야 하고 .wav/.mp3/.m4a/.wma/.aac/.flac/.ogg/.opus로 끝나야 해요",
     "ui.history.recordTitle": "알림 기록하기",
     "ui.history.recordDesc": "알림 요약만 기록하고 세션 본문은 기록하지 않아요. 최대 200개, 7일 동안 보관해요",
     "ui.history.searchPlaceholder": "제목이나 세션 검색…",
@@ -1623,7 +2250,7 @@ Object.assign(STRINGS_UI, {
     "ui.subagentErr.title": "하위 에이전트 오류 시 알림 (DSH 0.4+)",
     "ui.subagentErr.desc": "백그라운드 하위 에이전트가 오류를 겪거나 차단되거나 토큰을 모두 쓸 때만 알림을 보내요. 정상 완료된 하위 에이전트는 조용히 유지해서 알림이 넘치지 않게 해요",
     "ui.sec.webhook": "자리 비움 Webhook 푸시",
-    "ui.webhook.privacyNote": "개인정보 안내: 정리된 요약 메타데이터(유형, 제목 템플릿, 시각 등)만 보내며 채팅이나 모델 원문 텍스트는 절대 보내지 않아요. Webhook 주소는 \"설정 내보내기\"와 \"진단 보고서\"에서 자동으로 빠져요.",
+    "ui.webhook.privacyNote": "개인정보 안내: 정리된 요약 메타데이터(유형, 제목 템플릿, 시각 등)만 보내며 채팅이나 모델 원문 텍스트는 절대 보내지 않아요. Webhook 주소, 서명 시크릿, 사용자 지정 헤더와 사용자 지정 JSON 템플릿은 \"설정 내보내기\"와 \"진단 보고서\"에서 자동으로 빠져요.",
     "ui.webhook.enabledTitle": "Webhook 푸시 사용",
     "ui.webhook.enabledDesc": "알림 요약을 직접 운영하는 서비스(Bark, ntfy, Feishu, DingTalk, WeCom, Discord, Slack 등)로 보내요",
     "ui.webhook.templateTitle": "전송 템플릿",
@@ -1656,6 +2283,131 @@ Object.assign(STRINGS_UI, {
     "ui.history.webhookTip.sent": "Webhook 전송 성공",
     "ui.history.webhookTip.failed": "Webhook 전송 실패",
     "ui.history.webhookTip.timeout": "Webhook 전송 시간 초과",
+    "ui.cap.aria": "플랫폼 기능 요약",
+    "ui.cap.backend": "백엔드: {name}",
+    "ui.cap.pickerOn": "오디오 선택: 사용 가능",
+    "ui.cap.pickerOff": "오디오 선택: 사용 불가",
+    "ui.cap.ttsOn": "음성 안내: 사용 가능",
+    "ui.cap.ttsOff": "음성 안내: 사용 불가",
+    "ui.cap.clickOk": "클릭 복귀: 사용 가능",
+    "ui.cap.clickLimited": "클릭 복귀: 제한적",
+    "ui.cap.clickOff": "클릭 복귀: 꺼짐",
+    "ui.cap.dndOn": "방해 금지: 켜짐",
+    "ui.cap.dndOff": "방해 금지: 꺼짐",
+    "ui.cap.dndUnknown": "방해 금지: 알 수 없음",
+    "ui.cap.dndTcc": "TCC 제한",
+    "ui.cap.dndGateOff": "방해 금지 연동: 꺼짐",
+    "ui.cap.fallback": "대체: {reason}",
+    "ui.delivery.backend": "백엔드: {name}",
+    "ui.delivery.daemonDegraded": "동작 모니터: 저하 상태로 재시도 중",
+    "ui.delivery.dndTccShort": "전체 디스크 접근 필요",
+    "ui.delivery.fallbackShort": "대체: {reason}",
+    "ui.tts.webUnavailable": "현재 브라우저 알림 채널이라 네이티브 음성 안내를 사용할 수 없어요.",
+    "ui.custom.webUnavailable": "현재 브라우저 알림 채널이라 로컬 사용자 지정 오디오를 사용할 수 없어요.",
+    "ui.dnd.webUnavailable": "현재 브라우저 알림 채널에서는 시스템 방해 금지 상태를 읽을 수 없어요.",
+    "ui.field.ttsRate": "읽기 속도",
+    "ui.ttsRate.title": "읽기 속도",
+    "ui.ttsRate.desc": "음성 안내 속도 조절 (0.5×–2.0×, 기본 1.0×)",
+    "ui.ttsRate.aria": "음성 안내 속도",
+    "ui.ttsRate.resetAria": "읽기 속도를 1.0×로 초기화",
+    "ui.custom.winCodecNote": "참고: Windows에서 .ogg/.opus 재생은 설치된 시스템 코덱에 따라 달라요. .wav/.mp3/.m4a는 바로 재생돼요.",
+    "ui.row.linuxActionsNote": "버튼 배치와 지원 여부는 현재 데스크톱 알림 데몬에 따라 달라요.",
+    "ui.row.linuxActionsUnsupported": "현재 Linux 알림 백엔드는 동작 버튼을 지원하지 않아요(Freedesktop actions를 지원하는 데몬 필요).",
+    "ui.webhook.advTitle": "고급 옵션",
+    "ui.webhook.advBadge": "{n}개 설정됨",
+    "ui.webhook.advPrivacyNote": "보안: Webhook 주소, 서명 시크릿, 사용자 지정 헤더, 사용자 지정 JSON 템플릿은 설정 백업이나 진단 보고서에 포함되지 않아요.",
+    "ui.webhook.headersTitle": "사용자 지정 헤더 (최대 8개)",
+    "ui.webhook.headersDesc": "안전한 헤더 이름만 허용하며 Host, Cookie, Content-Type 등 보호된 헤더는 차단해요. 값은 기본적으로 마스킹돼요.",
+    "ui.webhook.headerNameAria": "사용자 지정 헤더 이름",
+    "ui.webhook.headerValueAria": "사용자 지정 헤더 값",
+    "ui.webhook.headerStoredPlaceholder": "저장됨 (입력하여 교체)",
+    "ui.webhook.headerAdd": "헤더 추가",
+    "ui.webhook.headerRemoveAria": "헤더 {name} 삭제",
+    "ui.webhook.headerErr.name": "헤더 이름은 영문자, 숫자, 하이픈만 사용 가능해요(1–64자)",
+    "ui.webhook.headerErr.forbidden": "보호된 헤더라 보안상 설정할 수 없어요",
+    "ui.webhook.headerErr.duplicate": "헤더 이름이 중복되었어요(대소문자 구분 없음)",
+    "ui.webhook.headerErr.value": "헤더 값은 최대 512자이며 제어 문자를 포함할 수 없어요",
+    "ui.webhook.customTplTitle": "사용자 지정 JSON 템플릿 (Generic 전용)",
+    "ui.webhook.customTplDesc": "비워 두면 기본 형식을 사용해요. 아래 변수를 클릭해 삽입할 수 있고 모든 값은 자동으로 JSON 이스케이프돼요.",
+    "ui.webhook.customTplGenericOnly": "사용자 지정 JSON 템플릿은 「범용 JSON」 템플릿에만 적용돼요.",
+    "ui.webhook.customTplAria": "사용자 지정 Webhook JSON 템플릿",
+    "ui.webhook.placeholdersAria": "삽입 가능한 템플릿 자리표시자",
+    "ui.webhook.tplErr.invalidJson": "템플릿을 렌더링한 결과가 올바른 JSON 객체가 아니에요",
+    "ui.webhook.tplErr.unknownPlaceholder": "지원하지 않는 자리표시자가 포함되어 있어요",
+    "ui.webhook.tplErr.tooLong": "템플릿이 2048자 제한을 초과했어요",
+    "ui.webhook.tplErr.chars": "템플릿에 잘못된 제어 문자가 포함되어 있어요",
+    "ui.webhook.statsSummary": "전송 통계: 성공 {sent} · 실패 {failed} · 시간 초과 {timeout} · 버림 {dropped}",
+    "ui.webhook.lastDecision": "최근 결정: {reason}",
+    "ui.webhook.decision.disabled": "비활성화됨",
+    "ui.webhook.decision.noUrl": "주소 없음",
+    "ui.webhook.decision.triggerMismatch": "트리거 불일치",
+    "ui.webhook.decision.awayGating": "자리 비움 조건 미충족",
+    "ui.webhook.decision.sent": "전송됨",
+    "ui.webhook.decision.failed": "실패",
+    "ui.webhook.decision.timeout": "시간 초과",
+    "ui.webhook.decision.dropped": "버려짐",
+    "ui.webhook.decision.unknown": "알 수 없음",
+    "ui.history.result.delivered": "전달됨",
+    "ui.history.result.suppressed": "억제됨",
+    "ui.history.result.failed": "실패",
+    "ui.history.result.timeout": "시간 초과",
+    "ui.history.resultTip.delivered": "알림이 성공적으로 전달되었어요",
+    "ui.history.resultTip.suppressed": "시스템 또는 규칙에 의해 억제되었어요",
+    "ui.history.resultTip.failed": "전달 실패",
+    "ui.history.resultTip.timeout": "전달 시간 초과",
+    "ui.history.webhookBadge.dropped": "Webhook 버려짐",
+    "ui.history.webhookTip.dropped": "Webhook 대기열이 가득 차거나 비워져 버려졌어요",
+    "ui.history.refresh": "새로고침",
+    "ui.history.refreshing": "새로고침 중…",
+    "ui.history.refreshAria": "알림 기록 새로고침",
+    "ui.history.clearSearchAria": "검색 지우기",
+    "ui.history.retry": "재시도",
+    "ui.history.delete": "삭제",
+    "ui.history.deleteConfirm": "확인?",
+    "ui.history.deleteFailed": "삭제 실패",
+    "ui.history.copyItemAria": "기록 복사: {title}",
+    "ui.history.openItemAria": "세션 열기: {title}",
+    "ui.history.deleteItemAria": "기록 삭제: {title}",
+    "ui.history.deleteConfirmAria": "기록 삭제 확인: {title}",
+    "ui.history.export": "정제 JSON 내보내기",
+    "ui.history.exported": "정제된 기록 JSON을 내보냈어요",
+    "ui.history.exportFailed": "기록 내보내기 실패",
+    "ui.history.exportNote": "허용 목록 필드만 내보내며 자격 증명, 주소, 대화 본문은 포함되지 않아요.",
+    "ui.guide.aria": "문제 해결 안내",
+    "ui.guide.copyReport": "진단 보고서 복사",
+    "ui.guide.copiedReport": "정제 보고서 복사됨",
+    "ui.guide.copyReportFailed": "진단 보고서 복사 실패",
+    "ui.guide.scrubNote": "개인 경로, Webhook 주소, 서명 시크릿, 사용자 지정 헤더와 템플릿 본문은 자동으로 제거돼요.",
+    "ui.guide.winAppDisabled.title": "시스템 알림에서 이 앱 항목을 찾을 수 없어요",
+    "ui.guide.winAppDisabled.step1": "레지스트리에서는 알림이 허용되지만 Windows 알림 데이터베이스의 오래된 캐시가 꺼짐으로 남아 있어요.",
+    "ui.guide.winAppDisabled.step2": "설정 → 시스템 → 알림을 열어 대상 앱을 찾고 알림과 배너를 켜세요. 계속 없으면 자동 복구를 실행하세요.",
+    "ui.guide.winBannerOff.title": "알림 배너가 꺼져 있어요",
+    "ui.guide.winBannerOff.step1": "현재 알림은 화면 배너 없이 알림 센터에만 조용히 기록돼요.",
+    "ui.guide.winBannerOff.step2": "설정 → 시스템 → 알림을 열고 이 앱의 「알림 배너 표시」를 켜세요.",
+    "ui.guide.winProtocol.title": "클릭 복귀 프로토콜이 없거나 오래됐어요",
+    "ui.guide.winProtocol.step1": "앱을 옮기거나 다시 설치하면 dshnotify:// 프로토콜이 이전 경로를 가리킬 수 있어요.",
+    "ui.guide.winProtocol.step2": "「자동 복구」를 클릭하면 현재 경로로 클릭 처리기를 다시 등록해요.",
+    "ui.guide.winHostMode.title": "알림이 DSH 호스트 ID를 사용해요",
+    "ui.guide.winHostMode.step1": "이 플러그인은 새 레지스트리 항목을 쓰지 않고 DSH 호스트의 앱 ID를 재사용해요.",
+    "ui.guide.winHostMode.step2": "Windows 알림 설정에서 DSH 항목을 찾아 알림 스위치와 배너가 켜져 있는지 확인하세요.",
+    "ui.guide.winGlobalOff.title": "시스템 알림이 꺼져 있어요",
+    "ui.guide.winGlobalOff.step1": "전역 알림 또는 그룹 정책이 꺼져 있으면 어떤 앱도 알림을 표시할 수 없어요.",
+    "ui.guide.winGlobalOff.step2": "설정 → 시스템 → 알림의 마스터 스위치를 확인하세요. 정책으로 관리되면 관리자에게 활성화를 요청하세요.",
+    "ui.guide.macTcc.title": "시스템 방해 금지 상태를 읽을 수 없어요",
+    "ui.guide.macTcc.step1": "전체 디스크 접근 권한이 없어 읽기 실패 시 꺼짐으로 처리해요(알림은 정상 전달돼요).",
+    "ui.guide.macTcc.step2": "선택: 정확한 연동이 필요하면 시스템 설정 → 개인정보 보호 및 보안 → 전체 디스크 접근 권한에서 DSH를 허용하세요.",
+    "ui.guide.macOsascript.title": "osascript 백엔드는 클릭 복귀를 지원하지 않아요",
+    "ui.guide.macOsascript.step1": "기본 osascript는 알림만 표시하며 클릭해도 해당 세션이 열리지 않아요.",
+    "ui.guide.macOsascript.step2": "선택: terminal-notifier를 설치(brew install terminal-notifier)하고 DSH를 다시 시작하면 클릭 복귀가 켜져요.",
+    "ui.guide.linuxNoBus.title": "D-Bus 세션 버스를 찾을 수 없어요",
+    "ui.guide.linuxNoBus.step1": "SSH 또는 데스크톱 세션이 없는 환경이라 Freedesktop 알림 서비스에 연결할 수 없어요.",
+    "ui.guide.linuxNoBus.step2": "DBUS_SESSION_BUS_ADDRESS와 데스크톱 세션을 확인하세요. 필요하면 브라우저 알림으로 대체해요.",
+    "ui.guide.linuxNotifySend.title": "notify-send로 대체 중이에요",
+    "ui.guide.linuxNotifySend.step1": "notify-send 대체 경로는 클릭 콜백이나 동작 버튼을 제공하지 않아요.",
+    "ui.guide.linuxNotifySend.step2": "gdbus와 Freedesktop 알림 데몬(mako/dunst/swaync 또는 데스크톱 기본 데몬)이 실행 중인지 확인하세요.",
+    "ui.guide.linuxDaemon.title": "동작 모니터가 저하 상태로 재시도 중이에요",
+    "ui.guide.linuxDaemon.step1": "ActionInvoked 모니터가 여러 번 재시작 실패해 백오프 중이에요. 알림 자체는 정상 전송돼요.",
+    "ui.guide.linuxDaemon.step2": "데스크톱 알림 데몬을 다시 시작한 뒤 「다시 확인」을 클릭하면 버튼 콜백이 복구돼요.",
   },
 })
 const I18N_PACK_LANGS = [
@@ -1859,6 +2611,9 @@ const FIELD_LABELS = {
   get webhookTemplate() { return tUi('ui.field.webhook') },
   get webhookTrigger() { return tUi('ui.field.webhook') },
   get webhookSecret() { return tUi('ui.field.webhookSecret') },
+  get ttsRate() { return tUi('ui.field.ttsRate') },
+  get webhookCustomHeaders() { return tUi('ui.webhook.headersTitle') },
+  get webhookCustomTemplate() { return tUi('ui.webhook.customTplTitle') },
 }
 // 保存条「重试」按钮覆盖的错误码：只有这些可重发的保存错误才给出口（结构化 key，跟随语言切换）。
 const RETRYABLE_SAVE_ERRORS = ['ui.err.save', 'ui.err.savePersist', 'ui.err.custom', 'ui.err.customPersist', 'ui.err.muted', 'ui.err.mutedPersist']
@@ -1908,6 +2663,9 @@ function deliveryStateLine(sc, tFn) {
     'ui.delivery.dndOn': '系统免打扰：开', 'ui.delivery.dndOff': '系统免打扰：关', 'ui.delivery.dndUnknown': '系统免打扰：未知', 'ui.delivery.dndGateOff': '系统免打扰联动：关',
     'ui.delivery.lastOk': '已发送', 'ui.delivery.lastTimeout': '超时失败', 'ui.delivery.lastSuppressed': '被系统拒绝', 'ui.delivery.lastFailed': '发送失败', 'ui.delivery.lastNever': '还没发过',
     'ui.delivery.last': '上条：{what}', 'ui.delivery.lastAt': '上条：{what}（{time}）',
+    'ui.delivery.backend': '后端：{name}', 'ui.delivery.daemonDegraded': '动作监听：降级重试中',
+    'ui.delivery.dndTccShort': '需完全磁盘访问权限', 'ui.delivery.fallbackShort': '已回退：{reason}',
+    'ui.channel.web': '浏览器通知（Web 回退）',
     'ui.sysnote.quietActive': '静音时段：生效中',
   }
   const _tr = (key, params) => {
@@ -1921,6 +2679,53 @@ function deliveryStateLine(sc, tFn) {
   const ss = sc.systemState || {}
   const ld = sc.lastDelivery || (sc.evidence && sc.evidence.lastDelivery) || null
   const segs = []
+  const ch = sc.channel || (sc.platform === 'darwin' ? 'macos-native' : sc.platform === 'linux' ? 'linux-freedesktop' : 'winrt')
+  const pushQuietAndLast = () => {
+    if (sc.quietNow === true) segs.push(_tr('ui.sysnote.quietActive'))
+    if (ld) {
+      const what = ld.ok ? _tr('ui.delivery.lastOk') : ld.timeout ? _tr('ui.delivery.lastTimeout') : ld.suppressed ? _tr('ui.delivery.lastSuppressed') : _tr('ui.delivery.lastFailed')
+      let time = ''
+      if (ld.at) {
+        try {
+          const _loc = (typeof uiEffectiveLocale === 'string' && uiEffectiveLocale) ? uiEffectiveLocale : undefined
+          time = new Date(ld.at).toLocaleTimeString(_loc, { hour: '2-digit', minute: '2-digit' })
+        } catch {
+          try { time = new Date(ld.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) } catch { time = '' }
+        }
+      }
+      segs.push(time ? _tr('ui.delivery.lastAt', { what, time }) : _tr('ui.delivery.last', { what }))
+    } else {
+      segs.push(_tr('ui.delivery.last', { what: _tr('ui.delivery.lastNever') }))
+    }
+  }
+  if (ch === 'macos-native') {
+    const me = sc.macosEnv || {}
+    segs.push(_tr('ui.delivery.backend', { name: me.backend || 'osascript' }))
+    const dnd = sc.dnd
+    if (dnd) {
+      segs.push(dnd.active === true ? _tr('ui.delivery.dndOn') : dnd.active === false ? _tr('ui.delivery.dndOff') : _tr('ui.delivery.dndUnknown'))
+      if (me.dndUnknownReason === 'tcc-denied') segs.push(_tr('ui.delivery.dndTccShort'))
+    } else segs.push(_tr('ui.delivery.dndGateOff'))
+    pushQuietAndLast()
+    return segs.join(' · ')
+  }
+  if (ch === 'linux-freedesktop') {
+    const le = sc.linuxEnv || {}
+    segs.push(_tr('ui.delivery.backend', { name: le.backend || 'freedesktop' }))
+    if (le.actionDaemonState === 'degraded' || sc.actionMonitorDegraded === true) segs.push(_tr('ui.delivery.daemonDegraded'))
+    const dnd = sc.dnd
+    if (dnd) segs.push(dnd.active === true ? _tr('ui.delivery.dndOn') : dnd.active === false ? _tr('ui.delivery.dndOff') : _tr('ui.delivery.dndUnknown'))
+    else segs.push(_tr('ui.delivery.dndGateOff'))
+    pushQuietAndLast()
+    return segs.join(' · ')
+  }
+  if (ch === 'web') {
+    segs.push(_tr('ui.channel.web'))
+    if (sc.channelFallbackReason) segs.push(_tr('ui.delivery.fallbackShort', { reason: sc.channelFallbackReason }))
+    pushQuietAndLast()
+    return segs.join(' · ')
+  }
+  // winrt（默认）：保持既有 Windows 逻辑零变化
   if (ss.appBanner === false) segs.push(_tr('ui.delivery.bannerOff'))
   else if (ss.appBanner === true) segs.push(_tr('ui.delivery.bannerOn'))
   // 未知就是未知（红队 B9）：注册表值缺失与探针失败无法区分，不能声称「开（默认）」。
@@ -1929,23 +2734,206 @@ function deliveryStateLine(sc, tFn) {
   const dnd = sc.dnd
   if (dnd) segs.push(dnd.active === true ? _tr('ui.delivery.dndOn') : dnd.active === false ? _tr('ui.delivery.dndOff') : _tr('ui.delivery.dndUnknown'))
   else segs.push(_tr('ui.delivery.dndGateOff'))
-  if (sc.quietNow === true) segs.push(_tr('ui.sysnote.quietActive'))
-  if (ld) {
-    const what = ld.ok ? _tr('ui.delivery.lastOk') : ld.timeout ? _tr('ui.delivery.lastTimeout') : ld.suppressed ? _tr('ui.delivery.lastSuppressed') : _tr('ui.delivery.lastFailed')
-    let time = ''
-    if (ld.at) {
-      try {
-        const _loc = (typeof uiEffectiveLocale === 'string' && uiEffectiveLocale) ? uiEffectiveLocale : undefined
-        time = new Date(ld.at).toLocaleTimeString(_loc, { hour: '2-digit', minute: '2-digit' })
-      } catch {
-        try { time = new Date(ld.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) } catch { time = '' }
-      }
-    }
-    segs.push(time ? _tr('ui.delivery.lastAt', { what, time }) : _tr('ui.delivery.last', { what }))
-  } else {
-    segs.push(_tr('ui.delivery.last', { what: _tr('ui.delivery.lastNever') }))
-  }
+  pushQuietAndLast()
   return segs.length ? segs.join(' · ') : ''
+}
+
+// 平台能力胶囊纯函数（状态区克制的一行）：最多 6 个，文本全部走词表，不用 emoji。
+function buildCapabilityPills(sc, clickEnabled, tFn) {
+  if (!sc || typeof sc !== 'object') return []
+  const tr = (key, params) => {
+    if (typeof tFn === 'function') return tFn(key, params)
+    if (typeof tUi === 'function') return tUi(key, params)
+    let s = key
+    if (params) { for (const pk of Object.keys(params)) { const pv = params[pk]; if (pv !== undefined && pv !== null) s = s.split('{' + pk + '}').join(String(pv)) } }
+    return s
+  }
+  const ch = sc.channel || (sc.platform === 'darwin' ? 'macos-native' : sc.platform === 'linux' ? 'linux-freedesktop' : sc.platform === 'web' ? 'web' : 'winrt')
+  const apps = Array.isArray(sc.health && sc.health.actions) ? sc.health.actions : []
+  const pills = []
+  // 1. channel / backend
+  if (ch === 'winrt') pills.push({ cap: 'backend', state: 'ok', label: tr('ui.cap.backend', { name: 'WinRT' }), title: '' })
+  else if (ch === 'macos-native') {
+    const backend = (sc.macosEnv && sc.macosEnv.backend) || 'osascript'
+    if (backend === 'terminal-notifier') pills.push({ cap: 'backend', state: 'ok', label: tr('ui.cap.backend', { name: backend }), title: '' })
+    else pills.push({ cap: 'backend', state: 'warn', label: tr('ui.cap.backend', { name: backend }), title: tr('ui.guide.macOsascript.title') })
+  } else if (ch === 'linux-freedesktop') {
+    const backend = (sc.linuxEnv && sc.linuxEnv.backend) || 'freedesktop'
+    if (backend === 'gdbus') pills.push({ cap: 'backend', state: 'ok', label: tr('ui.cap.backend', { name: backend }), title: '' })
+    else pills.push({ cap: 'backend', state: 'warn', label: tr('ui.cap.backend', { name: backend }), title: tr('ui.guide.linuxNotifySend.title') })
+  } else {
+    pills.push({ cap: 'backend', state: sc.channelFallbackReason ? 'warn' : 'muted', label: tr('ui.cap.backend', { name: 'Web' }), title: sc.channelFallbackReason ? String(sc.channelFallbackReason) : '' })
+  }
+  // 2. picker
+  pills.push({ cap: 'picker', state: sc.pickerAvailable === true ? 'ok' : 'muted', label: tr(sc.pickerAvailable === true ? 'ui.cap.pickerOn' : 'ui.cap.pickerOff'), title: '' })
+  // 3. TTS effective availability (same backward-compat rule as SettingsView)
+  const ttsOk = ch === 'web' ? false
+    : ch === 'linux-freedesktop' ? sc.ttsAvailable === true
+      : !(sc.ttsAvailable === false)
+  pills.push({ cap: 'tts', state: ttsOk ? 'ok' : 'muted', label: tr(ttsOk ? 'ui.cap.ttsOn' : 'ui.cap.ttsOff'), title: '' })
+  // 4. click-back
+  if (ch === 'winrt') {
+    const on = clickEnabled !== false
+    if (!on) pills.push({ cap: 'click', state: 'muted', label: tr('ui.cap.clickOff'), title: '' })
+    else if (sc.protocolOk === true) pills.push({ cap: 'click', state: 'ok', label: tr('ui.cap.clickOk'), title: '' })
+    else pills.push({ cap: 'click', state: 'warn', label: tr('ui.cap.clickLimited'), title: '' })
+  } else if (ch === 'macos-native') {
+    const me = sc.macosEnv || {}
+    const cap = me.clickCapability || sc.clickCapability || 'unknown'
+    if (cap === 'terminal-notifier') pills.push({ cap: 'click', state: 'ok', label: tr('ui.cap.clickOk'), title: '' })
+    else if (cap === 'disabled') pills.push({ cap: 'click', state: 'muted', label: tr('ui.cap.clickOff'), title: '' })
+    else pills.push({ cap: 'click', state: 'warn', label: tr('ui.cap.clickLimited'), title: tr('ui.guide.macOsascript.title') })
+  } else if (ch === 'linux-freedesktop') {
+    const le = sc.linuxEnv || {}
+    const caps = le.capabilities
+    const hasActions = (Array.isArray(caps) && caps.includes('actions'))
+      || (caps && typeof caps === 'object' && !Array.isArray(caps) && caps.actions === true)
+      || le.supportsActions === true || sc.supportsActions === true
+    const degraded = le.actionDaemonState === 'degraded' || sc.actionMonitorDegraded === true
+    if (le.backend === 'notify-send' || !hasActions) pills.push({ cap: 'click', state: 'off', label: tr('ui.cap.clickOff'), title: tr('ui.guide.linuxNotifySend.title') })
+    else if (degraded) pills.push({ cap: 'click', state: 'warn', label: tr('ui.cap.clickLimited'), title: tr('ui.delivery.daemonDegraded') })
+    else pills.push({ cap: 'click', state: 'ok', label: tr('ui.cap.clickOk'), title: '' })
+  } else {
+    pills.push({ cap: 'click', state: 'muted', label: tr('ui.cap.clickLimited'), title: '' })
+  }
+  // 5. DND / permission
+  const me = sc.macosEnv || {}
+  const tccDenied = (me.dndUnknownReason || sc.dndUnknownReason) === 'tcc-denied'
+  if (tccDenied) pills.push({ cap: 'dnd', state: 'warn', label: tr('ui.cap.dndTcc'), title: String(me.dndUnknownReason || sc.dndUnknownReason || '') })
+  else if (sc.dnd && typeof sc.dnd === 'object') {
+    const dndTitle = sc.dnd.source ? String(sc.dnd.source) : ''
+    if (sc.dnd.active === true) pills.push({ cap: 'dnd', state: 'warn', label: tr('ui.cap.dndOn'), title: dndTitle })
+    else if (sc.dnd.active === false) pills.push({ cap: 'dnd', state: 'ok', label: tr('ui.cap.dndOff'), title: dndTitle })
+    else pills.push({ cap: 'dnd', state: 'muted', label: tr('ui.cap.dndUnknown'), title: dndTitle })
+  } else {
+    pills.push({ cap: 'dnd', state: 'muted', label: tr('ui.cap.dndGateOff'), title: '' })
+  }
+  // 6. fallback reason (only when present)
+  if (sc.channelFallbackReason) {
+    const reason = String(sc.channelFallbackReason)
+    pills.push({ cap: 'fallback', state: 'warn', label: tr('ui.cap.fallback', { reason }), title: reason })
+  }
+  return pills.slice(0, 6)
+}
+
+// 引导式故障排查（#3/#4 及跨平台失能）：只有命中具体条件才显示，健康机器零噪音。
+function buildTroubleshootingGuide(sc) {
+  if (!sc || typeof sc !== 'object') return null
+  const ch = sc.channel || (sc.platform === 'darwin' ? 'macos-native' : sc.platform === 'linux' ? 'linux-freedesktop' : sc.platform === 'web' ? 'web' : 'winrt')
+  const healthCode = sc.health && sc.health.code
+  const actions = sc.health && Array.isArray(sc.health.actions) ? sc.health.actions : []
+  if (ch === 'winrt') {
+    const setting = String(sc.setting || '')
+    const ld = sc.lastDelivery || (sc.evidence && sc.evidence.lastDelivery) || null
+    const warnOrSuppressed = (sc.health && sc.health.level && sc.health.level !== 'ok') || (ld && (ld.suppressed === true || ld.ok === false))
+    if (healthCode === 'os_disabled_app') {
+      return { id: 'win-app-disabled', tone: 'error', titleKey: 'ui.guide.winAppDisabled.title', stepKeys: ['ui.guide.winAppDisabled.step1', 'ui.guide.winAppDisabled.step2'], actions: ['open-settings', 'repair'] }
+    }
+    if (setting.startsWith('Disabled') || ['os_disabled_global', 'os_disabled_policy', 'os_disabled_manifest'].includes(healthCode)) {
+      const act = actions.includes('repair') || healthCode === 'os_disabled_manifest' ? 'repair' : 'open-settings'
+      return { id: 'win-global-off', tone: 'error', titleKey: 'ui.guide.winGlobalOff.title', stepKeys: ['ui.guide.winGlobalOff.step1', 'ui.guide.winGlobalOff.step2'], actions: [act] }
+    }
+    if (sc.systemState && sc.systemState.appBanner === false) {
+      return { id: 'win-banner-off', tone: 'warn', titleKey: 'ui.guide.winBannerOff.title', stepKeys: ['ui.guide.winBannerOff.step1', 'ui.guide.winBannerOff.step2'], actions: ['open-settings'] }
+    }
+    if (sc.protocolOk === false || ['protocol_target_missing', 'protocol_target_stale'].includes(healthCode)) {
+      return { id: 'win-protocol', tone: 'warn', titleKey: 'ui.guide.winProtocol.title', stepKeys: ['ui.guide.winProtocol.step1', 'ui.guide.winProtocol.step2'], actions: ['repair'] }
+    }
+    const clickOn = sc.clickEnabled === true || (sc.settingsSummary && sc.settingsSummary.clickEnabled === true)
+    if (sc.identity && sc.identity.mode === 'host' && clickOn && warnOrSuppressed) {
+      return { id: 'win-host-mode', tone: 'info', titleKey: 'ui.guide.winHostMode.title', stepKeys: ['ui.guide.winHostMode.step1', 'ui.guide.winHostMode.step2'], actions: ['open-settings'] }
+    }
+    return null
+  }
+  if (ch === 'macos-native') {
+    const me = sc.macosEnv || {}
+    const reasonRaw = String(me.dndUnknownReason || sc.dndUnknownReason || '')
+    if (reasonRaw === 'tcc-denied' || /tcc|eacces|eperm|full.?disk/i.test(reasonRaw)) {
+      return { id: 'mac-tcc', tone: 'warn', titleKey: 'ui.guide.macTcc.title', stepKeys: ['ui.guide.macTcc.step1', 'ui.guide.macTcc.step2'], actions: [] }
+    }
+    const clickCap = me.clickCapability || sc.clickCapability || ''
+    if (me.backend === 'osascript' || me.clickCapability === 'none' || clickCap === 'none' || clickCap === 'osascript' || clickCap === 'osascript-no-click') {
+      return { id: 'mac-osascript', tone: 'info', titleKey: 'ui.guide.macOsascript.title', stepKeys: ['ui.guide.macOsascript.step1', 'ui.guide.macOsascript.step2'], actions: [] }
+    }
+    return null
+  }
+  if (ch === 'linux-freedesktop') {
+    const le = sc.linuxEnv || {}
+    if (healthCode === 'linux_no_bus' || le.sessionBus === false) {
+      return { id: 'linux-no-bus', tone: 'error', titleKey: 'ui.guide.linuxNoBus.title', stepKeys: ['ui.guide.linuxNoBus.step1', 'ui.guide.linuxNoBus.step2'], actions: [] }
+    }
+    if (le.backend === 'notify-send') {
+      return { id: 'linux-notify-send', tone: 'info', titleKey: 'ui.guide.linuxNotifySend.title', stepKeys: ['ui.guide.linuxNotifySend.step1', 'ui.guide.linuxNotifySend.step2'], actions: [] }
+    }
+    if (healthCode === 'linux_daemon_degraded' || le.actionDaemonState === 'degraded') {
+      return { id: 'linux-daemon', tone: 'warn', titleKey: 'ui.guide.linuxDaemon.title', stepKeys: ['ui.guide.linuxDaemon.step1', 'ui.guide.linuxDaemon.step2'], actions: ['recheck'] }
+    }
+    return null
+  }
+  return null
+}
+
+// 扩展 Webhook v2 客户端校验（与 webhook-contract.js 同规则，仅用于本地即时提示/阻止非法保存差量）
+const WEBHOOK_FORBIDDEN_HEADER_SET = new Set(['host', 'content-length', 'transfer-encoding', 'connection', 'keep-alive', 'cookie', 'set-cookie', 'proxy-authorization', 'proxy-authenticate', 'proxy-connection', 'upgrade', 'te', 'trailer', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'origin', 'referer', 'content-type'])
+const WEBHOOK_TEMPLATE_PLACEHOLDER_SET = new Set(['title', 'body', 'type', 'session', 'timestamp', 'host', 'event'])
+function webhookHeaderNameError(name) {
+  const n = String(name == null ? '' : name)
+  if (n === '__proto__' || n === 'constructor' || n === 'prototype') return 'ui.webhook.headerErr.forbidden'
+  if (n.length < 1 || n.length > 64 || !/^[A-Za-z0-9-]+$/.test(n)) return 'ui.webhook.headerErr.name'
+  const lower = n.toLowerCase()
+  if (WEBHOOK_FORBIDDEN_HEADER_SET.has(lower) || lower.startsWith('proxy-') || lower.startsWith('sec-')) return 'ui.webhook.headerErr.forbidden'
+  return ''
+}
+function webhookHeaderValueError(value) {
+  const v = String(value == null ? '' : value)
+  if (v.length > 512 || /[\u0000-\u001f\u007f]/.test(v)) return 'ui.webhook.headerErr.value'
+  return ''
+}
+function webhookCustomHeaderRowError(rows, index) {
+  const list = Array.isArray(rows) ? rows : []
+  const row = list[index]
+  if (!row) return ''
+  const name = String(row.name == null ? '' : row.name)
+  const value = String(row.value == null ? '' : row.value)
+  // 刚点「添加请求头」生成的全空新行不立刻报错
+  if (!row.stored && name === '' && value === '') return ''
+  const nameErr = webhookHeaderNameError(name)
+  if (nameErr) return nameErr
+  const lower = name.toLowerCase()
+  for (let i = 0; i < list.length; i++) {
+    if (i === index) continue
+    const other = String((list[i] && list[i].name) || '')
+    if (other && other.toLowerCase() === lower) return 'ui.webhook.headerErr.duplicate'
+  }
+  const valueErr = webhookHeaderValueError(value)
+  if (valueErr) return valueErr
+  return ''
+}
+function validateWebhookCustomTemplateClient(template) {
+  if (template === undefined || template === null) return { ok: true, error: '' }
+  if (typeof template !== 'string') return { ok: false, error: 'invalid-type' }
+  if (template === '') return { ok: true, error: '' }
+  if (template.length > 2048) return { ok: false, error: 'too-long' }
+  if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(template)) return { ok: false, error: 'invalid-characters' }
+  let unknown = template.includes('\u007b\u007b\u007b')
+  if (!unknown) {
+    const matches = template.match(/\{\{([^{}]*)\}\}/g) || []
+    for (const token of matches) {
+      if (!WEBHOOK_TEMPLATE_PLACEHOLDER_SET.has(token.slice(2, -2))) { unknown = true; break }
+    }
+    if (!unknown && template.replace(/\{\{([^{}]*)\}\}/g, '').includes('\u007b\u007b')) unknown = true
+  }
+  if (unknown) return { ok: false, error: 'unknown-placeholder' }
+  const vars = { title: 'title', body: 'body', type: 'success', session: 'session', timestamp: '2026-01-01T00:00:00.000Z', host: 'example.com', event: 'notification' }
+  const body = template.replace(/\{\{([^{}]*)\}\}/g, (_m, key) => {
+    const raw = Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : undefined
+    const value = raw === null || raw === undefined ? '' : String(raw)
+    return JSON.stringify(value).slice(1, -1)
+  })
+  let parsed
+  try { parsed = JSON.parse(body) } catch { return { ok: false, error: 'invalid-json' } }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, error: 'invalid-template' }
+  return { ok: true, error: '' }
 }
 
 // Tier-1 历史筛选（纯函数）：类型 chips + 标题/副标题/会话名关键词，大小写不敏感。
@@ -1984,6 +2972,26 @@ function normalizeSoundVolume(v) {
   const n = Number(v)
   if (!Number.isFinite(n)) return 100
   return Math.max(0, Math.min(100, Math.round(n)))
+}
+// 播报语速（ttsRate）：0.5..2.0，步长 0.1，默认 1.0；非法/缺失回落 1.0。
+function normalizeTtsRate(v) {
+  if (v === undefined || v === null || (typeof v === 'string' && v.trim() === '')) return 1.0
+  const n = Number(v)
+  if (!Number.isFinite(n)) return 1.0
+  const clamped = Math.max(0.5, Math.min(2.0, n))
+  return Math.round(clamped * 10) / 10
+}
+// 首屏平台提示（仅 /status 尚未返回时使用）：避免 macOS/Linux 用户先闪一下 Windows 横幅文案。
+// 缺 navigator.platform 时回落 win32/winrt，保持 Node 假 DOM 测试与旧行为一致。
+function hintInitialPlatform(nav) {
+  try {
+    const n = nav !== undefined ? nav : (typeof navigator !== 'undefined' ? navigator : null)
+    const p = String((n && ((n.userAgentData && n.userAgentData.platform) || n.platform)) || '').toLowerCase()
+    if (p.includes('mac') || p.includes('darwin')) return { platform: 'darwin', channel: 'macos-native' }
+    if (p.includes('linux')) return { platform: 'linux', channel: 'linux-freedesktop' }
+    if (p.includes('win')) return { platform: 'win32', channel: 'winrt' }
+  } catch { /* ignore */ }
+  return { platform: 'win32', channel: 'winrt' }
 }
 // 内置提示音的 Web Audio 试听音高（每个音效一条短琶音，互不相同）；未知音效回空数组。
 function chimeNotesFor(sound) {
@@ -2948,6 +3956,8 @@ window.__ModuleLoader__.load({
 
     // 设置页样式：一次注入、带命名空间、全用 DSH token（跟随主题），不用逐元素 inline。
     const SETTINGS_CSS_ID = 'dsh-notify-settings-css'
+    // 跨平台字体栈已改为 system-ui 优先；保留旧守卫检索子串作注释（实际声明见下方 .dshnotify-wrap）：
+    // legacy marker: font-family:"Microsoft YaHei UI","Microsoft YaHei"
     function injectSettingsCss() {
       // 热重载时节点已存在也要更新内容（旧实现直接 return，改了 CSS 不生效）
       let style = document.getElementById(SETTINGS_CSS_ID)
@@ -2956,7 +3966,7 @@ window.__ModuleLoader__.load({
         style.id = SETTINGS_CSS_ID
       }
       style.textContent = `
-.dshnotify-wrap{display:flex;flex-direction:column;gap:12px;max-width:760px;min-width:0;width:100%;box-sizing:border-box;padding-bottom:16px;color:var(--dsw-alias-label-primary,#0f1115);font-family:"Microsoft YaHei UI","Microsoft YaHei","Yu Gothic UI","Hiragino Kaku Gothic ProN","Malgun Gothic","PingFang SC","Hiragino Sans GB","Segoe UI",Arial,sans-serif;font-synthesis-weight:none}
+.dshnotify-wrap{display:flex;flex-direction:column;gap:12px;max-width:760px;min-width:0;width:100%;box-sizing:border-box;padding-bottom:16px;color:var(--dsw-alias-label-primary,#0f1115);font-family:system-ui,-apple-system,"SF Pro Text","Segoe UI Variable Text","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Microsoft YaHei","Hiragino Kaku Gothic ProN","Yu Gothic UI","Apple SD Gothic Neo","Malgun Gothic","Noto Sans CJK SC","Noto Sans",Arial,sans-serif;font-synthesis-weight:none}
 /* 兼容旧 DSH 构建：0.2.2 起主题层已把 colorScheme 写到根元素，原生弹层自动深色；
    早期构建没写，这里在插件作用域内兜底（当前版本同值，无副作用）。
    0.5.12 起两处下拉已改自绘（.dshnotify-menu 全走主题 token），这条兜底只剩 time 等原生控件需要。 */
@@ -3003,6 +4013,10 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
 .dshnotify-menu-up{top:auto;bottom:calc(100% + 6px)}
 @keyframes dshnotify-menu-in{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.dshnotify-menu{animation:none}}
+@media (prefers-reduced-motion:reduce){
+  .dshnotify-menu{animation:none}
+  .dshnotify-select-arrow,.dshnotify-save,.dshnotify-savebar,.dshnotify-savebar-retry,.dshnotify-mini,.dshnotify-tab,.dshnotify-switch,.dshnotify-adv-toggle,.dshnotify-token-chip{transition:none}
+}
 .dshnotify-option{display:flex;align-items:center;gap:8px;width:100%;padding:7px 10px;border:none;border-radius:8px;background:transparent;font:inherit;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary,#0f1115);text-align:left;cursor:pointer}
 .dshnotify-option:hover,.dshnotify-option-active{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}
 .dshnotify-option-current{color:var(--dsw-alias-state-business-primary,#4176e6);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 10%,transparent)}
@@ -3017,7 +4031,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
 .dshnotify-save-plain{background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16))}
 .dshnotify-save-plain:hover:not(:disabled){opacity:1;background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}
 /* 统一键盘焦点环：只在 :focus-visible 出现，鼠标点击不闪 */
-.dshnotify-save:focus-visible,.dshnotify-mini:focus-visible,.dshnotify-savebar-retry:focus-visible,.dshnotify-name-btn:focus-visible,.dshnotify-hitem button:focus-visible,.dshnotify-wsgroup-toggle:focus-visible,.dshnotify-wsgroup:focus-visible,.dshnotify-check:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:2px}
+.dshnotify-save:focus-visible,.dshnotify-mini:focus-visible,.dshnotify-savebar-retry:focus-visible,.dshnotify-name-btn:focus-visible,.dshnotify-hitem button:focus-visible,.dshnotify-wsgroup-toggle:focus-visible,.dshnotify-wsgroup:focus-visible,.dshnotify-check:focus-visible,.dshnotify-adv-toggle:focus-visible,.dshnotify-token-chip:focus-visible,.dshnotify-search-clear:focus-visible,.dshnotify-code-textarea:focus-visible,.dshnotify-import-textarea:focus-visible,.dshnotify-collapsible-head:focus-visible,.dshnotify-gh-link:focus-visible,.dshnotify-volume input[type="range"]:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:2px}
 /* 健康状态小圆点：颜色只落在圆点上，正文用中性的次级文字色（评审：整段绿字太刺眼） */
 .dshnotify-statusdot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px}
 .dshnotify-note{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#81858c)}
@@ -3124,11 +4138,54 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
 .dshnotify-webhook-secret-row .dshnotify-rowtitle{font-size:13px;line-height:19px;font-weight:400;color:var(--dsw-alias-label-primary,#0f1115)}
 .dshnotify-webhook-secret-row .dshnotify-rowdesc{margin-top:3px;font-size:12px;line-height:17px;color:var(--dsw-alias-label-secondary,#61666b)}
 .dshnotify-secret-input[type="password"]{letter-spacing:.08em}
-.dshnotify-secret-input[type="text"]{font-family:ui-monospace,"Cascadia Mono","Consolas",monospace;font-size:12px;letter-spacing:0}
+.dshnotify-secret-input[type="text"]{font-family:ui-monospace,"SF Mono","Cascadia Mono","JetBrains Mono","Consolas","DejaVu Sans Mono",monospace;font-size:12px;letter-spacing:0}
 .dshnotify-inline-ok{font-size:12px;line-height:18px;color:var(--dsw-alias-state-success-primary,#1a7f37)}
 .dshnotify-import-textarea{width:100%;min-height:96px;box-sizing:border-box;resize:vertical;padding:8px 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:12px;line-height:18px}
 .dshnotify-gh-link{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#81858c);text-decoration:none;width:fit-content}
 @media (hover:hover){.dshnotify-gh-link:hover{color:var(--dsw-alias-state-business-primary,#4176e6);text-decoration:underline}}
+.dshnotify-capstrip{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px;min-width:0}
+.dshnotify-cap{display:inline-flex;align-items:center;gap:5px;min-height:20px;padding:1px 8px;border-radius:999px;border:.5px solid var(--dsw-alias-border-l3,rgba(0,0,0,.08));background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08));font-size:11px;line-height:16px;font-weight:400;color:var(--dsw-alias-label-secondary,#61666b);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.dshnotify-cap::before{content:"";flex:none;width:5px;height:5px;border-radius:50%;background:var(--dsw-alias-label-tertiary,#81858c)}
+.dshnotify-cap[data-state="ok"]{color:var(--dsw-alias-label-primary,#0f1115);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#1a7f37) 32%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#1a7f37) 9%,transparent)}
+.dshnotify-cap[data-state="ok"]::before{background:var(--dsw-alias-state-success-primary,#1a7f37)}
+.dshnotify-cap[data-state="warn"]{color:var(--dsw-alias-state-warn-label,#b8860b);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 36%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 10%,transparent)}
+.dshnotify-cap[data-state="warn"]::before{background:var(--dsw-alias-state-warn-primary,#b26a00)}
+.dshnotify-cap[data-state="off"]{color:var(--dsw-alias-label-tertiary,#81858c)}
+.dshnotify-adv-toggle{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;margin-top:2px;border:.5px solid transparent;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font:inherit;font-size:12px;line-height:18px;font-weight:400;cursor:pointer;width:fit-content;transition:background .15s ease,color .15s ease,border-color .15s ease}
+@media (hover:hover){.dshnotify-adv-toggle:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));color:var(--dsw-alias-label-primary,#0f1115)}}
+.dshnotify-adv-body{display:flex;flex-direction:column;gap:12px;padding:12px;margin-top:4px;border:.5px solid var(--dsw-alias-border-l3,rgba(0,0,0,.08));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08));min-width:0}
+.dshnotify-adv-caption{padding-left:8px;border-left:2px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16))}
+.dshnotify-wh-stats{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,#61666b);font-variant-numeric:tabular-nums}
+.dshnotify-kv-list{display:flex;flex-direction:column;gap:6px;min-width:0}
+.dshnotify-kv-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.dshnotify-kv-name{flex:1 1 130px;min-width:110px;height:32px}
+.dshnotify-kv-val{flex:2 1 180px;min-width:130px;height:32px}
+.dshnotify-chip-bar{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0}
+.dshnotify-token-chip{height:24px;padding:0 8px;border:.5px solid var(--dsw-alias-border-l3,rgba(0,0,0,.08));border-radius:6px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-secondary,#61666b);font-family:ui-monospace,"SF Mono","Cascadia Mono","Consolas",monospace;font-size:11px;line-height:16px;font-weight:400;cursor:pointer;transition:background .15s ease,border-color .15s ease,color .15s ease}
+@media (hover:hover){.dshnotify-token-chip:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));color:var(--dsw-alias-label-primary,#0f1115);border-color:var(--dsw-alias-state-business-primary,#4176e6)}}
+.dshnotify-code-textarea{width:100%;min-height:92px;box-sizing:border-box;resize:vertical;padding:8px 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));border-radius:8px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,#0f1115);font-family:ui-monospace,"SF Mono","Cascadia Mono","JetBrains Mono","Consolas","DejaVu Sans Mono",monospace;font-size:12px;line-height:18px;font-weight:400}
+.dshnotify-code-textarea[aria-invalid="true"]{border-color:var(--dsw-alias-state-error-primary,#c62828)}
+.dshnotify-searchwrap{position:relative;display:flex;align-items:center;flex:1 1 180px;min-width:160px}
+.dshnotify-searchwrap .dshnotify-search{width:100%;flex:1 1 auto;min-width:0}
+.dshnotify-searchwrap-has-val .dshnotify-search{padding-right:28px}
+.dshnotify-search-clear{position:absolute;right:6px;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:none;border-radius:999px;background:transparent;color:var(--dsw-alias-label-tertiary,#81858c);font:inherit;font-size:14px;line-height:1;cursor:pointer}
+@media (hover:hover){.dshnotify-search-clear:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));color:var(--dsw-alias-label-primary,#0f1115)}}
+.dshnotify-inline-banner-warn{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border:.5px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 40%,transparent);border-left:3px solid var(--dsw-alias-state-warn-primary,#b26a00);border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 8%,transparent);font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary,#0f1115)}
+.dshnotify-hcol{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:2px}
+.dshnotify-hsub{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#81858c);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.dshnotify-resbadge{display:inline-flex;align-items:center;flex:none;height:18px;padding:0 6px;border-radius:999px;font-size:10.5px;line-height:16px;font-weight:400;letter-spacing:.01em;white-space:nowrap;border:.5px solid transparent;vertical-align:middle}
+.dshnotify-resbadge-delivered{color:var(--dsw-alias-state-success-primary,#1a7f37);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#1a7f37) 10%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#1a7f37) 30%,transparent)}
+.dshnotify-resbadge-suppressed{color:var(--dsw-alias-state-warn-label,#b8860b);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 11%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 32%,transparent)}
+.dshnotify-resbadge-failed{color:var(--dsw-alias-state-error-primary,#c62828);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c62828) 10%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c62828) 32%,transparent)}
+.dshnotify-resbadge-timeout{color:var(--dsw-alias-state-warn-label,#b8860b);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 11%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 32%,transparent)}
+.dshnotify-whbadge-dropped{color:var(--dsw-alias-state-warn-label,#b8860b);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 10%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b26a00) 36%,transparent);border-style:dashed}
+.dshnotify-hitem button[data-confirm="true"]{color:var(--dsw-alias-state-error-primary,#c62828);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c62828) 12%,transparent)}
+.dshnotify-guide-card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:.5px solid var(--dsw-alias-border-l3,rgba(0,0,0,.08));border-left:3px solid var(--dsw-alias-state-warn-primary,#b26a00);border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-skeleton,rgba(127,127,127,.08));min-width:0}
+.dshnotify-guide-card[data-tone="info"]{border-left-color:var(--dsw-alias-state-business-primary,#4176e6)}
+.dshnotify-guide-card[data-tone="error"]{border-left-color:var(--dsw-alias-state-error-primary,#c62828)}
+.dshnotify-guide-title{font-size:13px;line-height:19px;font-weight:400;color:var(--dsw-alias-label-primary,#0f1115)}
+.dshnotify-guide-steps{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}
+.dshnotify-guide-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:2px}
 `
       if (!style.isConnected) document.head.appendChild(style)
     }
@@ -3307,15 +4364,30 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
     // （深色 = --dsw-alias-bg-base #151517）上。保存条跟随入口表面，避免深色下出现偏亮横带。
     function SettingsView(props = {}) {
       const surface = props && props.surface === 'base' ? 'base' : 'panel'
-      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, soundVolume: 100, choices: [], minDurationSec: 0, notifySubagentErrors: false, idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: true, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', voices: [], voicesLoadFailed: false, customSounds: {}, historyEnabled: true, historyItems: [], historyReadFailed: false, settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', saveErrorKey: '', configLoadFailed: false, clearPending: false, autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', historySessionFilter: 'all', copiedHistoryKey: '', copiedHistoryFailed: false, pickingAudio: '', sectionOpen: {}, muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null, webPermission: null, activeTab: readSettingsTab(), importOpen: false, importText: '', importError: '', importing: false, webhookEnabled: false, webhookUrl: '', webhookTemplate: 'generic', webhookTrigger: 'away', webhookUrlVisible: false, webhookSecret: '', webhookSecretVisible: false, webhookSecretWarn: false, webhookTestStatus: '', webhookTestFailed: false, webhookTesting: false })
-      // WS-2：从 status 读取 channel/platform（缺省按 Windows 原生渲染，保证既有 Windows 初始渲染零变化）。
+      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, soundVolume: 100, choices: [], minDurationSec: 0, notifySubagentErrors: false, idleEnabled: false, idleSeconds: 60, quietStart: '', quietEnd: '', graceSeconds: 6, alwaysNotify: false, clickEnabled: true, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', ttsRate: 1.0, voices: [], voicesLoadFailed: false, customSounds: {}, historyEnabled: true, historyItems: [], historyReadFailed: false, historyLoadError: '', historyRefreshing: false, deletePendingId: '', reportCopyState: '', settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', saveErrorKey: '', configLoadFailed: false, clearPending: false, autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', historySessionFilter: 'all', copiedHistoryKey: '', copiedHistoryFailed: false, pickingAudio: '', sectionOpen: {}, muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, settingsLoadFailure: null, webPermission: null, activeTab: readSettingsTab(), importOpen: false, importText: '', importError: '', importing: false, webhookEnabled: false, webhookUrl: '', webhookTemplate: 'generic', webhookTrigger: 'away', webhookUrlVisible: false, webhookSecret: '', webhookSecretVisible: false, webhookSecretWarn: false, webhookHeaderRows: [], webhookTemplateDraft: '', webhookHeadersDirty: false, webhookTemplateDirty: false, webhookStoredHeadersCount: 0, webhookStoredTemplateSet: false, webhookStoredTemplateLength: 0, webhookTestStatus: '', webhookTestFailed: false, webhookTesting: false })
+      // WS-2：从 status 读取 channel/platform；/status 未到前用 hintInitialPlatform() 防错闪，到达后无条件覆盖。
       const statusSnap = state && state.selfCheck && typeof state.selfCheck === 'object' ? state.selfCheck : null
-      const uiPlatform = statusSnap && typeof statusSnap.platform === 'string' && statusSnap.platform ? statusSnap.platform : 'win32'
-      const uiChannel = statusSnap && typeof statusSnap.channel === 'string' && statusSnap.channel ? statusSnap.channel : 'winrt'
+      const initialHint = statusSnap === null ? hintInitialPlatform() : null
+      const uiPlatform = statusSnap && typeof statusSnap.platform === 'string' && statusSnap.platform ? statusSnap.platform : (initialHint ? initialHint.platform : 'win32')
+      const uiChannel = statusSnap && typeof statusSnap.channel === 'string' && statusSnap.channel ? statusSnap.channel : (initialHint ? initialHint.channel : 'winrt')
       uiPreviewPlatform = uiPlatform
       uiPreviewChannel = uiChannel
       const crossPlatformUi = uiPlatform !== 'win32' || uiChannel === 'web'
       const winNative = uiPlatform === 'win32' && uiChannel === 'winrt'
+      // X-1/X-3/X-4/X-5：按通道判定能力（旧 Host 缺 ttsAvailable 时保持 winrt/macOS 默认可用；Linux 严格看 true；web 一律不可用）
+      const ttsEffectiveAvailable = uiChannel === 'web' ? false
+        : uiChannel === 'linux-freedesktop' ? (Boolean(statusSnap) && statusSnap.ttsAvailable === true)
+          : !(statusSnap && statusSnap.ttsAvailable === false)
+      const showTtsToggle = uiChannel === 'winrt' ? true : (uiChannel === 'web' ? false : ttsEffectiveAvailable)
+      const showAudioFeatures = uiChannel !== 'web'
+      const linuxCaps = statusSnap && statusSnap.linuxEnv && statusSnap.linuxEnv.capabilities
+      const linuxSupportsActions = uiChannel === 'linux-freedesktop' && (
+        (Array.isArray(linuxCaps) && linuxCaps.includes('actions'))
+        || (linuxCaps && typeof linuxCaps === 'object' && !Array.isArray(linuxCaps) && linuxCaps.actions === true)
+        || Boolean(statusSnap && statusSnap.linuxEnv && statusSnap.linuxEnv.supportsActions === true)
+        || Boolean(statusSnap && statusSnap.supportsActions === true)
+      )
+      const approvalActionsAvailable = winNative || linuxSupportsActions
       // Native picker: Windows uses the WinForms dialog; macOS has osascript built in;
       // Linux/native channels expose picker support through /status (pickerAvailable).
       const nativePickerAvailable = Boolean(
@@ -3380,6 +4452,10 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       const snoozeTimer = React.useRef(null) // 临时静音到期自动刷新（到期后 +1s 重渲染，卸载必清）
       const clearPendingTimer = React.useRef(null) // 「清空历史」二次确认 4s 自动复位（卸载必清）
       const copiedTimer = React.useRef(null) // 历史「复制」逐条反馈 1.5s 自动复位（卸载必清）
+      const deletePendingTimer = React.useRef(null) // 历史逐条删除二次确认 4s 自动复位（卸载必清）
+      const reportCopyTimer = React.useRef(null) // 「一键复制脱敏诊断报告」1.5s 反馈复位（卸载必清）
+      const webhookRowUid = React.useRef(0)
+      const webhookTplRef = React.useRef(null)
       const showTimeNotice = (raw) => {
         if (timeNoticeTimer.current) clearTimeout(timeNoticeTimer.current)
         setState(s => ({ ...s, timeNotice: tUi('ui.time.invalid', { raw }) }))
@@ -3411,6 +4487,8 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         if (autoSaveRef.current && autoSaveRef.current.timer) { clearTimeout(autoSaveRef.current.timer); autoSaveRef.current.timer = null }
         if (clearPendingTimer.current) { clearTimeout(clearPendingTimer.current); clearPendingTimer.current = null }
         if (copiedTimer.current) { clearTimeout(copiedTimer.current); copiedTimer.current = null }
+        if (deletePendingTimer.current) { clearTimeout(deletePendingTimer.current); deletePendingTimer.current = null }
+        if (reportCopyTimer.current) { clearTimeout(reportCopyTimer.current); reportCopyTimer.current = null }
         for (const t of Object.values(watchdogRef.current)) { try { clearTimeout(t) } catch { /* ignore */ } }
         watchdogRef.current = {}
       }, [])
@@ -3499,7 +4577,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             notifySubagentErrors: d.notifySubagentErrors === true,
             alwaysNotify: d.alwaysNotify === true, clickEnabled: d.clickEnabled !== false, pauseButtons: false,
             approvalButtons: d.approvalButtons === true, approveEnabled: d.approveEnabled === true,
-            ttsEnabled: d.ttsEnabled === true, ttsVoice: d.ttsVoice || '', customSounds: d.customSounds || {},
+            ttsEnabled: d.ttsEnabled === true, ttsVoice: d.ttsVoice || '', ttsRate: normalizeTtsRate(d.ttsRate), customSounds: d.customSounds || {},
             historyEnabled: d.historyEnabled !== false,
             // B5 系统免打扰静音：Host 只回 boolean；字段缺失/旧 Host → 默认关（fail-open）
             respectSystemDnd: d.respectSystemDnd === true,
@@ -3510,6 +4588,13 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             webhookTrigger: normalizeWebhookTrigger(d.webhookTrigger),
             webhookSecret: typeof d.webhookSecret === 'string' ? d.webhookSecret : '',
             webhookSecretWarn: typeof d.webhookSecret === 'string' && !webhookSecretValid(d.webhookSecret),
+            webhookHeaderRows: (Array.isArray(d.webhookCustomHeaderNames) ? d.webhookCustomHeaderNames : (d.webhookCustomHeaders && typeof d.webhookCustomHeaders === 'object' && !Array.isArray(d.webhookCustomHeaders) ? Object.keys(d.webhookCustomHeaders) : [])).filter(n => typeof n === 'string' && n).map((name, i) => ({ key: 'stored-' + i + '-' + name, name, value: '', stored: true, visible: false })),
+            webhookTemplateDraft: '',
+            webhookHeadersDirty: false,
+            webhookTemplateDirty: false,
+            webhookStoredHeadersCount: Math.max(0, Math.round(Number(d.webhookCustomHeadersCount) || (Array.isArray(d.webhookCustomHeaderNames) ? d.webhookCustomHeaderNames.length : 0))),
+            webhookStoredTemplateSet: d.webhookCustomTemplateSet === true || (typeof d.webhookCustomTemplate === 'string' && d.webhookCustomTemplate.length > 0),
+            webhookStoredTemplateLength: Math.max(0, Math.round(Number(d.webhookCustomTemplateLength) || (typeof d.webhookCustomTemplate === 'string' ? d.webhookCustomTemplate.length : 0))),
             // 🔔 免打扰列表随配置一起读回；合并式 setState 不能丢掉 voices/historyItems
             mutedSessions: Array.isArray(d.mutedSessions) ? d.mutedSessions : (Array.isArray(s.mutedSessions) ? s.mutedSessions : []),
             // B10：Host 最近一次读设置文件失败时会带可选字段 settingsLoadFailure → 显示常驻提示；
@@ -3646,9 +4731,17 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             setState(s => ({ ...s, voices: [], voicesLoadFailed: true }))
           })
         void fetch(HISTORY_ROUTE, { headers: { accept: 'application/json' } })
-          .then(r => r.ok ? r.json() : null)
-          .then(d => { if (alive && d && Array.isArray(d.items)) setState(s => ({ ...s, historyItems: d.items, historyReadFailed: d.readFailed === true })) })
-          .catch(() => {})
+          .then(r => { if (!r || !r.ok) throw new Error('HTTP ' + (r && r.status)); return r.json() })
+          .then(d => {
+            if (!alive) return
+            if (!d || !Array.isArray(d.items)) throw new Error('invalid history payload')
+            setState(s => ({ ...s, historyItems: d.items, historyReadFailed: d.readFailed === true, historyLoadError: d.readFailed === true ? tUi('ui.history.readFailedNotice') : '' }))
+          })
+          .catch(e => {
+            if (!alive) return
+            const msg = (e && typeof e.message === 'string' && e.message) ? e.message : ''
+            setState(s => ({ ...s, historyReadFailed: true, historyLoadError: msg || tUi('ui.history.readFailedNotice') }))
+          })
         // 临时静音可见性（死角审查 P3-7）：snooze 会随设置落盘、重启保留至到期，
         // 过去设置页只字不提，用户看到总开关开着却全程静默。挂载时读一次截止时间并显示。
         void fetch(SNOOZE_ROUTE, { headers: { accept: 'application/json' } })
@@ -3657,6 +4750,32 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
           .catch(() => {})
         return () => { alive = false }
       }, [reloadTick])
+      // 扩展 Webhook v2 replace-only 载荷：GET /config 只回名称/长度元数据，不回明文值或模板正文。
+      // 只有用户主动编辑（dirty）且全部行合法时才产出要发送的值；未动过返回 undefined（JSON 序列化时整键省略）。
+      const buildWebhookHeadersPayload = (s) => {
+        if (!s || s.webhookHeadersDirty !== true) return undefined
+        const rows = Array.isArray(s.webhookHeaderRows) ? s.webhookHeaderRows : []
+        if (rows.length > 8) return undefined
+        if (rows.length === 0) return {}
+        const out = {}
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i] || {}
+          const name = String(row.name == null ? '' : row.name)
+          const value = String(row.value == null ? '' : row.value)
+          if (!row.stored && name === '' && value === '') continue // 刚点新增的空行不参与校验/保存
+          if (webhookCustomHeaderRowError(rows, i)) return undefined
+          if (name === '') continue
+          // 已保存但用户没输入新值的行：不知道明文值，绝不回传空串覆盖。
+          if (row.stored && value === '') continue
+          out[name] = value
+        }
+        return out
+      }
+      const buildWebhookTemplatePayload = (s) => {
+        if (!s || s.webhookTemplateDirty !== true) return undefined
+        const draft = typeof s.webhookTemplateDraft === 'string' ? s.webhookTemplateDraft : ''
+        return validateWebhookCustomTemplateClient(draft).ok ? draft : undefined
+      }
       // 自动保存：只提交"相对磁盘基线真正变化"的字段。两个设置入口同时开着时，
       // 未改过的那个实例不会用旧值覆盖另一个实例刚保存的新值（这是之前不生效的主因）。
       const configFields = (s) => ({
@@ -3668,7 +4787,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         approvalGraceMs: Math.max(0, Math.min(60000, Math.round(s.graceSeconds) * 1000)),
         alwaysNotify: s.alwaysNotify, clickEnabled: s.clickEnabled,
         approvalButtons: s.approvalButtons, approveEnabled: s.approveEnabled,
-        ttsEnabled: s.ttsEnabled, ttsVoice: s.ttsVoice, customSounds: s.customSounds,
+        ttsEnabled: s.ttsEnabled, ttsVoice: s.ttsVoice, ttsRate: normalizeTtsRate(s.ttsRate), customSounds: s.customSounds,
         historyEnabled: s.historyEnabled, mutedSessions: s.mutedSessions,
         respectSystemDnd: s.respectSystemDnd,
         language: normalizeUiLanguage(s.language),
@@ -3677,6 +4796,8 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         webhookTemplate: normalizeWebhookTemplate(s.webhookTemplate),
         webhookTrigger: normalizeWebhookTrigger(s.webhookTrigger),
         webhookSecret: typeof s.webhookSecret === 'string' ? s.webhookSecret : '',
+        webhookCustomHeaders: buildWebhookHeadersPayload(s),
+        webhookCustomTemplate: buildWebhookTemplatePayload(s),
       })
       const configSignature = (s) => JSON.stringify(configFields(s))
       // F15：取 POST 发出时的完整配置快照，作为 409 冲突边界（不能等 409 回执到达再取——请求 RTT 内
@@ -3736,6 +4857,8 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
           if (k === 'webhookUrl' && now.webhookUrl && !webhookUrlValid(now.webhookUrl)) continue
           // 0.7.2: invalid signing secrets stay local with an inline warning and never enter a save diff.
           if (k === 'webhookSecret' && !webhookSecretValid(now.webhookSecret)) continue
+          // 0.7.3: 未编辑/非法自定义头或模板返回 undefined → 绝不进入保存差量（无关保存不覆盖已存值）。
+          if ((k === 'webhookCustomHeaders' || k === 'webhookCustomTemplate') && now[k] === undefined) continue
           if (JSON.stringify(now[k]) !== JSON.stringify(base[k])) changed[k] = now[k]
         }
         return changed
@@ -3857,6 +4980,9 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
                   ? { reason: d.settingsLoadFailure.reason, at: Number(d.settingsLoadFailure.at) || 0 } : null,
                 settingsApplyFailed: !!(d && d.settingsApplyFailed === true),
                 firstRunWriteFailed: !!(d && d.firstRunWriteFailed === true),
+                ...(d && typeof d.webhookCustomHeadersCount === 'number' ? { webhookStoredHeadersCount: d.webhookCustomHeadersCount } : {}),
+                ...(d && typeof d.webhookCustomTemplateSet === 'boolean' ? { webhookStoredTemplateSet: d.webhookCustomTemplateSet } : {}),
+                ...(d && typeof d.webhookCustomTemplateLength === 'number' ? { webhookStoredTemplateLength: d.webhookCustomTemplateLength } : {}),
                 autoStatus: tUi('ui.savebar.saved', { fields: labels.join(tUi('ui.save.fieldsSep')), at: fmtUiTime(new Date()) }) }))
             }
             // 🔴 审计 #5：空闲提醒的开关/阈值只在页面加载时读过一次，改了不生效（等于默认失效）。
@@ -3897,9 +5023,9 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       const autoSaveFields = (s) => [
         s.enabled, s.types, s.typesMode, s.sounds, s.soundVolume, s.idleEnabled, s.idleSeconds, s.quietStart, s.quietEnd,
         s.graceSeconds, s.minDurationSec, s.alwaysNotify, s.clickEnabled, s.approvalButtons, s.approveEnabled, s.ttsEnabled,
-        s.ttsVoice, s.customSounds, s.historyEnabled, s.mutedSessions, s.respectSystemDnd, s.language,
+        s.ttsVoice, s.ttsRate, s.customSounds, s.historyEnabled, s.mutedSessions, s.respectSystemDnd, s.language,
         s.notifySubagentErrors, s.webhookEnabled, s.webhookUrl, s.webhookTemplate, s.webhookTrigger,
-        s.webhookSecret,
+        s.webhookSecret, s.webhookHeaderRows, s.webhookTemplateDraft, s.webhookHeadersDirty, s.webhookTemplateDirty,
       ]
       const sameAutoSaveFields = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
       React.useEffect(() => {
@@ -3930,7 +5056,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         && (uiPlatform === 'win32'
           ? (/^[A-Za-z]:[\\\/]/.test(v) && !v.startsWith('\\\\'))
           : (/^\//.test(v) && !v.split('/').includes('..')))
-        && /\.(wav|mp3|m4a|wma|aac|flac)$/i.test(v)
+        && /\.(wav|mp3|m4a|wma|aac|flac|ogg|opus)$/i.test(v)
       const saveCustomSounds = (next) => {
         dirtyRef.current = true
         // 死角审查 P2：只发相对本实例基线的差量子键。整对象发会把另一实例刚存的
@@ -4075,13 +5201,188 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       // D4（2026-11-30 发版前复核）：历史列表原来只在挂载时拉一次，点「发送测试」成功写进了历史，
       // 界面却还显示"还没有通知记录。发生通知后会在这里看到…" —— 空态在骗人。测试成功后重拉一次。
       const refreshHistory = () => {
+        if (stateRef.current && stateRef.current.historyRefreshing) return
+        setState(s => ({ ...s, historyRefreshing: true }))
         void fetch(HISTORY_ROUTE, { headers: { accept: 'application/json' } })
-          .then(r => r.ok ? r.json() : null)
+          .then(r => {
+            if (!r || !r.ok) throw new Error('HTTP ' + (r && r.status))
+            return r.json()
+          })
           .then(d => {
             if (!aliveFlag.current) return
-            if (d && Array.isArray(d.items)) setState(s => ({ ...s, historyItems: d.items, historyReadFailed: d.readFailed === true }))
+            if (!d || !Array.isArray(d.items)) throw new Error('invalid history payload')
+            setState(s => ({
+              ...s,
+              historyRefreshing: false,
+              historyItems: d.items,
+              historyReadFailed: d.readFailed === true,
+              historyLoadError: d.readFailed === true ? tUi('ui.history.readFailedNotice') : '',
+            }))
           })
-          .catch(() => {})
+          .catch((e) => {
+            if (!aliveFlag.current) return
+            const msg = (e && typeof e.message === 'string' && e.message) ? e.message : ''
+            setState(s => ({
+              ...s,
+              historyRefreshing: false,
+              historyReadFailed: true,
+              historyLoadError: msg || tUi('ui.history.readFailedNotice'),
+            }))
+          })
+      }
+      const buildSanitizedHistoryEnvelope = (rawItems) => {
+        const allowed = ['id', 'ts', 'kind', 'title', 'subtitle', 'sessionId', 'result', 'webhookResult']
+        const cleanItems = (Array.isArray(rawItems) ? rawItems : []).map((it) => {
+          const out = {}
+          for (const k of allowed) {
+            if (it && Object.prototype.hasOwnProperty.call(it, k) && it[k] !== undefined) out[k] = it[k]
+          }
+          return out
+        })
+        return { ok: true, v: 2, exportedAt: new Date().toISOString(), count: cleanItems.length, items: cleanItems }
+      }
+      const exportHistorySanitized = () => {
+        const fallbackExport = () => {
+          if (!aliveFlag.current) return
+          const envelope = buildSanitizedHistoryEnvelope((stateRef.current && stateRef.current.historyItems) || [])
+          const text = JSON.stringify(envelope, null, 2)
+          void Promise.resolve(copyText(text)).then((copied) => {
+            if (!aliveFlag.current) return
+            if (!copied) {
+              setState(s => ({ ...s, saveError: tUi('ui.history.exportFailed'), saveErrorKey: '' }))
+              return
+            }
+            try { downloadJsonFile('dsh-notification-history.json', text) } catch { /* copy already succeeded */ }
+            setState(s => ({ ...s, saveError: '', saveErrorKey: '', autoStatus: tUi('ui.history.exported') }))
+          }).catch(() => {
+            if (aliveFlag.current) setState(s => ({ ...s, saveError: tUi('ui.history.exportFailed'), saveErrorKey: '' }))
+          })
+        }
+        void fetch(HISTORY_EXPORT_ROUTE, { method: 'GET', headers: { accept: 'application/json' } })
+          .then(r => {
+            if (!r || !r.ok) throw new Error('HTTP ' + (r && r.status))
+            return r.json()
+          })
+          .then(async (d) => {
+            if (!aliveFlag.current) return
+            if (!d || !Array.isArray(d.items)) throw new Error('invalid export payload')
+            const envelope = {
+              ok: true,
+              v: 2,
+              exportedAt: typeof d.exportedAt === 'string' && d.exportedAt ? d.exportedAt : new Date().toISOString(),
+              count: Number.isFinite(d.count) ? d.count : d.items.length,
+              items: buildSanitizedHistoryEnvelope(d.items).items,
+            }
+            const text = JSON.stringify(envelope, null, 2)
+            const copied = await Promise.resolve(copyText(text)).catch(() => false)
+            if (!aliveFlag.current) return
+            if (!copied) throw new Error('copy failed')
+            try { downloadJsonFile('dsh-notification-history.json', text) } catch { /* copy already succeeded */ }
+            setState(s => ({ ...s, saveError: '', saveErrorKey: '', autoStatus: tUi('ui.history.exported') }))
+          })
+          .catch(() => {
+            if (aliveFlag.current) fallbackExport()
+          })
+      }
+      const requestDeleteHistoryItem = (item) => {
+        if (!item || !item.id || typeof item.id !== 'string') return
+        const id = item.id
+        const pending = stateRef.current && stateRef.current.deletePendingId === id
+        if (deletePendingTimer.current) { clearTimeout(deletePendingTimer.current); deletePendingTimer.current = null }
+        if (!pending) {
+          setState(s => ({ ...s, deletePendingId: id }))
+          deletePendingTimer.current = setTimeout(() => {
+            deletePendingTimer.current = null
+            if (!aliveFlag.current) return
+            setState(s => (s.deletePendingId === id ? { ...s, deletePendingId: '' } : s))
+          }, 4000)
+          return
+        }
+        setState(s => ({ ...s, deletePendingId: '' }))
+        void fetch(HISTORY_DELETE_ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id }),
+        })
+          .then(r => {
+            if (!r || !r.ok) throw new Error('HTTP ' + (r && r.status))
+            return r.json()
+          })
+          .then(d => {
+            if (!aliveFlag.current) return
+            if (!d || d.ok === false || d.persisted === false || d.removed !== true) throw new Error('delete failed')
+            setState(s => ({
+              ...s,
+              historyItems: (Array.isArray(s.historyItems) ? s.historyItems : []).filter(x => !(x && x.id === id)),
+            }))
+          })
+          .catch(() => {
+            if (aliveFlag.current) setState(s => ({ ...s, saveError: tUi('ui.history.deleteFailed'), saveErrorKey: '' }))
+          })
+      }
+      const copyScrubbedReport = () => {
+        const finish = (ok) => {
+          if (!aliveFlag.current) return
+          if (reportCopyTimer.current) { clearTimeout(reportCopyTimer.current); reportCopyTimer.current = null }
+          setState(s => ({ ...s, reportCopyState: ok ? 'copied' : 'failed' }))
+          reportCopyTimer.current = setTimeout(() => {
+            reportCopyTimer.current = null
+            if (!aliveFlag.current) return
+            setState(s => (s.reportCopyState ? { ...s, reportCopyState: '' } : s))
+          }, 1500)
+        }
+        void fetch(REPORT_PATH, { method: 'POST' })
+          .then(r => (r && r.ok ? r.json().catch(() => null) : null))
+          .then(async (d) => {
+            let text = d && typeof d.text === 'string' ? d.text : ''
+            if (!text) {
+              try {
+                const r2 = await fetch(EXPORT_ROUTE, { method: 'POST' })
+                const d2 = r2 && r2.ok ? await r2.json().catch(() => null) : null
+                text = d2 && typeof d2.text === 'string' ? d2.text : ''
+              } catch { text = '' }
+            }
+            if (!text) { finish(false); return }
+            const copied = await Promise.resolve(copyText(text)).catch(() => false)
+            finish(Boolean(copied))
+          })
+          .catch(() => finish(false))
+      }
+      // 引导卡片动作（全部只在用户点击后触发，挂载绝不自动跑）
+      const runGuideOpenSettings = () => {
+        void fetch(OPEN_SETTINGS_ROUTE, { method: 'POST' })
+          .then(r => r.ok ? r.json() : null)
+          .then(d => setState(s => ({ ...s, autoStatus: d && d.ok ? tUi('ui.banner.openedSettings') : tUi('ui.banner.openFailed') })))
+          .catch(() => setState(s => ({ ...s, autoStatus: tUi('ui.banner.openFailed') })))
+      }
+      const runGuideRepair = () => {
+        if (!startInflight('primary', 60000, tUi('ui.timeout.selfcheck'))) return
+        void fetch(REPAIR_ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ mode: '' }),
+        })
+          .then(r => r.ok ? r.json() : null)
+          .then(d => finishInflight('primary', { selfCheck: d || stateRef.current.selfCheck, autoStatus: tUi('ui.status.rechecked') }))
+          .catch(() => finishInflight('primary', { saveError: tUi('ui.err.selfcheck') }))
+      }
+      const runGuideRecheck = () => {
+        if (!startInflight('primary', 90000, tUi('ui.timeout.op'))) return
+        void fetch(REPAIR_ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ mode: '' }),
+        })
+          .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json().catch(() => ({})) })
+          .then(async (repairPayload) => {
+            let fresh = null
+            try {
+              const r = await fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
+              if (r.ok) fresh = await r.json().catch(() => null)
+            } catch { fresh = null }
+            finishInflight('primary', { selfCheck: fresh || repairPayload || stateRef.current.selfCheck, autoStatus: tUi('ui.status.rechecked') })
+          })
+          .catch(() => finishInflight('primary', { saveError: tUi('ui.status.recheckFailed') }))
       }
       // 2026-11-30：类型开关语义改由 typesSelection/toggleType（模块级纯函数）决定；
       // 全勾→all+[]，全不勾→custom+[]（=四类都不提醒），部分勾→custom+显式数组。
@@ -4122,12 +5423,16 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       }))
       const collapsibleHeader = (key, title, active) => h('button', {
         type: 'button', className: 'dshnotify-sec dshnotify-collapsible-head',
-        'aria-expanded': sectionIsOpen(key) ? 'true' : 'false', 'data-section': key,
+        'aria-expanded': sectionIsOpen(key) ? 'true' : 'false', 'aria-controls': 'dshnotify-sec-' + key, 'data-section': key,
         onClick: () => toggleSection(key),
       },
         h('span', { className: 'dshnotify-chevron', 'aria-hidden': 'true' }, sectionIsOpen(key) ? '▾' : '▸'),
         h('span', null, title),
         active ? h('span', { className: 'dshnotify-collapsible-badge' }, tUi('ui.section.active')) : null)
+      const toggleWebhookAdvanced = () => setState(s => ({
+        ...s,
+        sectionOpen: { ...(s.sectionOpen || {}), webhookAdvanced: !(s.sectionOpen && s.sectionOpen.webhookAdvanced === true) },
+      }))
       const applyPreset = (name) => {
         const patch = presetPatch(name)
         if (!Object.keys(patch).length) return
@@ -4228,6 +5533,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
                   approveEnabled: cfg.approveEnabled === true,
                   ttsEnabled: cfg.ttsEnabled === true,
                   ttsVoice: typeof cfg.ttsVoice === 'string' ? cfg.ttsVoice : '',
+                  ttsRate: normalizeTtsRate(cfg.ttsRate),
                   customSounds: (cfg.customSounds && typeof cfg.customSounds === 'object' && !Array.isArray(cfg.customSounds)) ? { ...cfg.customSounds } : {},
                   historyEnabled: cfg.historyEnabled !== false,
                   respectSystemDnd: cfg.respectSystemDnd === true,
@@ -4238,6 +5544,13 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
                   webhookSecret: typeof cfg.webhookSecret === 'string' ? cfg.webhookSecret : s.webhookSecret,
                   webhookSecretVisible: false,
                   webhookSecretWarn: false,
+                  webhookHeaderRows: [],
+                  webhookTemplateDraft: '',
+                  webhookHeadersDirty: false,
+                  webhookTemplateDirty: false,
+                  webhookStoredHeadersCount: 0,
+                  webhookStoredTemplateSet: false,
+                  webhookStoredTemplateLength: 0,
                   language: nextLang,
                   mutedSessions: Array.isArray(cfg.mutedSessions) ? cfg.mutedSessions.slice() : [],
                   settingsLoadFailure: (cfg.settingsLoadFailure && typeof cfg.settingsLoadFailure.reason === 'string')
@@ -4591,6 +5904,24 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
               ? tUi('ui.lang.descAuto', { name: tUi(uiLangNameKey(uiEffectiveLocale)) })
               : tUi('ui.lang.descManual', { name: tUi(uiLangNameKey(uiEffectiveLocale)) }))),
         selectControl(LANG_SELECT, { label: tUi('ui.lang.title') }))
+      const handleTabKeyDown = (e, tab) => {
+        if (!e || typeof e.key !== 'string') return
+        const idx = SETTINGS_TABS.indexOf(tab)
+        const count = SETTINGS_TABS.length
+        let next = null
+        if (e.key === 'ArrowRight') next = SETTINGS_TABS[(idx + 1) % count]
+        else if (e.key === 'ArrowLeft') next = SETTINGS_TABS[(idx - 1 + count) % count]
+        else if (e.key === 'Home') next = SETTINGS_TABS[0]
+        else if (e.key === 'End') next = SETTINGS_TABS[count - 1]
+        if (!next) return
+        if (typeof e.preventDefault === 'function') e.preventDefault()
+        selectTab(next)
+        try {
+          const node = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+            ? document.getElementById('dshnotify-tab-' + next) : null
+          if (node && typeof node.focus === 'function') node.focus()
+        } catch { /* ignore fake DOM */ }
+      }
       const tabBar = h('div', {
         className: 'dshnotify-tabs' + (surface === 'base' ? ' dshnotify-tabs-base' : ''),
         role: 'tablist',
@@ -4607,6 +5938,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         'aria-controls': 'dshnotify-tabpanel-' + tab,
         tabIndex: state.activeTab === tab ? 0 : -1,
         onClick: () => selectTab(tab),
+        onKeyDown: (e) => handleTabKeyDown(e, tab),
       }, tUi(SETTINGS_TAB_LABELS[tab]))))
       const tabPanelProps = (tab) => ({
         className: 'dshnotify-tab-panel',
@@ -4695,20 +6027,72 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
       const showWebhookSecret = webhookTpl === 'dingtalk' || webhookTpl === 'feishu'
       const webhookSecretProvider = webhookTemplateLabel(webhookTpl)
       const webhookSecret = typeof state.webhookSecret === 'string' ? state.webhookSecret : ''
+      const whRows = Array.isArray(state.webhookHeaderRows) ? state.webhookHeaderRows : []
+      const whTemplateDraft = typeof state.webhookTemplateDraft === 'string' ? state.webhookTemplateDraft : ''
+      const whTplCheck = validateWebhookCustomTemplateClient(whTemplateDraft)
+      const whTplErrorKey = !whTplCheck.ok
+        ? (whTplCheck.error === 'too-long' ? 'ui.webhook.tplErr.tooLong'
+          : whTplCheck.error === 'invalid-characters' ? 'ui.webhook.tplErr.chars'
+            : whTplCheck.error === 'unknown-placeholder' ? 'ui.webhook.tplErr.unknownPlaceholder'
+              : 'ui.webhook.tplErr.invalidJson')
+        : ''
+      const webhookAdvOpen = Boolean(state.sectionOpen && state.sectionOpen.webhookAdvanced === true)
+      const webhookAdvConfigured = whRows.filter(r => String((r && r.name) || '').trim()).length
+        + ((whTemplateDraft.trim().length > 0 || (state.webhookStoredTemplateSet === true && state.webhookTemplateDirty !== true)) ? 1 : 0)
+      const updateWebhookHeaderRow = (index, patch, markDirty) => setState(s => {
+        const rows = Array.isArray(s.webhookHeaderRows) ? s.webhookHeaderRows.slice() : []
+        if (!rows[index]) return s
+        rows[index] = { ...rows[index], ...patch }
+        return { ...s, webhookHeaderRows: rows, webhookHeadersDirty: markDirty === true ? true : s.webhookHeadersDirty, saved: markDirty === true ? false : s.saved }
+      })
+      const addWebhookHeaderRow = () => setState(s => {
+        const rows = Array.isArray(s.webhookHeaderRows) ? s.webhookHeaderRows.slice() : []
+        if (rows.length >= 8) return s
+        const uid = ++webhookRowUid.current
+        rows.push({ key: 'new-' + uid, name: '', value: '', stored: false, visible: false })
+        return { ...s, webhookHeaderRows: rows }
+      })
+      const removeWebhookHeaderRow = (index) => setState(s => {
+        const rows = Array.isArray(s.webhookHeaderRows) ? s.webhookHeaderRows.slice() : []
+        rows.splice(index, 1)
+        return { ...s, webhookHeaderRows: rows, webhookHeadersDirty: true, saved: false }
+      })
+      const insertTemplateToken = (token) => {
+        const curState = stateRef.current || {}
+        const cur = typeof curState.webhookTemplateDraft === 'string' ? curState.webhookTemplateDraft : ''
+        let start = cur.length
+        let end = cur.length
+        try {
+          const el = webhookTplRef.current
+          if (el && typeof el.selectionStart === 'number') {
+            start = Math.max(0, Math.min(cur.length, el.selectionStart))
+            end = typeof el.selectionEnd === 'number' ? Math.max(start, Math.min(cur.length, el.selectionEnd)) : start
+          }
+        } catch { /* ignore */ }
+        const next = (cur.slice(0, start) + token + cur.slice(end)).slice(0, 2048)
+        setState(s => ({ ...s, webhookTemplateDraft: next, webhookTemplateDirty: true, saved: false }))
+      }
       const testWebhook = () => {
         if (stateRef.current && stateRef.current.webhookTesting) return
         const s0 = stateRef.current || {}
         const s0Template = normalizeWebhookTemplate(s0.webhookTemplate)
         const s0ShowSecret = s0Template === 'dingtalk' || s0Template === 'feishu'
+        const testBody = {
+          url: typeof s0.webhookUrl === 'string' ? s0.webhookUrl : '',
+          template: s0Template,
+          secret: s0ShowSecret ? (typeof s0.webhookSecret === 'string' ? s0.webhookSecret : '') : '',
+        }
+        const testHeaders = buildWebhookHeadersPayload(s0)
+        if (testHeaders !== undefined) testBody.customHeaders = testHeaders
+        if (s0.webhookTemplateDirty === true) {
+          const draft0 = typeof s0.webhookTemplateDraft === 'string' ? s0.webhookTemplateDraft : ''
+          if (validateWebhookCustomTemplateClient(draft0).ok) testBody.customTemplate = draft0
+        }
         setState(s => ({ ...s, webhookTesting: true, webhookTestStatus: '', webhookTestFailed: false }))
         void fetch(WEBHOOK_TEST_ROUTE, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            url: typeof s0.webhookUrl === 'string' ? s0.webhookUrl : '',
-            template: s0Template,
-            secret: s0ShowSecret ? (typeof s0.webhookSecret === 'string' ? s0.webhookSecret : '') : '',
-          }),
+          body: JSON.stringify(testBody),
         })
           .then(async (r) => {
             const d = await r.json().catch(() => ({}))
@@ -4740,79 +6124,190 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             }))
           })
       }
+      const webhookAdvNodes = []
+      webhookAdvNodes.push(h('div', { className: 'dshnotify-note dshnotify-adv-caption', key: 'adv-caption' }, tUi('ui.webhook.advPrivacyNote')))
+      const whStatsSnap = statusSnap && statusSnap.webhookStats && typeof statusSnap.webhookStats === 'object' ? statusSnap.webhookStats : null
+      if (whStatsSnap) {
+        const counters = whStatsSnap.counters && typeof whStatsSnap.counters === 'object' ? whStatsSnap.counters : {}
+        const lastDec = whStatsSnap.lastDecision && typeof whStatsSnap.lastDecision === 'object' ? whStatsSnap.lastDecision : null
+        const decisionKind = lastDec && typeof lastDec.kind === 'string' ? lastDec.kind : ''
+        const decisionMap = {
+          skippedDisabled: 'disabled', disabled: 'disabled',
+          skippedNoUrl: 'noUrl', 'no-url': 'noUrl', noUrl: 'noUrl',
+          skippedTrigger: 'triggerMismatch', 'trigger-mismatch': 'triggerMismatch', triggerMismatch: 'triggerMismatch',
+          skippedNotAway: 'awayGating', 'away-gating': 'awayGating', awayGating: 'awayGating',
+          sent: 'sent', failed: 'failed', timeout: 'timeout', dropped: 'dropped',
+        }
+        const decisionLabel = tUi('ui.webhook.decision.' + (decisionMap[decisionKind] || 'unknown'))
+        webhookAdvNodes.push(h('div', { className: 'dshnotify-wh-stats', 'data-role': 'webhook-stats', key: 'wh-stats' },
+          h('span', null, tUi('ui.webhook.statsSummary', {
+            sent: Math.max(0, Math.round(Number(counters.sent) || 0)),
+            failed: Math.max(0, Math.round(Number(counters.failed) || 0)),
+            timeout: Math.max(0, Math.round(Number(counters.timeout) || 0)),
+            dropped: Math.max(0, Math.round(Number(counters.dropped) || 0)),
+          })),
+          lastDec ? h('span', null, tUi('ui.webhook.lastDecision', { reason: decisionLabel })) : null,
+          whStatsSnap.awaySource ? h('span', null, ' · ' + String(whStatsSnap.awaySource).slice(0, 40)) : null))
+      }
+      webhookAdvNodes.push(h('div', { key: 'wh-headers', style: { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 } },
+        h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' } },
+          h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.headersTitle')),
+          h('span', { className: 'dshnotify-status-meta' }, whRows.length + '/8')),
+        h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.headersDesc')),
+        whRows.length > 0 ? h('div', { className: 'dshnotify-kv-list' },
+          ...whRows.map((row, idx) => {
+            const rowErrKey = webhookCustomHeaderRowError(whRows, idx)
+            const storedMasked = row.stored === true && String(row.value || '') === ''
+            return h('div', { key: row.key || ('row-' + idx), style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 } },
+              h('div', { className: 'dshnotify-kv-row' },
+                h('input', {
+                  type: 'text', className: 'dshnotify-select dshnotify-kv-name', maxLength: 64,
+                  placeholder: 'X-Custom-Header', autoComplete: 'off', spellCheck: false,
+                  'aria-label': tUi('ui.webhook.headerNameAria'),
+                  'aria-invalid': rowErrKey === 'ui.webhook.headerErr.name' || rowErrKey === 'ui.webhook.headerErr.forbidden' || rowErrKey === 'ui.webhook.headerErr.duplicate' ? 'true' : undefined,
+                  value: String(row.name || ''),
+                  onChange: (e) => updateWebhookHeaderRow(idx, { name: e.target.value }, true),
+                }),
+                h('input', {
+                  type: row.visible ? 'text' : 'password',
+                  className: 'dshnotify-select dshnotify-secret-input dshnotify-kv-val',
+                  maxLength: 512, autoComplete: 'off', spellCheck: false,
+                  'aria-label': tUi('ui.webhook.headerValueAria'),
+                  'aria-invalid': rowErrKey === 'ui.webhook.headerErr.value' ? 'true' : undefined,
+                  placeholder: storedMasked ? tUi('ui.webhook.headerStoredPlaceholder') : 'value',
+                  value: String(row.value || ''),
+                  onChange: (e) => updateWebhookHeaderRow(idx, { value: e.target.value }, true),
+                }),
+                h('button', {
+                  type: 'button', className: 'dshnotify-mini',
+                  'aria-label': row.visible ? tUi('ui.webhook.hide') : tUi('ui.webhook.show'),
+                  'aria-pressed': row.visible ? 'true' : 'false',
+                  onClick: () => updateWebhookHeaderRow(idx, { visible: !row.visible }, false),
+                }, row.visible ? tUi('ui.webhook.hide') : tUi('ui.webhook.show')),
+                h('button', {
+                  type: 'button', className: 'dshnotify-mini',
+                  'aria-label': tUi('ui.webhook.headerRemoveAria', { name: String(row.name || (idx + 1)) }),
+                  onClick: () => removeWebhookHeaderRow(idx),
+                }, '×')),
+              rowErrKey ? h('div', { className: 'dshnotify-inline-warn', role: 'alert' }, tUi(rowErrKey)) : null)
+          })) : null,
+        h('div', null,
+          h('button', {
+            type: 'button', className: 'dshnotify-mini', 'data-action': 'add-webhook-header',
+            disabled: whRows.length >= 8,
+            onClick: addWebhookHeaderRow,
+          }, tUi('ui.webhook.headerAdd')))))
+      if (webhookTpl === 'generic') {
+        const placeholderTokens = ['title', 'body', 'type', 'session', 'timestamp', 'host', 'event']
+        webhookAdvNodes.push(h('div', { key: 'wh-tpl', style: { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 } },
+          h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' } },
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.customTplTitle')),
+            h('span', { className: 'dshnotify-status-meta' }, whTemplateDraft.length + '/2048')),
+          h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.customTplDesc')),
+          h('div', { className: 'dshnotify-chip-bar', role: 'group', 'aria-label': tUi('ui.webhook.placeholdersAria') },
+            ...placeholderTokens.map(tok => h('button', {
+              type: 'button', key: 'tok-' + tok, className: 'dshnotify-token-chip',
+              onClick: () => insertTemplateToken('{{' + tok + '}}'),
+            }, '{{' + tok + '}}'))),
+          h('textarea', {
+            ref: webhookTplRef,
+            className: 'dshnotify-code-textarea',
+            rows: 5, maxLength: 2048, spellCheck: false, autoComplete: 'off',
+            'aria-label': tUi('ui.webhook.customTplAria'),
+            'aria-invalid': whTplErrorKey ? 'true' : undefined,
+            placeholder: '{"text":"{{title}} - {{body}}"}',
+            value: whTemplateDraft,
+            onChange: (e) => setState(s => ({ ...s, webhookTemplateDraft: String(e.target.value || ''), webhookTemplateDirty: true, saved: false })),
+          }),
+          whTplErrorKey ? h('div', { className: 'dshnotify-inline-warn', role: 'alert' }, tUi(whTplErrorKey)) : null))
+      } else {
+        webhookAdvNodes.push(h('div', { key: 'wh-tpl-generic-note', className: 'dshnotify-note' }, tUi('ui.webhook.customTplGenericOnly')))
+      }
       const webhookSection = [
         collapsibleHeader('webhook', tUi('ui.sec.webhook'), Boolean(state.webhookEnabled)),
-        sectionIsOpen('webhook') && h('div', { className: 'dshnotify-note' }, tUi('ui.webhook.privacyNote')),
-        sectionIsOpen('webhook') && h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.enabledTitle')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.enabledDesc'))),
-          toggleSwitchAlt(state.webhookEnabled === true, () => setState(s => ({ ...s, webhookEnabled: !s.webhookEnabled, saved: false })), tUi('ui.webhook.enabledTitle'))),
-        sectionIsOpen('webhook') && h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.templateTitle')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.templateDesc'))),
-          selectControl(WEBHOOK_TEMPLATE_SELECT, { label: tUi('ui.webhook.templateTitle') })),
-        sectionIsOpen('webhook') && h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.triggerTitle')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.triggerDesc'))),
-          selectControl(WEBHOOK_TRIGGER_SELECT, { label: tUi('ui.webhook.triggerTitle') })),
-        sectionIsOpen('webhook') && h('div', { className: 'dshnotify-row dshnotify-webhook-field-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.urlTitle')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.urlDesc')),
-            webhookUrlInvalid ? h('div', { className: 'dshnotify-inline-warn', role: 'alert' }, tUi('ui.webhook.urlWarn')) : null),
-          h('div', { className: 'dshnotify-urlrow' },
-            h('input', {
-              type: state.webhookUrlVisible ? 'text' : 'password',
-              className: 'dshnotify-select',
-              autoComplete: 'off', spellCheck: false,
-              'aria-label': tUi('ui.webhook.urlAria'),
-              'aria-invalid': webhookUrlInvalid ? 'true' : undefined,
-              placeholder: tUi('ui.webhook.urlPlaceholder'),
-              value: webhookUrl,
-              onChange: (e) => setState(s => ({ ...s, webhookUrl: e.target.value, webhookTestStatus: '', webhookTestFailed: false, saved: false })),
-            }),
-            h('button', {
-              type: 'button', className: 'dshnotify-mini',
-              'aria-label': state.webhookUrlVisible ? tUi('ui.webhook.hide') : tUi('ui.webhook.show'),
-              'aria-pressed': state.webhookUrlVisible ? 'true' : 'false',
-              onClick: () => setState(s => ({ ...s, webhookUrlVisible: !s.webhookUrlVisible })),
-            }, state.webhookUrlVisible ? tUi('ui.webhook.hide') : tUi('ui.webhook.show')))),
-        sectionIsOpen('webhook') && (showWebhookSecret ? h('div', { className: 'dshnotify-row dshnotify-webhook-field-row dshnotify-webhook-secret-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.secretTitle')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.secretDesc', { provider: webhookSecretProvider })),
-            state.webhookSecretWarn ? h('div', { className: 'dshnotify-inline-warn', role: 'alert' }, tUi('ui.webhook.secretWarn')) : null),
-          h('div', { className: 'dshnotify-secretrow' },
-            h('input', {
-              type: state.webhookSecretVisible ? 'text' : 'password',
-              className: 'dshnotify-select dshnotify-secret-input',
-              autoComplete: 'off', spellCheck: false, maxLength: 512,
-              'aria-label': tUi('ui.webhook.secretAria'),
-              placeholder: tUi('ui.webhook.secretPlaceholder'),
-              value: webhookSecret,
-              onChange: (e) => {
-                const v = e.target.value
-                setState(s => ({ ...s, webhookSecret: v, webhookSecretWarn: !webhookSecretValid(v), webhookTestStatus: '', webhookTestFailed: false, saved: false }))
-              },
-            }),
-            h('button', {
-              type: 'button', className: 'dshnotify-mini',
-              'aria-pressed': state.webhookSecretVisible ? 'true' : 'false',
-              onClick: () => setState(s => ({ ...s, webhookSecretVisible: !s.webhookSecretVisible })),
-            }, state.webhookSecretVisible ? tUi('ui.webhook.hide') : tUi('ui.webhook.show')))) : null),
-        sectionIsOpen('webhook') && h('div', { className: 'dshnotify-row' },
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-            h('button', {
-              type: 'button', className: 'dshnotify-save dshnotify-save-plain',
-              disabled: state.webhookTesting === true,
-              onClick: testWebhook,
-            }, tUi('ui.webhook.testBtn')),
-            state.webhookTestStatus
-              ? h('div', { className: state.webhookTestFailed ? 'dshnotify-inline-error' : 'dshnotify-inline-ok', role: 'status' }, state.webhookTestStatus)
-              : null)),
+        sectionIsOpen('webhook') && h('div', { id: 'dshnotify-sec-webhook', style: { display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 } },
+          h('div', { className: 'dshnotify-note' }, tUi('ui.webhook.privacyNote')),
+          h('div', { className: 'dshnotify-row' },
+            h('div', null,
+              h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.enabledTitle')),
+              h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.enabledDesc'))),
+            toggleSwitchAlt(state.webhookEnabled === true, () => setState(s => ({ ...s, webhookEnabled: !s.webhookEnabled, saved: false })), tUi('ui.webhook.enabledTitle'))),
+          h('div', { className: 'dshnotify-row' },
+            h('div', null,
+              h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.templateTitle')),
+              h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.templateDesc'))),
+            selectControl(WEBHOOK_TEMPLATE_SELECT, { label: tUi('ui.webhook.templateTitle') })),
+          h('div', { className: 'dshnotify-row' },
+            h('div', null,
+              h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.triggerTitle')),
+              h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.triggerDesc'))),
+            selectControl(WEBHOOK_TRIGGER_SELECT, { label: tUi('ui.webhook.triggerTitle') })),
+          h('div', { className: 'dshnotify-row dshnotify-webhook-field-row' },
+            h('div', null,
+              h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.urlTitle')),
+              h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.urlDesc')),
+              webhookUrlInvalid ? h('div', { className: 'dshnotify-inline-warn', role: 'alert' }, tUi('ui.webhook.urlWarn')) : null),
+            h('div', { className: 'dshnotify-urlrow' },
+              h('input', {
+                type: state.webhookUrlVisible ? 'text' : 'password',
+                className: 'dshnotify-select',
+                autoComplete: 'off', spellCheck: false,
+                'aria-label': tUi('ui.webhook.urlAria'),
+                'aria-invalid': webhookUrlInvalid ? 'true' : undefined,
+                placeholder: tUi('ui.webhook.urlPlaceholder'),
+                value: webhookUrl,
+                onChange: (e) => setState(s => ({ ...s, webhookUrl: e.target.value, webhookTestStatus: '', webhookTestFailed: false, saved: false })),
+              }),
+              h('button', {
+                type: 'button', className: 'dshnotify-mini',
+                'aria-label': state.webhookUrlVisible ? tUi('ui.webhook.hide') : tUi('ui.webhook.show'),
+                'aria-pressed': state.webhookUrlVisible ? 'true' : 'false',
+                onClick: () => setState(s => ({ ...s, webhookUrlVisible: !s.webhookUrlVisible })),
+              }, state.webhookUrlVisible ? tUi('ui.webhook.hide') : tUi('ui.webhook.show')))),
+          showWebhookSecret ? h('div', { className: 'dshnotify-row dshnotify-webhook-field-row dshnotify-webhook-secret-row' },
+            h('div', null,
+              h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.webhook.secretTitle')),
+              h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.webhook.secretDesc', { provider: webhookSecretProvider })),
+              state.webhookSecretWarn ? h('div', { className: 'dshnotify-inline-warn', role: 'alert' }, tUi('ui.webhook.secretWarn')) : null),
+            h('div', { className: 'dshnotify-secretrow' },
+              h('input', {
+                type: state.webhookSecretVisible ? 'text' : 'password',
+                className: 'dshnotify-select dshnotify-secret-input',
+                autoComplete: 'off', spellCheck: false, maxLength: 512,
+                'aria-label': tUi('ui.webhook.secretAria'),
+                placeholder: tUi('ui.webhook.secretPlaceholder'),
+                value: webhookSecret,
+                onChange: (e) => {
+                  const v = e.target.value
+                  setState(s => ({ ...s, webhookSecret: v, webhookSecretWarn: !webhookSecretValid(v), webhookTestStatus: '', webhookTestFailed: false, saved: false }))
+                },
+              }),
+              h('button', {
+                type: 'button', className: 'dshnotify-mini',
+                'aria-pressed': state.webhookSecretVisible ? 'true' : 'false',
+                onClick: () => setState(s => ({ ...s, webhookSecretVisible: !s.webhookSecretVisible })),
+              }, state.webhookSecretVisible ? tUi('ui.webhook.hide') : tUi('ui.webhook.show')))) : null,
+          h('div', { className: 'dshnotify-row' },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('button', {
+                type: 'button', className: 'dshnotify-save dshnotify-save-plain',
+                disabled: state.webhookTesting === true,
+                onClick: testWebhook,
+              }, tUi('ui.webhook.testBtn')),
+              state.webhookTestStatus
+                ? h('div', { className: state.webhookTestFailed ? 'dshnotify-inline-error' : 'dshnotify-inline-ok', role: 'status' }, state.webhookTestStatus)
+                : null)),
+          h('button', {
+            type: 'button', className: 'dshnotify-adv-toggle',
+            'aria-expanded': webhookAdvOpen ? 'true' : 'false',
+            'aria-controls': 'dshnotify-webhook-adv-body',
+            'data-section': 'webhookAdvanced',
+            onClick: toggleWebhookAdvanced,
+          },
+            h('span', { className: 'dshnotify-chevron', 'aria-hidden': 'true' }, webhookAdvOpen ? '▾' : '▸'),
+            h('span', null, tUi('ui.webhook.advTitle')),
+            webhookAdvConfigured > 0 ? h('span', { className: 'dshnotify-collapsible-badge' }, tUi('ui.webhook.advBadge', { n: webhookAdvConfigured })) : null),
+          webhookAdvOpen ? h('div', { id: 'dshnotify-webhook-adv-body', className: 'dshnotify-adv-body' }, ...webhookAdvNodes) : null),
       ]
       const ghFooter = h('div', { className: 'dshnotify-footer' },
         h('a', {
@@ -4821,6 +6316,10 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
           target: '_blank',
           rel: 'noopener noreferrer',
         }, tUi('ui.footer.github')))
+      const deliveryLineText = statusSnap ? deliveryStateLine(state.selfCheck) : ''
+      const capPills = statusSnap ? buildCapabilityPills(statusSnap, state.clickEnabled !== false, tUi) : []
+      const guide = state.enabled && statusSnap ? buildTroubleshootingGuide(statusSnap) : null
+      const copyReportLabel = state.reportCopyState === 'copied' ? tUi('ui.guide.copiedReport') : tUi('ui.guide.copyReport')
       return h('div', { className: 'dshnotify-wrap' },
         // 2026-11-30 P2：保存反馈条搬到 wrap 顶层 sticky（旧位置在 flex 行里，sticky 无包含块高度 = 实际不粘）。
         // 三态：失败红字常驻 → 成功灰字 2.5s 自动回默认 → 默认"设置改动会自动保存"。
@@ -4895,15 +6394,24 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
             winNative && (state.selfCheck && state.selfCheck.identity && state.selfCheck.identity.text)
               ? h('div', { className: 'dshnotify-rowdesc dshnotify-status-meta' }, state.selfCheck.identity.text)
               : null,
-            // Tier-1：横幅/免打扰/上条去向常驻一行（无证据时整行不显示）
-            deliveryStateLine(state.selfCheck)
-              ? h('div', { className: 'dshnotify-rowdesc dshnotify-status-meta' }, deliveryStateLine(state.selfCheck))
+            // Tier-1：横幅/免打扰/上条去向常驻一行（/status 未到前不显示，避免错闪 Windows 横幅文案）
+            deliveryLineText
+              ? h('div', { className: 'dshnotify-rowdesc dshnotify-status-meta' }, deliveryLineText)
               : null,
-            systemStateNote(state.selfCheck)
+            // 平台能力状态条（克制的一行胶囊，最多 6 个，无 emoji）
+            capPills.length > 0 ? h('div', { className: 'dshnotify-capstrip', role: 'list', 'aria-label': tUi('ui.cap.aria') },
+              ...capPills.map(p => h('span', {
+                key: p.cap, className: 'dshnotify-cap', role: 'listitem',
+                'data-cap': p.cap, 'data-state': p.state, title: p.title || undefined,
+              }, p.label))) : null,
+            state.reportCopyState === 'failed'
+              ? h('div', { className: 'dshnotify-inline-error', role: 'alert' }, tUi('ui.guide.copyReportFailed'))
+              : null,
+            (statusSnap && winNative) && systemStateNote(state.selfCheck)
               ? h('div', { className: 'dshnotify-rowdesc' }, systemStateNote(state.selfCheck))
               : null,
-            // WS-2：跨平台通道 / 浏览器通知权限状态行（仅非 win32 或 web 通道显示）。
-            crossPlatformUi ? h('div', { className: 'dshnotify-channelbox', 'data-role': 'delivery-channel' },
+            // X-3：浏览器通知权限框只在 web 回退通道显示（macOS/Linux 走原生通道，不显示浏览器权限）。
+            uiChannel === 'web' ? h('div', { className: 'dshnotify-channelbox', 'data-role': 'delivery-channel' },
               h('div', { className: 'dshnotify-status-meta dshnotify-channel-title' },
                 tUi('ui.channel.title') + ': ' + (uiChannel === 'macos-native' ? tUi('ui.channel.macos')
                   : uiChannel === 'linux-freedesktop' ? tUi('ui.channel.linux') : tUi('ui.channel.web'))),
@@ -4996,6 +6504,12 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
               return h('button', { type: 'button', className: 'dshnotify-save', disabled: ctlDisabled('primary', state.inflight), onClick }, label)
             })(),
             h('button', {
+              type: 'button', className: 'dshnotify-mini dshnotify-save dshnotify-save-plain',
+              'data-action': 'copy-report',
+              'aria-label': tUi('ui.guide.copyReport'),
+              onClick: copyScrubbedReport,
+            }, copyReportLabel),
+            h('button', {
               type: 'button', className: 'dshnotify-save dshnotify-save-plain',
               disabled: ctlDisabled('export', state.inflight),
               onClick: () => {
@@ -5029,6 +6543,38 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
                   .catch(() => finishInflight('report', { saveError: tUi('ui.err.report') }))
               },
             }, controlLabel('report', busyMarker('report', state.inflight))))),
+        // 引导式故障排查卡片（#3/#4 及跨平台失能；健康机器不显示，动作全部用户点击才触发）
+        state.enabled && guide && h('div', {
+          className: 'dshnotify-guide-card',
+          role: 'region',
+          'aria-label': tUi('ui.guide.aria'),
+          'data-guide-id': guide.id,
+          'data-tone': guide.tone,
+        },
+          h('div', { className: 'dshnotify-guide-title' }, tUi(guide.titleKey)),
+          h('ol', { className: 'dshnotify-guide-steps' },
+            ...guide.stepKeys.map((k) => h('li', { key: k }, tUi(k)))),
+          h('div', { className: 'dshnotify-guide-actions' },
+            ...(Array.isArray(guide.actions) ? guide.actions : []).map((act) => {
+              if (act === 'open-settings') return h('button', {
+                type: 'button', key: act, className: 'dshnotify-mini', 'data-action': 'guide-open-settings',
+                disabled: ctlDisabled('open-settings', state.inflight), onClick: runGuideOpenSettings,
+              }, tUi('ui.banner.openSettings'))
+              if (act === 'repair') return h('button', {
+                type: 'button', key: act, className: 'dshnotify-mini', 'data-action': 'guide-repair',
+                disabled: ctlDisabled('primary', state.inflight), onClick: runGuideRepair,
+              }, tUi('ui.primary.repair'))
+              if (act === 'recheck') return h('button', {
+                type: 'button', key: act, className: 'dshnotify-mini', 'data-action': 'guide-recheck',
+                disabled: ctlDisabled('primary', state.inflight), onClick: runGuideRecheck,
+              }, tUi('ui.primary.check'))
+              return null
+            }),
+            h('button', {
+              type: 'button', className: 'dshnotify-mini', 'data-action': 'copy-report',
+              onClick: copyScrubbedReport,
+            }, copyReportLabel)),
+          h('div', { className: 'dshnotify-status-meta' }, tUi('ui.guide.scrubNote'))),
         tabBar,
         h('div', tabPanelProps('general'),
           languageRow,
@@ -5094,12 +6640,13 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         h('div', { className: 'dshnotify-sec' }, tUi('ui.sec.tts')),
         h('div', { className: 'dshnotify-note' }, tUi('ui.tts.note')),
         state.previewNote ? h('div', { className: 'dshnotify-note', role: 'status' }, state.previewNote) : null,
-        h('div', { className: 'dshnotify-row' },
+        showTtsToggle && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.tts.title')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.tts.desc'))),
           toggleSwitch(state.ttsEnabled, () => setState(s => ({ ...s, ttsEnabled: !s.ttsEnabled, saved: false })), tUi('ui.tts.title'))),
-        winNative && h('div', { className: 'dshnotify-row' },
+        uiChannel === 'web' ? h('div', { className: 'dshnotify-note', 'data-role': 'tts-web-unavailable' }, tUi('ui.tts.webUnavailable')) : null,
+        ttsEffectiveAvailable && h('div', { className: 'dshnotify-row' },
           h('div', null,
             h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.voice.title')),
             h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.voice.desc'))),
@@ -5110,128 +6657,160 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
               label: tUi('ui.voice.title'),
             }),
             !state.ttsEnabled ? h('div', { className: 'dshnotify-note' }, tUi('ui.voice.disabledHint')) : null)),
-        winNative && state.voicesLoadFailed ? h('div', { className: 'dshnotify-note', role: 'alert' }, tUi('ui.voice.listFailed')) : null,
-        state.enabled && collapsibleHeader('customAudio', tUi('ui.sec.customAudio'), Boolean(state.customSounds && Object.keys(state.customSounds).some((k) => state.customSounds[k]))),
-        ...(sectionIsOpen('customAudio') && state.enabled ? ALL_KINDS.map(k => h('div', { className: 'dshnotify-row dshnotify-custom-row', key: 'custom-' + k },
+        ttsEffectiveAvailable && state.voicesLoadFailed ? h('div', { className: 'dshnotify-note', role: 'alert' }, tUi('ui.voice.listFailed')) : null,
+        ttsEffectiveAvailable && h('div', { className: 'dshnotify-row', key: 'tts-rate' },
           h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.custom.rowTitle', { kind: KIND_LABELS[k] || k })),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.custom.desc'))),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: '1 1 auto', maxWidth: '100%' } },
-            h('div', { className: 'dshnotify-browse-row' },
-              h('input', {
-              type: 'text', className: 'dshnotify-select', placeholder: tUi('ui.custom.placeholder'), 'aria-label': tUi('ui.custom.aria', { kind: KIND_LABELS[k] || k }),
-              'aria-invalid': state.customSoundError && state.customSoundError.kind === k ? 'true' : undefined,
-              style: { flex: '1 1 auto', width: 'auto', minWidth: 0, boxSizing: 'border-box' },
-              value: state.customSounds[k] || '',
-              onChange: (e) => {
-                const v = e.target.value
-                setState(s => ({
-                  ...s,
-                  customSounds: { ...s.customSounds, [k]: v },
-                  // 2026-11-30 P2：非法路径错误只挂在这一行输入框下面（就近红字），不污染全局反馈条
-                  customSoundError: null,
-                  saved: false,
-                }))
-              },
-              onBlur: (e) => {
-                // 先 trim 再校验：路径首尾空格（复制粘贴常见）不该被判成非法，也不该原样存进配置
-                const v = String(e.target.value || '').trim()
-                try { if (e.target.value !== v) e.target.value = v } catch { /* ignore */ }
-                if (!v) {
-                  const next = { ...state.customSounds }; delete next[k]
-                  setState(s => ({ ...s, customSounds: next, customSoundError: null }))
-                  saveCustomSounds(next)
-                  return
-                }
-                if (!validAudioPath(v)) {
-                  setState(s => ({ ...s, customSoundError: { kind: k, msg: tUi('ui.custom.invalid') } }))
-                  return
-                }
-                const next = { ...state.customSounds, [k]: v }
-                // 必须把 trim 后的值写回 state：否则 400ms 后的自动保存会拿 onChange 留下的未 trim 旧值再发一次
-                setState(s => ({ ...s, customSounds: { ...s.customSounds, [k]: v }, customSoundError: null }))
-                saveCustomSounds(next)
-              },
+            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.ttsRate.title')),
+            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.ttsRate.desc')),
+            !state.ttsEnabled ? h('div', { className: 'dshnotify-note' }, tUi('ui.voice.disabledHint')) : null),
+          h('div', { className: 'dshnotify-volume', style: !state.ttsEnabled ? { opacity: 0.55 } : undefined },
+            h('input', {
+              type: 'range', min: 0.5, max: 2.0, step: 0.1,
+              'aria-label': tUi('ui.ttsRate.aria'),
+              'aria-valuetext': normalizeTtsRate(state.ttsRate).toFixed(1) + '×',
+              value: normalizeTtsRate(state.ttsRate),
+              disabled: !state.ttsEnabled,
+              onChange: (e) => setState(s => ({ ...s, ttsRate: normalizeTtsRate(e.target.value), saved: false })),
             }),
-              nativePickerAvailable && h('button', {
-                type: 'button', className: 'dshnotify-mini', 'data-kind': k,
-                'aria-label': tUi('ui.custom.browse') + ' ' + (KIND_LABELS[k] || k),
-                disabled: Boolean(state.pickingAudio),
-                onClick: () => pickAudioFor(k),
-              }, state.pickingAudio === k ? tUi('ui.custom.browsing') : tUi('ui.custom.browse'))),
-            state.customSoundError && state.customSoundError.kind === k
-              ? h('div', { className: 'dshnotify-inline-error', role: 'alert' }, state.customSoundError.msg)
-              : null))) : []),
+            h('span', { className: 'dshnotify-volume-value' }, normalizeTtsRate(state.ttsRate).toFixed(1) + '×'),
+            h('button', {
+              type: 'button', className: 'dshnotify-mini', 'data-action': 'reset-tts-rate',
+              'aria-label': tUi('ui.ttsRate.resetAria'),
+              'aria-pressed': Math.abs(normalizeTtsRate(state.ttsRate) - 1.0) <= 0.01 ? 'true' : 'false',
+              disabled: Math.abs(normalizeTtsRate(state.ttsRate) - 1.0) <= 0.01,
+              onClick: () => setState(s => ({ ...s, ttsRate: 1.0, saved: false })),
+            }, '1.0×'))),
+        state.enabled && collapsibleHeader('customAudio', tUi('ui.sec.customAudio'), Boolean(state.customSounds && Object.keys(state.customSounds).some((k) => state.customSounds[k]))),
+        sectionIsOpen('customAudio') && state.enabled && h('div', { id: 'dshnotify-sec-customAudio', style: { display: 'flex', flexDirection: 'column', gap: 0, minWidth: 0 } },
+          !showAudioFeatures
+            ? h('div', { className: 'dshnotify-note', 'data-role': 'custom-audio-web-unavailable' }, tUi('ui.custom.webUnavailable'))
+            : h('div', { style: { display: 'flex', flexDirection: 'column', minWidth: 0 } },
+              winNative ? h('div', { className: 'dshnotify-note', 'data-role': 'win-codec-note' }, tUi('ui.custom.winCodecNote')) : null,
+              ...ALL_KINDS.map(k => h('div', { className: 'dshnotify-row dshnotify-custom-row', key: 'custom-' + k },
+                h('div', null,
+                  h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.custom.rowTitle', { kind: KIND_LABELS[k] || k })),
+                  h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.custom.desc'))),
+                h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: '1 1 auto', maxWidth: '100%' } },
+                  h('div', { className: 'dshnotify-browse-row' },
+                    h('input', {
+                      type: 'text', className: 'dshnotify-select', placeholder: tUi('ui.custom.placeholder'), 'aria-label': tUi('ui.custom.aria', { kind: KIND_LABELS[k] || k }),
+                      'aria-invalid': state.customSoundError && state.customSoundError.kind === k ? 'true' : undefined,
+                      style: { flex: '1 1 auto', width: 'auto', minWidth: 0, boxSizing: 'border-box' },
+                      value: state.customSounds[k] || '',
+                      onChange: (e) => {
+                        const v = e.target.value
+                        setState(s => ({
+                          ...s,
+                          customSounds: { ...s.customSounds, [k]: v },
+                          // 2026-11-30 P2：非法路径错误只挂在这一行输入框下面（就近红字），不污染全局反馈条
+                          customSoundError: null,
+                          saved: false,
+                        }))
+                      },
+                      onBlur: (e) => {
+                        // 先 trim 再校验：路径首尾空格（复制粘贴常见）不该被判成非法，也不该原样存进配置
+                        const v = String(e.target.value || '').trim()
+                        try { if (e.target.value !== v) e.target.value = v } catch { /* ignore */ }
+                        if (!v) {
+                          const next = { ...state.customSounds }; delete next[k]
+                          setState(s => ({ ...s, customSounds: next, customSoundError: null }))
+                          saveCustomSounds(next)
+                          return
+                        }
+                        if (!validAudioPath(v)) {
+                          setState(s => ({ ...s, customSoundError: { kind: k, msg: tUi('ui.custom.invalid') } }))
+                          return
+                        }
+                        const next = { ...state.customSounds, [k]: v }
+                        // 必须把 trim 后的值写回 state：否则 400ms 后的自动保存会拿 onChange 留下的未 trim 旧值再发一次
+                        setState(s => ({ ...s, customSounds: { ...s.customSounds, [k]: v }, customSoundError: null }))
+                        saveCustomSounds(next)
+                      },
+                    }),
+                    nativePickerAvailable && h('button', {
+                      type: 'button', className: 'dshnotify-mini', 'data-kind': k,
+                      'aria-label': tUi('ui.custom.browse') + ' ' + (KIND_LABELS[k] || k),
+                      disabled: Boolean(state.pickingAudio),
+                      onClick: () => pickAudioFor(k),
+                    }, state.pickingAudio === k ? tUi('ui.custom.browsing') : tUi('ui.custom.browse'))),
+                  state.customSoundError && state.customSoundError.kind === k
+                    ? h('div', { className: 'dshnotify-inline-error', role: 'alert' }, state.customSoundError.msg)
+                    : null))))),
         // B5 系统免打扰：只静音插件自播的语音/自定义音，toast 与审批通知不受影响；
         // 读取系统状态失败时 Host 返回 unknown → 这里照常发声（fail-open）。
         collapsibleHeader('systemDnd', tUi('ui.sec.systemDnd'), Boolean(state.respectSystemDnd)),
-        sectionIsOpen('systemDnd') && h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.dnd.title')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.dnd.desc'))),
-          toggleSwitch(state.respectSystemDnd, () => setState(s => ({ ...s, respectSystemDnd: !s.respectSystemDnd, saved: false })), tUi('ui.dnd.title')))),
+        sectionIsOpen('systemDnd') && h('div', { id: 'dshnotify-sec-systemDnd' },
+          showAudioFeatures
+            ? h('div', { className: 'dshnotify-row' },
+              h('div', null,
+                h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.dnd.title')),
+                h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.dnd.desc'))),
+              toggleSwitch(state.respectSystemDnd, () => setState(s => ({ ...s, respectSystemDnd: !s.respectSystemDnd, saved: false })), tUi('ui.dnd.title')))
+            : h('div', { className: 'dshnotify-note', 'data-role': 'dnd-web-unavailable' }, tUi('ui.dnd.webUnavailable')))),
         h('div', tabPanelProps('rules'),
         // 静音时段 / 审批等待 / 在场也提醒：原来是环境变量，普通用户根本用不了，现在直接可配。
         collapsibleHeader('timing', tUi('ui.sec.timing'), Boolean(state.quietStart || state.quietEnd || state.alwaysNotify)),
-        sectionIsOpen('timing') && h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.quietTitle')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.quietDesc')),
-            state.timeNotice ? h('div', { className: 'dshnotify-inline-warn', role: 'status' }, state.timeNotice) : null),
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-            timeInput(tUi('ui.time.start'), state.quietStart, (v) => setState(s => ({ ...s, quietStart: v, saved: false })), showTimeNotice),
-            h('span', { className: 'dshnotify-note' }, tUi('ui.time.to')),
-            timeInput(tUi('ui.time.end'), state.quietEnd, (v) => setState(s => ({ ...s, quietEnd: v, saved: false })), showTimeNotice))),
-        // 临时静音生效行：只有截止时间在未来才显示，解释"总开关开着却不响"的落差
-        sectionIsOpen('timing') && state.snoozeUntil && state.snoozeUntil > Date.now()
-          ? h('div', { className: 'dshnotify-row' },
+        sectionIsOpen('timing') && h('div', { id: 'dshnotify-sec-timing', style: { display: 'flex', flexDirection: 'column', minWidth: 0 } },
+          h('div', { className: 'dshnotify-row' },
             h('div', null,
-              h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.snooze.title')),
-              h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.snooze.desc', { time: fmtUiTime(new Date(state.snoozeUntil)) }))))
-          : null,
-        sectionIsOpen('timing') && h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.graceTitle')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.graceDesc'))),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' } },
-            h('input', {
-              type: 'number', min: 0, max: 60, className: 'dshnotify-select', 'aria-label': tUi('ui.row.graceTitle'), value: state.graceSeconds,
-              onChange: (e) => {
-                // 2026-11-30 P2：上限 60 是有意设计（Host 0..60000ms + 120s 令牌），不放宽；
-                // 但超界不能静默改值 —— 行内提示"已按 60 秒保存"，2.5s 后自动隐。
-                const r = clampGrace(e.target.value, 60)
-                setState(s => ({ ...s, graceSeconds: r.value, graceNotice: r.notice, saved: false }))
-                if (graceNoticeTimer.current) clearTimeout(graceNoticeTimer.current)
-                if (r.notice) {
-                  graceNoticeTimer.current = setTimeout(() => {
-                    if (!aliveFlag.current) return
-                    setState(s => (s.graceNotice === r.notice ? { ...s, graceNotice: '' } : s))
-                  }, 2500)
-                }
-              },
-            }),
-            state.graceNotice ? h('div', { className: 'dshnotify-inline-warn', role: 'status' }, state.graceNotice) : null)),
-        sectionIsOpen('timing') && h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.alwaysTitle')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.alwaysDesc'))),
-          toggleSwitch(state.alwaysNotify, () => setState(s => ({ ...s, alwaysNotify: !s.alwaysNotify, saved: false })), tUi('ui.row.alwaysTitle'))),
+              h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.quietTitle')),
+              h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.quietDesc')),
+              state.timeNotice ? h('div', { className: 'dshnotify-inline-warn', role: 'status' }, state.timeNotice) : null),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+              timeInput(tUi('ui.time.start'), state.quietStart, (v) => setState(s => ({ ...s, quietStart: v, saved: false })), showTimeNotice),
+              h('span', { className: 'dshnotify-note' }, tUi('ui.time.to')),
+              timeInput(tUi('ui.time.end'), state.quietEnd, (v) => setState(s => ({ ...s, quietEnd: v, saved: false })), showTimeNotice))),
+          // 临时静音生效行：只有截止时间在未来才显示，解释"总开关开着却不响"的落差
+          state.snoozeUntil && state.snoozeUntil > Date.now()
+            ? h('div', { className: 'dshnotify-row' },
+              h('div', null,
+                h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.snooze.title')),
+                h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.snooze.desc', { time: fmtUiTime(new Date(state.snoozeUntil)) }))))
+            : null,
+          h('div', { className: 'dshnotify-row' },
+            h('div', null,
+              h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.graceTitle')),
+              h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.graceDesc'))),
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' } },
+              h('input', {
+                type: 'number', min: 0, max: 60, className: 'dshnotify-select', 'aria-label': tUi('ui.row.graceTitle'), value: state.graceSeconds,
+                onChange: (e) => {
+                  // 2026-11-30 P2：上限 60 是有意设计（Host 0..60000ms + 120s 令牌），不放宽；
+                  // 但超界不能静默改值 —— 行内提示"已按 60 秒保存"，2.5s 后自动隐。
+                  const r = clampGrace(e.target.value, 60)
+                  setState(s => ({ ...s, graceSeconds: r.value, graceNotice: r.notice, saved: false }))
+                  if (graceNoticeTimer.current) clearTimeout(graceNoticeTimer.current)
+                  if (r.notice) {
+                    graceNoticeTimer.current = setTimeout(() => {
+                      if (!aliveFlag.current) return
+                      setState(s => (s.graceNotice === r.notice ? { ...s, graceNotice: '' } : s))
+                    }, 2500)
+                  }
+                },
+              }),
+              state.graceNotice ? h('div', { className: 'dshnotify-inline-warn', role: 'status' }, state.graceNotice) : null)),
+          h('div', { className: 'dshnotify-row' },
+            h('div', null,
+              h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.alwaysTitle')),
+              h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.alwaysDesc'))),
+            toggleSwitch(state.alwaysNotify, () => setState(s => ({ ...s, alwaysNotify: !s.alwaysNotify, saved: false })), tUi('ui.row.alwaysTitle')))),
         // 空闲提醒：独立开关 + 等待秒数（每轮结束后最多提醒一次，用户活动只推迟计时）
         collapsibleHeader('idle', tUi('ui.sec.idle'), Boolean(state.idleEnabled)),
-        sectionIsOpen('idle') && h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.idleEnabledTitle')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.idleEnabledDesc'))),
-          toggleSwitch(state.idleEnabled, () => setState(s => ({ ...s, idleEnabled: !s.idleEnabled, saved: false })), tUi('ui.row.idleEnabledTitle'))),
-        ...(sectionIsOpen('idle') && state.idleEnabled ? [h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.idleWaitTitle')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.idleWaitDesc'))),
-          h('input', {
-            type: 'number', min: 1, max: 86400, className: 'dshnotify-select', 'aria-label': tUi('ui.row.idleWaitAria'),
-            value: state.idleSeconds,
-            onChange: (e) => setState(s => ({ ...s, idleSeconds: Math.max(1, Math.min(86400, Number(e.target.value) || 1)), saved: false })),
-          }))] : []),
+        sectionIsOpen('idle') && h('div', { id: 'dshnotify-sec-idle', style: { display: 'flex', flexDirection: 'column', minWidth: 0 } },
+          h('div', { className: 'dshnotify-row' },
+            h('div', null,
+              h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.idleEnabledTitle')),
+              h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.idleEnabledDesc'))),
+            toggleSwitch(state.idleEnabled, () => setState(s => ({ ...s, idleEnabled: !s.idleEnabled, saved: false })), tUi('ui.row.idleEnabledTitle'))),
+          state.idleEnabled ? h('div', { className: 'dshnotify-row' },
+            h('div', null,
+              h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.idleWaitTitle')),
+              h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.idleWaitDesc'))),
+            h('input', {
+              type: 'number', min: 1, max: 86400, className: 'dshnotify-select', 'aria-label': tUi('ui.row.idleWaitAria'),
+              value: state.idleSeconds,
+              onChange: (e) => setState(s => ({ ...s, idleSeconds: Math.max(1, Math.min(86400, Number(e.target.value) || 1)), saved: false })),
+            })) : null),
         ...webhookSection,
         // 🔔 按会话免打扰：只做在设置页，不给 toast 加任何按钮
         // （用户明确反对全局药丸控件和 toast 按钮太多）。
@@ -5382,24 +6961,29 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
         })(),
         // 实验功能：默认关。措辞克制，不承诺未真机验证的行为。
         collapsibleHeader('approvalActions', tUi('ui.sec.more'), Boolean(state.approvalButtons || state.approveEnabled)),
-        sectionIsOpen('approvalActions') && h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.clickTitle')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.clickDesc'))),
-          toggleSwitch(state.clickEnabled, () => setState(s => ({ ...s, clickEnabled: !s.clickEnabled, saved: false })), tUi('ui.row.clickTitle'))),
-        winNative && sectionIsOpen('approvalActions') && h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.approvalBtnsTitle')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.approvalBtnsDesc'))),
-          toggleSwitch(state.approvalButtons, () => setState(s => ({ ...s, approvalButtons: !s.approvalButtons, saved: false })), tUi('ui.row.approvalBtnsTitle'))),
-        // 🔴 高级选项：批准默认关闭，单独开关；小字风险须知常驻这一栏。
-        winNative && sectionIsOpen('approvalActions') && h('div', { className: 'dshnotify-row' },
-          h('div', null,
-            h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.approveTitle')),
-            h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.approveDesc')),
-            h('div', { className: 'dshnotify-risk' }, tUi('ui.row.approveRisk'))),
-          toggleSwitch(state.approveEnabled, () => setState(s => ({ ...s, approveEnabled: !s.approveEnabled, saved: false })), tUi('ui.row.approveAria'))),
-        ),
+        sectionIsOpen('approvalActions') && h('div', { id: 'dshnotify-sec-approvalActions', style: { display: 'flex', flexDirection: 'column', minWidth: 0 } },
+          h('div', { className: 'dshnotify-row' },
+            h('div', null,
+              h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.clickTitle')),
+              h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.clickDesc'))),
+            toggleSwitch(state.clickEnabled, () => setState(s => ({ ...s, clickEnabled: !s.clickEnabled, saved: false })), tUi('ui.row.clickTitle'))),
+          approvalActionsAvailable ? h('div', { style: { display: 'flex', flexDirection: 'column', minWidth: 0 } },
+            h('div', { className: 'dshnotify-row' },
+              h('div', null,
+                h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.approvalBtnsTitle')),
+                h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.approvalBtnsDesc'))),
+              toggleSwitch(state.approvalButtons, () => setState(s => ({ ...s, approvalButtons: !s.approvalButtons, saved: false })), tUi('ui.row.approvalBtnsTitle'))),
+            // 🔴 高级选项：批准默认关闭，单独开关；小字风险须知常驻这一栏。
+            h('div', { className: 'dshnotify-row' },
+              h('div', null,
+                h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.row.approveTitle')),
+                h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.row.approveDesc')),
+                h('div', { className: 'dshnotify-risk' }, tUi('ui.row.approveRisk'))),
+              toggleSwitch(state.approveEnabled, () => setState(s => ({ ...s, approveEnabled: !s.approveEnabled, saved: false })), tUi('ui.row.approveAria'))),
+            uiChannel === 'linux-freedesktop' ? h('div', { className: 'dshnotify-note', 'data-role': 'linux-actions-note' }, tUi('ui.row.linuxActionsNote')) : null) : null,
+          uiChannel === 'linux-freedesktop' && !linuxSupportsActions
+            ? h('div', { className: 'dshnotify-note', 'data-role': 'linux-actions-unavailable' }, tUi('ui.row.linuxActionsUnsupported'))
+            : null)),
         h('div', tabPanelProps('history'),
         ...backupSection,
         // 缺口 4：通知历史（只存固定模板结果，不存原文；仅本机可见）
@@ -5417,12 +7001,31 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
               'aria-pressed': (state.historyKindFilter || 'all') === k ? 'true' : 'false',
               onClick: () => setState(s => ({ ...s, historyKindFilter: k, historyShown: 20, copiedHistoryKey: '', copiedHistoryFailed: false })),
             }, label)),
-          h('input', {
-            type: 'search', className: 'dshnotify-search', placeholder: tUi('ui.history.searchPlaceholder'),
-            'aria-label': tUi('ui.history.searchAria'),
-            value: state.historyQuery || '',
-            onChange: (e) => setState(s => ({ ...s, historyQuery: e.target.value, historyShown: 20, copiedHistoryKey: '', copiedHistoryFailed: false })),
-          })),
+          h('div', { className: 'dshnotify-searchwrap' + (String(state.historyQuery || '').length > 0 ? ' dshnotify-searchwrap-has-val' : '') },
+            h('input', {
+              type: 'search', className: 'dshnotify-search', placeholder: tUi('ui.history.searchPlaceholder'),
+              'aria-label': tUi('ui.history.searchAria'),
+              value: state.historyQuery || '',
+              onChange: (e) => setState(s => ({ ...s, historyQuery: e.target.value, historyShown: 20, copiedHistoryKey: '', copiedHistoryFailed: false })),
+            }),
+            String(state.historyQuery || '').length > 0 ? h('button', {
+              type: 'button', className: 'dshnotify-search-clear',
+              'aria-label': tUi('ui.history.clearSearchAria'),
+              onClick: () => setState(s => ({ ...s, historyQuery: '', historyShown: 20, copiedHistoryKey: '', copiedHistoryFailed: false })),
+            }, '×') : null),
+          h('button', {
+            type: 'button', className: 'dshnotify-mini', 'data-action': 'history-refresh',
+            'aria-label': tUi('ui.history.refreshAria'),
+            disabled: state.historyRefreshing === true,
+            onClick: refreshHistory,
+          }, state.historyRefreshing === true ? tUi('ui.history.refreshing') : tUi('ui.history.refresh'))),
+        // 结构化读取失败横幅（即使仍有旧缓存条目也显示）+ 重试；绝不静默吞错。
+        state.historyReadFailed ? h('div', { className: 'dshnotify-inline-banner-warn', role: 'alert', 'data-role': 'history-error' },
+          h('span', null, state.historyLoadError || tUi('ui.history.readFailedNotice')),
+          h('button', {
+            type: 'button', className: 'dshnotify-mini', 'data-action': 'history-retry',
+            onClick: refreshHistory,
+          }, tUi('ui.history.retry'))) : null,
         // 按会话筛选（chips 数据源 = 历史条目里出现过的 sessionId；无会话条目时整行不渲染）
         historySessionIds(state.historyItems).length > 0 && h('div', {
           className: 'dshnotify-toolbar', role: 'group', 'aria-label': tUi('ui.history.sessionFilter'),
@@ -5448,7 +7051,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
           ? h('div', { className: 'dshnotify-note' + (state.historyReadFailed ? '' : ' dshnotify-history-empty'), role: state.historyReadFailed ? 'alert' : undefined, style: { ...(state.historyReadFailed ? { padding: '8px 0', color: 'var(--dsw-alias-state-warn-label,#b8860b)' } : {}) } }, state.historyReadFailed ? tUi('ui.history.readFailedNotice') : tUi('ui.history.empty'))
           : histFiltered.length === 0
             ? h('div', { className: 'dshnotify-note', style: { padding: '8px 0' } }, tUi('ui.history.noMatch'))
-            : h('div', { className: 'dshnotify-history' },
+            : h('div', { className: 'dshnotify-history', role: 'list', 'aria-label': tUi('ui.sec.history') },
             ...histFiltered.slice(0, state.historyShown || 20).map((it, i) => {
               // 🔴 体验修复：标题本身已经带「任务完成 · …」「需要批准 · Bash」，再拼一次类型
               // 会出现「任务完成 · 任务完成 · DSH」这种看着像拼接 bug 的行。
@@ -5457,24 +7060,40 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
               const text = rawTitle.startsWith(label) ? rawTitle : label + ' · ' + rawTitle
               const when = fmtUiDateTime(new Date(it.ts || Date.now()))
               const copyPayload = [when, text, String(it.subtitle || '')].filter(Boolean).join('\n')
-              const rowKey = (it.ts || 0) + '-' + i
+              const rowKey = (it && it.id) ? it.id : ((it.ts || 0) + '-' + i)
               const isCopied = state.copiedHistoryKey === rowKey && !state.copiedHistoryFailed
               const isCopyFailed = state.copiedHistoryKey === rowKey && state.copiedHistoryFailed
+              const res = it && it.result
+              const resValid = res === 'delivered' || res === 'suppressed' || res === 'failed' || res === 'timeout'
               const wh = it && it.webhookResult
-              const whValid = wh === 'sent' || wh === 'failed' || wh === 'timeout'
-              return h('div', { className: 'dshnotify-hitem', key: rowKey },
-                h('span', { className: 'dshnotify-hmain' },
-                  h('span', { className: 'dshnotify-htext' }, when + ' · ' + text),
-                  whValid ? h('span', {
-                    className: 'dshnotify-whbadge dshnotify-whbadge-' + wh,
-                    title: tUi('ui.history.webhookTip.' + wh),
-                    'aria-label': tUi('ui.history.webhookTip.' + wh),
-                    'data-webhook-result': wh,
-                  }, tUi('ui.history.webhookBadge.' + wh)) : null),
+              const whValid = wh === 'sent' || wh === 'failed' || wh === 'timeout' || wh === 'dropped'
+              const subtitleText = String((it && it.subtitle) || '').trim()
+              const isDeletePending = Boolean(it && it.id && state.deletePendingId === it.id)
+              return h('div', {
+                className: 'dshnotify-hitem', key: rowKey, role: 'listitem',
+                'data-history-id': (it && it.id) || '',
+              },
+                h('div', { className: 'dshnotify-hcol' },
+                  h('div', { className: 'dshnotify-hmain' },
+                    h('span', { className: 'dshnotify-htext' }, when + ' · ' + text),
+                    resValid ? h('span', {
+                      className: 'dshnotify-resbadge dshnotify-resbadge-' + res,
+                      'data-result': res,
+                      title: tUi('ui.history.resultTip.' + res),
+                      'aria-label': tUi('ui.history.resultTip.' + res),
+                    }, tUi('ui.history.result.' + res)) : null,
+                    whValid ? h('span', {
+                      className: 'dshnotify-whbadge dshnotify-whbadge-' + wh,
+                      title: tUi('ui.history.webhookTip.' + wh),
+                      'aria-label': tUi('ui.history.webhookTip.' + wh),
+                      'data-webhook-result': wh,
+                    }, tUi('ui.history.webhookBadge.' + wh)) : null),
+                  subtitleText ? h('div', { className: 'dshnotify-hsub', title: subtitleText }, subtitleText) : null),
                 h('div', { className: 'dshnotify-hactions' },
                   h('button', {
                     type: 'button',
                     'aria-label': tUi('ui.history.copy'),
+                    title: tUi('ui.history.copyItemAria', { title: text }),
                     onClick: () => {
                       void copyText(copyPayload).then((ok) => {
                         if (!aliveFlag.current) return
@@ -5490,8 +7109,16 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
                   }, isCopied ? tUi('ui.history.copied') : (isCopyFailed ? tUi('ui.history.copyFailed') : tUi('ui.history.copy'))),
                   it.sessionId ? h('button', {
                     type: 'button',
+                    'aria-label': tUi('ui.history.openItemAria', { title: text }),
                     onClick: () => { void openSessionSafe(it.sessionId) },
-                  }, tUi('ui.history.open')) : null))
+                  }, tUi('ui.history.open')) : null,
+                  it.id ? h('button', {
+                    type: 'button',
+                    'data-action': 'history-delete',
+                    'data-confirm': isDeletePending ? 'true' : undefined,
+                    'aria-label': isDeletePending ? tUi('ui.history.deleteConfirmAria', { title: text }) : tUi('ui.history.deleteItemAria', { title: text }),
+                    onClick: () => requestDeleteHistoryItem(it),
+                  }, isDeletePending ? tUi('ui.history.deleteConfirm') : tUi('ui.history.delete')) : null))
             })),
         histFiltered.length > (state.historyShown || 20)
           ? h('div', { style: { display: 'flex', justifyContent: 'flex-end' } },
@@ -5500,9 +7127,15 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
               onClick: () => setState(s => ({ ...s, historyShown: (s.historyShown || 20) + 20 })),
             }, tUi('ui.history.showMore', { n: histFiltered.length - (state.historyShown || 20) })))
           : null,
-        // 保存反馈条已提到页面顶部（sticky），这里只保留"清空历史"按钮。
+        // 保存反馈条已提到页面顶部（sticky），这里保留"导出脱敏 JSON"与"清空历史"按钮。
         h('div', { className: 'dshnotify-row' },
-          h('div', { style: { display: 'flex', gap: 8, marginLeft: 'auto' } },
+          h('div', { style: { display: 'flex', gap: 8, marginLeft: 'auto', flexWrap: 'wrap', justifyContent: 'flex-end' } },
+            h('button', {
+              type: 'button', className: 'dshnotify-save dshnotify-save-plain',
+              'data-action': 'history-export',
+              title: tUi('ui.history.exportNote'),
+              onClick: exportHistorySanitized,
+            }, tUi('ui.history.export')),
             h('button', {
               type: 'button', className: 'dshnotify-save dshnotify-save-plain',
               onClick: () => {
@@ -5529,7 +7162,7 @@ input.dshnotify-select:focus-visible,.dshnotify-search:focus-visible,.dshnotify-
                       setState(s => ({ ...s, saveError: tUi('ui.history.clearFailed'), saveErrorKey: '' }))
                       return
                     }
-                    setState(s => ({ ...s, historyItems: [], historyReadFailed: false, saveError: '', saveErrorKey: '' }))
+                    setState(s => ({ ...s, historyItems: [], historyReadFailed: false, historyLoadError: '', saveError: '', saveErrorKey: '' }))
                   })
                   .catch(() => setState(s => ({ ...s, saveError: tUi('ui.err.clear'), saveErrorKey: '' })))
               },

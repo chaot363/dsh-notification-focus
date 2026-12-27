@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
-import { evaluateHealth, buildDiagnosticReport, buildIssueUrl, scrubUserPaths, clauseSeparator, ACTIONS, QUNS_NAMES, describeQuns, NOTIFICATION_SETTINGS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting, parseSuppressedSetting, dndUnknownForHealth } from '../health.js'
+import { evaluateHealth, buildDiagnosticReport, buildIssueUrl, scrubUserPaths, scrubDiagnosticText, clauseSeparator, ACTIONS, QUNS_NAMES, describeQuns, NOTIFICATION_SETTINGS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting, parseSuppressedSetting, dndUnknownForHealth } from '../health.js'
 import { th } from '../i18n.js'
 import { shouldReprobePowerShell } from '../selfcheck.js'
 import './_test-env.mjs'
@@ -1102,4 +1102,339 @@ test('0.7.2: buildDiagnosticReport shows signed=yes only when webhookEnabled && 
     assert.ok(text.includes('webhook: on (template=feishu, trigger=away, signed=yes)'), 'locale=' + locale)
     assert.ok(!text.includes(secret), 'locale=' + locale + ' leaked secret')
   }
+})
+
+// ── 0.8.0 Wave 1：P0 privacy scrubbing, cross-platform health & partitioned report ──
+test('0.8.0: scrubUserPaths scrubs Windows/POSIX paths and preserves /Users/Shared, bare /home and system dirs', () => {
+  assert.equal(scrubUserPaths('C:\\Users\\Alice\\AppData\\Local\\x'), '<USERPROFILE>\\AppData\\Local\\x')
+  assert.equal(scrubUserPaths('"C:\\Users\\Alice)"'), '"<USERPROFILE>)"', 'terminators must stay intact')
+  assert.equal(scrubUserPaths('/Users/Alice/Library/Application Support/x'), '<USERPROFILE>/Library/Application Support/x')
+  assert.equal(scrubUserPaths('/home/alice/.config/dsh/x'), '<USERPROFILE>/.config/dsh/x')
+  assert.equal(scrubUserPaths('see (/Users/Alice/x): done'), 'see (<USERPROFILE>/x): done')
+  assert.equal(scrubUserPaths('path=/home/alice:"x"'), 'path=<USERPROFILE>:"x"')
+
+  // Protected paths stay untouched
+  assert.equal(scrubUserPaths('/Users/Shared/Dropbox/file'), '/Users/Shared/Dropbox/file')
+  assert.equal(scrubUserPaths('"/Users/Shared"'), '"/Users/Shared"')
+  assert.equal(scrubUserPaths('bare /home path'), 'bare /home path')
+  assert.equal(
+    scrubUserPaths('/usr/bin/node /var/log/x /opt/app /etc/hosts /tmp/x'),
+    '/usr/bin/node /var/log/x /opt/app /etc/hosts /tmp/x',
+  )
+  // /Users/shared (lowercase) is a username, not the protected Shared dir
+  assert.equal(scrubUserPaths('/Users/shared/x'), '<USERPROFILE>/x')
+})
+
+test('0.8.0: scrubDiagnosticText redacts secrets/URL queries/headers while preserving normal URLs', () => {
+  assert.equal(scrubDiagnosticText('visit https://example.com/docs?page=2 ok'), 'visit https://example.com/docs?page=2 ok')
+  assert.equal(scrubDiagnosticText('post https://hooks.slack.com/services/T000/B000/SECRET_TOKEN failed'), 'post <WEBHOOK_URL> failed')
+  assert.equal(
+    scrubDiagnosticText('https://host/path?token=abc&foo=bar rest'),
+    'https://host/path?<redacted> rest',
+  )
+  assert.equal(
+    scrubDiagnosticText('https://host/path?foo=1&api_key=abc'),
+    'https://host/path?<redacted>',
+  )
+  assert.equal(scrubDiagnosticText('Authorization: Bearer top.secret.value more'), 'Authorization: <redacted> more')
+  assert.equal(scrubDiagnosticText('Bearer abc.def'), 'Bearer <redacted>')
+  assert.equal(scrubDiagnosticText('Basic dXNlcjpwYXNz'), 'Basic <redacted>')
+  assert.equal(scrubDiagnosticText('X-Api-Key: KEY_123 tail'), 'X-Api-Key: <redacted> tail')
+  assert.equal(scrubDiagnosticText('webhookSecret=WH123 ok'), 'webhookSecret=<redacted> ok')
+  const mixed = scrubDiagnosticText('C:\\Users\\Alice\\x /Users/Alice/y /home/alice/z https://h/p?token=S1')
+  assert.equal(mixed, '<USERPROFILE>\\x <USERPROFILE>/y <USERPROFILE>/z https://h/p?<redacted>')
+})
+
+test('0.8.0: buildDiagnosticReport scrubs errorTail (Windows/POSIX paths, URL query secret, Bearer, Authorization)', () => {
+  const stderr = 'failed at C:\\Users\\Alice\\AppData\\x and /Users/Alice/Library/y and /home/alice/z; '
+    + 'see https://hooks.example.com/cb?token=TOPSECRET&x=1 and Authorization: Bearer abc.def.ghi '
+    + 'X-Api-Key: KEYVAL webhookSecret=SK123'
+  const report = buildDiagnosticReport({
+    health: { code: 'delivery_failed', level: 'error', title: 'fail' },
+    probe: goodProbe, psOk: true,
+    lastDelivery: { ok: false, code: 1, at: 1700000000000, stderr, fallback: false },
+    pluginVersion: '0.8.0', failStreak: 3, platform: 'win32', nodeVersion: 'v24.0.0',
+  })
+  const line = report.split('\n').find((l) => l.startsWith('报错尾巴'))
+  assert.ok(line, 'report must contain errorTail line:\n' + report)
+  for (const leak of ['Alice', 'alice', 'TOPSECRET', 'abc.def.ghi', 'KEYVAL', 'SK123']) {
+    assert.ok(!report.includes(leak), 'report leaked secret/path: ' + leak)
+  }
+  assert.ok(line.includes('<USERPROFILE>'), 'errorTail must show redacted user path: ' + line)
+  assert.ok(line.includes('?<redacted>'), 'errorTail must redact sensitive query string: ' + line)
+  assert.ok(line.includes('Authorization: <redacted>'), 'errorTail must redact Authorization header: ' + line)
+})
+
+test('0.8.0: evaluateHealth macos-native delivery failure -> error/delivery_failed, TCC DND hint stays ok', () => {
+  const failed = evaluateHealth({
+    enabled: true, channel: 'macos-native', platform: 'darwin',
+    lastDelivery: { ok: false, code: 1, stderr: '/Users/Alice/Library/x failed' }, failStreak: 3,
+    macosEnv: { backend: 'terminal-notifier' },
+  })
+  assert.equal(failed.level, 'error')
+  assert.equal(failed.code, 'delivery_failed')
+  assert.ok(failed.title.includes('连续 3 次'), 'streak suffix expected: ' + failed.title)
+  assert.ok(failed.hint.includes('底层报错'), 'localized why hint expected: ' + failed.hint)
+  assert.ok(!failed.hint.includes('Alice'), 'why must be scrubbed: ' + failed.hint)
+  assert.ok(failed.hint.includes('<USERPROFILE>'))
+  assert.deepEqual(failed.actions, [ACTIONS.TEST, ACTIONS.EXPORT])
+
+  const timeout = evaluateHealth({
+    enabled: true, channel: 'macos-native', platform: 'darwin',
+    lastDelivery: { ok: false, code: null, timeout: true }, macosEnv: { backend: 'osascript' },
+  })
+  assert.equal(timeout.code, 'delivery_failed')
+  assert.equal(timeout.hint, th('zh', 'host.health.deliveryFailed.hintTimeout'))
+
+  const tcc = evaluateHealth({
+    enabled: true, channel: 'macos-native', platform: 'darwin',
+    lastDelivery: { ok: true, code: 0 },
+    macosEnv: { backend: 'terminal-notifier', dndUnknownReason: 'tcc-denied' },
+  }, 'en')
+  assert.equal(tcc.level, 'ok', 'fail-open: TCC DND unknown must not block')
+  assert.equal(tcc.code, 'macos_ready')
+  assert.ok(tcc.hint.includes('terminal-notifier'))
+  assert.ok(tcc.hint.includes('tcc-denied'))
+  assert.ok(tcc.hint.includes(th('en', 'host.health.macosDndTccHint', { reason: 'tcc-denied' })))
+
+  const unavailable = evaluateHealth({
+    enabled: true, channel: 'macos-native', platform: 'darwin',
+    macosEnv: { backend: 'unsupported', available: false },
+  }, 'en')
+  assert.equal(unavailable.level, 'warn')
+  assert.equal(unavailable.code, 'macos_unavailable')
+  assert.deepEqual(unavailable.actions, [ACTIONS.EXPORT])
+  assert.equal(unavailable.title, th('en', 'host.health.macosUnavailable.title'))
+})
+
+test('0.8.0: evaluateHealth linux-freedesktop delivery failure / no D-Bus / daemon degraded', () => {
+  const failed = evaluateHealth({
+    enabled: true, channel: 'linux-freedesktop', platform: 'linux',
+    lastDelivery: { ok: false, code: 1, stderr: '/home/alice/a failed' }, failStreak: 3,
+    linuxEnv: { backend: 'gdbus', hasSessionBus: true },
+  })
+  assert.equal(failed.level, 'error')
+  assert.equal(failed.code, 'delivery_failed')
+  assert.ok(failed.title.includes('连续 3 次'))
+  assert.ok(!failed.hint.includes('alice'))
+  assert.ok(failed.hint.includes('<USERPROFILE>'))
+  assert.deepEqual(failed.actions, [ACTIONS.TEST, ACTIONS.EXPORT])
+
+  const noBus = evaluateHealth({
+    enabled: true, channel: 'linux-freedesktop', platform: 'linux', lastDelivery: null,
+    linuxEnv: { sessionBus: false, backend: 'none' },
+  }, 'en')
+  assert.equal(noBus.level, 'error')
+  assert.equal(noBus.code, 'linux_no_bus')
+  assert.equal(noBus.title, th('en', 'host.health.linuxNoBus.title'))
+  assert.equal(noBus.hint, th('en', 'host.health.linuxNoBus.hint'))
+  assert.deepEqual(noBus.actions, [ACTIONS.TEST, ACTIONS.EXPORT])
+  for (const env of [{ hasSessionBus: false }, { dbusAvailable: false }, { available: false }]) {
+    const h = evaluateHealth({ enabled: true, channel: 'linux-freedesktop', platform: 'linux', linuxEnv: env })
+    assert.equal(h.code, 'linux_no_bus', JSON.stringify(env))
+  }
+
+  const degraded = evaluateHealth({
+    enabled: true, channel: 'linux-freedesktop', platform: 'linux', lastDelivery: { ok: true, code: 0 },
+    linuxEnv: { backend: 'gdbus', hasSessionBus: true, actionDaemonState: 'degraded' },
+  }, 'en')
+  assert.equal(degraded.level, 'warn')
+  assert.equal(degraded.code, 'linux_daemon_degraded')
+  assert.equal(degraded.title, th('en', 'host.health.linuxDaemonDegraded.title'))
+  assert.equal(degraded.hint, th('en', 'host.health.linuxDaemonDegraded.hint'))
+  assert.deepEqual(degraded.actions, [ACTIONS.TEST, ACTIONS.EXPORT])
+  for (const env of [
+    { backend: 'gdbus', daemonState: 'degraded' },
+    { backend: 'gdbus', actionMonitorDegraded: true },
+  ]) {
+    const h = evaluateHealth({ enabled: true, channel: 'linux-freedesktop', platform: 'linux', linuxEnv: env })
+    assert.equal(h.code, 'linux_daemon_degraded', JSON.stringify(env))
+  }
+
+  // clean linux stays ok/linux_ready
+  const ready = evaluateHealth({
+    enabled: true, channel: 'linux-freedesktop', platform: 'linux',
+    lastDelivery: { ok: true, code: 0 }, linuxEnv: { backend: 'gdbus', hasSessionBus: true },
+  })
+  assert.equal(ready.level, 'ok')
+  assert.equal(ready.code, 'linux_ready')
+})
+
+test('0.8.0: evaluateHealth web delivery failure -> delivery_failed; clean web remains web_fallback', () => {
+  const failed = evaluateHealth({
+    enabled: true, channel: 'web', platform: 'darwin',
+    lastDelivery: { ok: false, code: 1, stderr: 'boom' }, failStreak: 3,
+  }, 'en')
+  assert.equal(failed.code, 'delivery_failed')
+  assert.ok(failed.level === 'warn' || failed.level === 'error')
+  assert.ok(failed.title.includes('3'), 'streak suffix expected')
+  assert.deepEqual(failed.actions, [ACTIONS.TEST, ACTIONS.EXPORT])
+  const clean = evaluateHealth({ enabled: true, channel: 'web', platform: 'darwin', lastDelivery: { ok: true, code: 0 } })
+  assert.equal(clean.level, 'ok')
+  assert.equal(clean.code, 'web_fallback')
+})
+
+test('0.8.0: Windows settingSource cache/stale adds localized non-blocking hint without changing ok/code', () => {
+  const stale = evaluateHealth({
+    probe: { ...goodProbe, settingSource: 'cache-stale' }, psOk: true,
+    lastDelivery: { ok: true, code: 0 },
+  }, 'en')
+  assert.equal(stale.level, 'ok')
+  assert.equal(stale.code, 'ok')
+  assert.equal(stale.hint, th('en', 'host.health.winSettingCacheLagHint'))
+
+  const staleZh = evaluateHealth({
+    probe: { ...goodProbe, settingSource: 'stale' }, psOk: true,
+    lastDelivery: null, install: { ok: true },
+  })
+  assert.equal(staleZh.level, 'ok')
+  assert.equal(staleZh.code, 'ok')
+  assert.equal(staleZh.hint, th('zh', 'host.health.winSettingCacheLagHint'))
+
+  // clean probe keeps exact empty hint
+  const clean = evaluateHealth({ probe: goodProbe, psOk: true, lastDelivery: { ok: true, code: 0 } })
+  assert.equal(clean.hint, '')
+})
+
+test('0.8.0: banner_off contract: appShowBanner===0 -> error/banner_off with ACTIONS.REPAIR', () => {
+  const h = evaluateHealth({
+    probe: { ...goodProbe, appShowBanner: 0 }, psOk: true,
+    lastDelivery: { ok: true, code: 0 },
+  })
+  assert.equal(h.level, 'error')
+  assert.equal(h.code, 'banner_off')
+  assert.deepEqual(h.actions, [ACTIONS.REPAIR])
+})
+
+test('0.8.0: buildDiagnosticReport partitions Windows/macOS/Linux/Web and never leaks Windows-only fields', () => {
+  const common = {
+    health: { code: 'ok', level: 'ok', title: '' },
+    probe: goodProbe, psOk: true, lastDelivery: null,
+    pluginVersion: '0.8.0', failStreak: 0, nodeVersion: 'v24.0.0',
+    settingsSummary: { clickEnabled: true, approvalButtons: false, approveEnabled: false },
+  }
+  const forbid = [/AUMID/i, /VBScript/i, /PowerShell/i, /wscript/i, /appShowBanner/i, /globalToastsEnabled/i, /quns/i, /ShowBanner/i, /protocolRegistered/i, /protocolTarget/i, /wshDisabled/i, /DshNotification/]
+
+  const win = buildDiagnosticReport({ ...common, platform: 'win32', channel: 'winrt' })
+  assert.ok(win.includes('AUMID'))
+  assert.ok(win.includes('VBScript'))
+  assert.ok(win.includes('PowerShell'))
+  assert.ok(win.includes('== 系统抑制状态 =='))
+  assert.ok(win.includes('系统状态(quns)'))
+
+  const mac = buildDiagnosticReport({
+    ...common, platform: 'darwin', channel: 'macos-native',
+    macosEnv: {
+      available: true, backend: 'terminal-notifier', clickCapability: 'click-url',
+      dndUnknownReason: 'tcc-denied', permissionHint: 'Allow Full Disk Access',
+      pickerBackend: 'osascript', audioBackend: 'afplay', ttsBackend: 'say',
+    },
+    audioExtCount: 8, ttsAvailable: true,
+  })
+  assert.ok(mac.includes(th('zh', 'host.health.report.macosSection')))
+  assert.ok(mac.includes('macos-native'))
+  assert.ok(mac.includes('terminal-notifier'))
+  assert.ok(mac.includes('click-url'))
+  assert.ok(mac.includes('tcc-denied'))
+  assert.ok(mac.includes('Allow Full Disk Access'))
+  assert.ok(mac.includes('osascript') && mac.includes('afplay') && mac.includes('say'))
+  for (const re of forbid) assert.ok(!re.test(mac), 'macOS report leaked Windows field: ' + re + '\n' + mac)
+
+  const linux = buildDiagnosticReport({
+    ...common, platform: 'linux', channel: 'linux-freedesktop',
+    linuxEnv: {
+      backend: 'gdbus', hasSessionBus: true, serverName: 'org.freedesktop.Notifications', serverVersion: '1.2',
+      capabilities: ['actions', 'body'], daemonState: 'degraded', dndSource: 'portal', dndActive: false,
+      pickerBackend: 'zenity', audioBackend: 'paplay', ttsBackend: 'spd-say',
+    },
+    audioExtCount: 8, ttsAvailable: true,
+  })
+  assert.ok(linux.includes(th('zh', 'host.health.report.linuxSection')))
+  assert.ok(linux.includes('linux-freedesktop'))
+  assert.ok(linux.includes('gdbus'))
+  assert.ok(linux.includes('org.freedesktop.Notifications'))
+  assert.ok(linux.includes('1.2'))
+  assert.ok(linux.includes('actions') && linux.includes('body'))
+  assert.ok(linux.includes('degraded') && linux.includes('portal'))
+  assert.ok(linux.includes('zenity') && linux.includes('paplay') && linux.includes('spd-say'))
+  for (const re of forbid) assert.ok(!re.test(linux), 'Linux report leaked Windows field: ' + re + '\n' + linux)
+
+  const web = buildDiagnosticReport({
+    ...common, platform: 'darwin', channel: 'web', fallbackReason: 'macos-backend-unavailable',
+  })
+  assert.ok(web.includes(th('zh', 'host.health.report.webSection')))
+  assert.ok(web.includes('web'))
+  assert.ok(web.includes('macos-backend-unavailable'))
+  for (const re of forbid) assert.ok(!re.test(web), 'Web report leaked Windows field: ' + re + '\n' + web)
+
+  // platform inference without explicit channel
+  const inferredLinux = buildDiagnosticReport({ ...common, platform: 'linux', linuxEnv: { backend: 'gdbus' } })
+  assert.ok(inferredLinux.includes(th('zh', 'host.health.report.linuxSection')))
+  assert.ok(!/AUMID/i.test(inferredLinux) && !/PowerShell/i.test(inferredLinux))
+  const inferredMac = buildDiagnosticReport({ ...common, platform: 'darwin', macosEnv: { backend: 'osascript' } })
+  assert.ok(inferredMac.includes(th('zh', 'host.health.report.macosSection')))
+  assert.ok(!/AUMID/i.test(inferredMac) && !/PowerShell/i.test(inferredMac))
+})
+
+test('0.8.0: buildDiagnosticReport webhook summary shows only safe metadata, never leaks URL/secret/headers/template body', () => {
+  const SECRET = 'SUPER_SECRET_SIGN_KEY_42'
+  const URL = 'https://oapi.dingtalk.com/robot/send?access_token=URLTOKEN999'
+  const HEADER_NAME = 'X-Private-Tenant'
+  const HEADER_VAL = 'HEADER_VALUE_SHOULD_NOT_LEAK'
+  const TPL_BODY = '{"msgtype":"text","text":"TEMPLATE_BODY_SHOULD_NOT_LEAK {{title}}"}'
+  const report = buildDiagnosticReport({
+    health: { code: 'ok', level: 'ok', title: '' },
+    probe: goodProbe, psOk: true, lastDelivery: null,
+    settingsSummary: {
+      clickEnabled: true, approvalButtons: false, approveEnabled: false,
+      webhookEnabled: true, webhookUrl: URL, webhookSecret: SECRET,
+      webhookTemplate: 'dingtalk', webhookTrigger: 'always', webhookSigned: true,
+      webhookCustomHeaders: { [HEADER_NAME]: HEADER_VAL },
+      webhookCustomHeadersCount: 2,
+      webhookCustomTemplate: TPL_BODY,
+      webhookCustomTemplateSet: true,
+    },
+    webhookStats: {
+      counters: { sent: 4, failed: 2, timeout: 1, dropped: 3 },
+      lastDecision: { kind: 'failed', reason: 'http_500', at: 1700000000000 },
+    },
+  })
+  const lines = report.split('\n').filter((l) => l.startsWith('webhook:'))
+  assert.equal(lines.length, 1)
+  assert.equal(
+    lines[0],
+    'webhook: on (template=dingtalk, trigger=always, signed=yes, customHeaders=2, customTemplate=yes, lastDecision=failed(http_500), sent=4, failed=2, timeout=1, dropped=3)',
+  )
+  for (const leak of [SECRET, URL, 'URLTOKEN999', 'oapi.dingtalk.com', HEADER_NAME, HEADER_VAL, 'TEMPLATE_BODY_SHOULD_NOT_LEAK']) {
+    assert.ok(!report.includes(leak), 'report leaked webhook secret metadata: ' + leak)
+  }
+
+  // stats-only report still emits safe summary; malicious template/trigger/reason are neutralized
+  const statsOnly = buildDiagnosticReport({
+    health: { code: 'ok', level: 'ok', title: '' },
+    probe: goodProbe, psOk: true, lastDelivery: null,
+    webhookStats: { counters: { sent: 1 }, lastDecision: { kind: 'sent', reason: 'ok' } },
+  })
+  assert.ok(statsOnly.includes('lastDecision=sent(ok)'))
+  assert.ok(statsOnly.includes('sent=1'))
+
+  const evil = buildDiagnosticReport({
+    health: { code: 'ok', level: 'ok', title: '' },
+    probe: goodProbe, psOk: true, lastDelivery: null,
+    settingsSummary: {
+      webhookEnabled: true,
+      webhookTemplate: 'evil\nwebhook: on (x)',
+      webhookTrigger: 'https://evil.example/SECRET',
+      webhookSigned: 'yes',
+      webhookCustomHeadersCount: 0,
+      webhookCustomTemplate: '',
+    },
+    webhookStats: { lastDecision: { kind: 'bad reason!', reason: 'https://evil.example/SECRET' } },
+  })
+  const evilLines = evil.split('\n').filter((l) => l.startsWith('webhook:'))
+  assert.equal(evilLines.length, 1)
+  assert.ok(!evil.includes('SECRET') && !evil.includes('evil.example'))
+  assert.ok(evilLines[0].includes('template=generic, trigger=away'), evilLines[0])
+  assert.ok(evilLines[0].includes('lastDecision=unknown()'), evilLines[0])
+  assert.ok(!evilLines[0].includes('signed='))
 })

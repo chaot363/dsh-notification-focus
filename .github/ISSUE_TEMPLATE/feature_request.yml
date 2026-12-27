@@ -6,8 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Please describe the problem you want solved, not only a proposed solution. Keep privacy and security in mind: this plugin is intentionally Windows-only, HKCU-only and makes zero external network calls.
-        请尽量说明想解决的实际问题，而不只是期望的实现方式。本插件有意保持仅 Windows、仅写 `HKCU`、零外部联网的边界。
+        Please describe the problem you want solved, not only a proposed solution. Keep privacy and security in mind: this plugin is cross-platform (Windows, macOS, Linux and Web fallback), writes only to `HKCU` on Windows (no registry on macOS/Linux), and makes zero network calls by default — outbound HTTPS requests happen only when a user explicitly enables and configures a Webhook, and all 5 Webhook sensitive/custom fields are stripped from backups and diagnostics.
+        请尽量说明想解决的实际问题，而不只是期望的实现方式。本插件跨平台（Windows、macOS、Linux 与 Web 回退），Windows 上仅写 `HKCU`（macOS/Linux 不写注册表），默认零网络调用 —— 只有用户显式启用并配置 Webhook 时才会发出公网 HTTPS 请求，且全部 5 个 Webhook 敏感/自定义字段会从备份与诊断中剥离。
 
   - type: textarea
     id: problem
@@ -36,6 +36,7 @@ body:
         - Approval actions / 审批操作
         - Audio, TTS or languages / 音效、语音或语言
         - Settings UI or accessibility / 设置界面或无障碍
+        - Cross-platform delivery (Windows / macOS / Linux / Web) / 跨平台投递（Windows / macOS / Linux / Web）
         - Diagnostics or documentation / 诊断或文档
         - Other / 其他
     validations:
@@ -52,8 +53,8 @@ body:
   - type: input
     id: versions
     attributes:
-      label: Plugin & DSH versions / 插件与 DSH 版本
+      label: Plugin, DSH and OS versions / 插件、DSH 与操作系统版本
       description: Optional, helps gauge compatibility.
-      placeholder: "dsh-notification-focus@0.6.4 / DSH 0.3.0-rc.4 / Windows 11"
+      placeholder: "dsh-notification-focus@0.7.2 / DSH 0.4.0 / Windows 11, macOS 15.2 or Ubuntu 24.04"
     validations:
       required: false

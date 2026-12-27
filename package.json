@@ -1,8 +1,8 @@
 {
   "name": "dsh-notification-focus",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "type": "module",
-  "description": "Focus-aware desktop notifications for DSH across Windows, macOS, Linux and Web with six UI languages (Simplified Chinese, English, Japanese, Korean, Russian, Traditional Chinese): alerts for completed tasks, approvals, needs-input, errors and optional idle/subagent-error reminders, 4-tab settings, min-duration filter, config JSON backup, optional metadata-only away Webhook (8 templates, DingTalk/Feishu HMAC-SHA256 signing), sound preview, TTS, local history with Webhook delivery status badges and opt-in in-toast actions.",
+  "description": "Focus-aware desktop notifications for DSH across Windows, macOS, Linux and Web with six UI languages (Simplified Chinese, English, Japanese, Korean, Russian, Traditional Chinese): alerts for completed tasks, approvals, needs-input, errors and optional idle/subagent-error reminders, OS-adaptive 4-tab settings with a platform capability strip, min-duration filter, config JSON backup, optional metadata-only away Webhook (8 templates, DingTalk/Feishu HMAC-SHA256 signing, bounded retry, safe custom headers and JSON template), History v2 with status badges and sanitized export, ttsRate and 8 audio formats, opt-in Windows/macOS/Linux approval actions, and guided diagnostics with one-click scrubbed report copy.",
   "license": "MIT",
   "author": {
     "name": "chaot363",
@@ -66,6 +66,10 @@
     "idle-prompt.js",
     "system-dnd.js",
     "webhook.js",
+    "webhook-contract.js",
+    "approval-flow.js",
+    "routes.js",
+    "delivery.js",
     "cordis.patch.yml",
     "resolve-identity.ps1",
     "notify-state.ps1",

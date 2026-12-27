@@ -372,6 +372,12 @@ export function escapeXmlAttribute(value) {
  * The fragment is ALREADY XML-escaped by this function: the integration must
  * inject it verbatim and must NOT run SecurityElement::Escape over it.
  * Returns '' (no actions at all) on any anomaly -- fail closed.
+ *
+ * @deprecated LEGACY / TEST-ONLY. No production caller in this repo uses this
+ * builder: approval toasts are emitted by buildDecisionActionXml() and
+ * buildFocusActionXml(). It only accepts ALLOWED_OPS (`open-approval`) and is
+ * kept solely for export parity with legacy tests. Do NOT widen ALLOWED_OPS,
+ * wire this into production, or relax its validation while keeping it exported.
  */
 export function buildActionXml(actions) {
   try {

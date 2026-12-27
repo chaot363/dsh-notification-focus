@@ -81,8 +81,10 @@ export function parseSuppressedSetting(stderr) {
 
 /**
  * 诊断报告脱敏：把用户目录前缀（C:\Users\<name>、Documents and Settings\<name>、
- * 以及本机 $USERPROFILE/$HOME 的实际值）替换成 <USERPROFILE>，绝不把个人用户名
- * 带进可公开粘贴的 issue 正文。纯函数，不读文件、不发网络。
+ * 本机 $USERPROFILE/$HOME 的实际值，以及 POSIX 的 /Users/<name>、/home/<name>）
+ * 替换成 <USERPROFILE>，绝不把个人用户名带进可公开粘贴的 issue 正文。
+ * 保留 /Users/Shared、裸 /home 以及 /usr /var /opt /etc /tmp 等系统目录。
+ * 纯函数，不读文件、不发网络。
  */
 export function scrubUserPaths(text) {
   let s = String(text == null ? '' : text)
@@ -96,9 +98,76 @@ export function scrubUserPaths(text) {
       s = s.replace(new RegExp(escaped, 'gi'), '<USERPROFILE>')
     } catch { /* ignore：非法正则绝不阻断报告 */ }
   }
-  s = s.replace(/[A-Za-z]:[\\/]Users[\\/][^\\/"'\r\n\t]+/gi, '<USERPROFILE>')
-  s = s.replace(/[A-Za-z]:[\\/]Documents and Settings[\\/][^\\/"'\r\n\t]+/gi, '<USERPROFILE>')
+  // Windows 用户目录：只吃用户名段，保留后面的 \AppData\... 子路径与标点终止符。
+  s = s.replace(/[A-Za-z]:[\\/]Users[\\/][^\\/"'\s():,\r\n\t]+/gi, '<USERPROFILE>')
+  s = s.replace(/[A-Za-z]:[\\/]Documents and Settings[\\/][^\\/"'\s():,\r\n\t]+/gi, '<USERPROFILE>')
+  // POSIX macOS：/Users/<name> -> <USERPROFILE>，但保留系统共享目录 /Users/Shared。
+  s = s.replace(/\/Users\/(?!Shared(?:[\/\s"'),:;]|$))[^\/\\\s"'():,\r\n\t]+/g, '<USERPROFILE>')
+  // POSIX Linux：/home/<name> -> <USERPROFILE>；裸 /home（无用户名段）不动，
+  // /usr /var /opt /etc /tmp 等系统目录不在匹配范围内。
+  s = s.replace(/\/home\/[^\/\\\s"'():,\r\n\t]+/g, '<USERPROFILE>')
   return s.replace(/\s+/g, ' ').trim()
+}
+
+/** 诊断文本里只允许输出的安全标识符（防止把 URL/密钥/任意文本带进报告）。 */
+function safeDiagnosticToken(value, maxLen = 48) {
+  const raw = String(value == null ? '' : value)
+  if (!/^[A-Za-z0-9_-]*$/.test(raw)) return ''
+  return raw.slice(0, maxLen)
+}
+
+/**
+ * 诊断文本脱敏（比 scrubUserPaths 更严格，供 errorTail / 平台详情 / 外部字符串使用）：
+ * 1) 脱敏用户目录（含 POSIX）；
+ * 2) 去掉 URL 内嵌凭据，整段隐藏 webhook 形态 URL；命中敏感参数名的 http(s) 查询串
+ *    （token/secret/sign/key/password/sig/auth/webhook...）替换为 ?<redacted>，
+ *    无敏感参数的普通 URL 保持原样；
+ * 3) 隐藏 Authorization / Bearer / Basic / X-*-Token / X-*-Key 以及 secret= / token= 等
+ *    明文凭据片段。
+ * 纯函数，不读文件、不发网络。
+ */
+export function scrubDiagnosticText(text) {
+  let s = String(text == null ? '' : text)
+  s = s.replace(/https?:\/\/[^\s"'<>]+/gi, (raw) => {
+    const m = raw.match(/^(https?:\/\/)([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/i)
+    if (!m) return raw
+    const scheme = m[1]
+    const authority = m[2]
+    const pathPart = m[3] || ''
+    const query = m[4] || ''
+    const hash = m[5] || ''
+    const hasCreds = authority.includes('@')
+    const hostPort = hasCreds ? authority.slice(authority.lastIndexOf('@') + 1) : authority
+    const authOut = hasCreds ? '<redacted>@' + hostPort : authority
+    const host = hostPort.toLowerCase().replace(/^\[|\]$/g, '').split(':')[0]
+    const pathLower = pathPart.toLowerCase()
+    const webhookLike =
+      host === 'hooks.slack.com' ||
+      (/(^|\.)discord(app)?\.com$/.test(host) && pathLower.includes('/api/webhooks')) ||
+      (host === 'oapi.dingtalk.com' && pathLower.includes('/robot/send')) ||
+      ((host === 'open.feishu.cn' || host === 'open.larksuite.com') && pathLower.includes('/open-apis/bot')) ||
+      (host === 'qyapi.weixin.qq.com' && pathLower.includes('/cgi-bin/webhook')) ||
+      host === 'api.day.app' ||
+      host === 'api.telegram.org' ||
+      /\/webhook(?:\/|$)/i.test(pathLower) ||
+      /\/hooks?\//i.test(pathLower) ||
+      /\/services\//i.test(pathLower)
+    if (webhookLike) return '<WEBHOOK_URL>'
+    const sensitiveQuery = Boolean(query) &&
+      /(?:^|[?&])(?:token|secret|sign|signature|key|apikey|api_key|api-key|password|passwd|pwd|sig|auth|authorization|webhook|webhooksecret|webhook_secret|access_token|accesstoken|bearer|code)=/i.test(query)
+    const queryOut = query ? (sensitiveQuery ? '?<redacted>' : query) : ''
+    return scheme + authOut + pathPart + queryOut + hash
+  })
+  // Authorization / Proxy-Authorization 头
+  s = s.replace(/\b((?:proxy-)?authorization\s*:\s*)(?:(?:bearer|basic|digest|token)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1<redacted>')
+  // 裸 Bearer / Basic token
+  s = s.replace(/\b(Bearer)\s+[A-Za-z0-9._~+\/=-]+/gi, '$1 <redacted>')
+  s = s.replace(/\b(Basic)\s+[A-Za-z0-9._~+\/=-]+/gi, '$1 <redacted>')
+  // X-*-Token / X-*-Key / X-*-Secret / X-*-Auth / X-*-Sign 头
+  s = s.replace(/\b(x-[a-z0-9-]*(?:token|key|secret|auth|sign)[a-z0-9-]*\s*:\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1<redacted>')
+  // secret= / token= / webhookSecret= / password= / apiKey= 等赋值
+  s = s.replace(/\b([A-Za-z0-9_-]*(?:secret|token|password|passwd|api[_-]?key|apikey|signature|webhooksecret)[A-Za-z0-9_-]*\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,&;]+)/gi, '$1<redacted>')
+  return scrubUserPaths(s)
 }
 
 /**
@@ -160,6 +229,40 @@ export const ACTIONS = {
  * @param {boolean} input.enabled      插件总开关
  * @returns {{level:'ok'|'warn'|'error', code:string, title:string, hint:string, actions:string[]}}
  */
+/** 判断 lastDelivery 是否携带"真实失败证据"。
+ *  仅 { ok:false, code:null }（无 timeout / stderr / error / suppressed）是调用方
+ *  留下的空壳记录，不构成可执行证据（保持既有跨平台就绪判定）。 */
+function hasDeliveryFailureEvidence(d) {
+  if (!d || typeof d !== 'object' || d.ok !== false) return false
+  if (d.timeout === true || d.suppressed === true) return true
+  if (typeof d.code === 'number' && Number.isFinite(d.code)) return true
+  if (typeof d.code === 'string' && d.code.trim() !== '') return true
+  for (const key of ['stderr', 'stderrTail', 'error', 'reason', 'why']) {
+    const v = d[key]
+    if (typeof v === 'string' && v.trim() !== '') return true
+  }
+  // 显式 code:null 且无其他字段 = 空壳占位记录（保留既有跨平台就绪断言）；
+  // 连 code 字段都没有的裸 { ok:false } 仍按真实失败证据处理。
+  return !Object.prototype.hasOwnProperty.call(d, 'code')
+}
+
+/** 跨平台通道（web / linux-freedesktop / macos-native）的投递失败结论 */
+function nonWindowsDeliveryFailed(lastDelivery, failStreak, locale) {
+  const raw = lastDelivery.stderr || lastDelivery.stderrTail || lastDelivery.error || lastDelivery.reason || lastDelivery.why || ''
+  const why = scrubDiagnosticText(raw).slice(0, 140)
+  const hint = lastDelivery.timeout
+    ? th(locale, 'host.health.deliveryFailed.hintTimeout')
+    : why
+      ? th(locale, 'host.health.deliveryFailed.hintWhy', { why })
+      : th(locale, 'host.health.deliveryFailed.hintGeneric')
+  return {
+    level: 'error', code: 'delivery_failed',
+    title: th(locale, 'host.health.deliveryFailed.title') + (failStreak >= 3 ? th(locale, 'host.health.deliveryFailed.titleStreakSuffix', { n: failStreak }) : ''),
+    hint,
+    actions: [ACTIONS.TEST, ACTIONS.EXPORT],
+  }
+}
+
 export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enabled = true, install = null, dndUnknown = false, channel = 'winrt', platform = 'win32', linuxEnv = null, macosEnv = null }, locale = 'zh') {
   const p = probe || {}
   const setting = String(p.setting || 'Unknown')
@@ -183,6 +286,17 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   // F14：系统免打扰探针未知（仅当 Host 确认“已开启门控且有失败/未知证据”才为 true）时，
   // 不改变 ok/warn 判定（fail-open 本体），但要在所有“其余都正常”的分支把原因说给用户。
   const dndUnknownHint = dndUnknown ? th(locale, 'host.health.dndUnknownHint') : ''
+  // Windows settingSource 缓存滞后提示：探针明确标了 cache/stale，或缓存值与实际
+  // 投递/注册表状态明显不一致。只作为非阻断提示追加到健康分支，不改变 level/code。
+  const settingSourceText = String(p.settingSource || '')
+  const winSettingCacheLag = channel === 'winrt' && (
+    /cache|stale/i.test(settingSourceText) ||
+    (Boolean(suppressedDisabledSetting) && suppressedDisabledSetting !== setting) ||
+    (setting === NOTIFICATION_SETTINGS.DISABLED_FOR_APPLICATION
+      && p.appEnabled !== 0 && p.appEnabled !== '0'
+      && (p.appEnabled === 1 || p.appEnabled === '1' || p.appShowBanner === 1 || p.appShowBanner === '1'))
+  )
+  const winCacheLagHint = winSettingCacheLag ? th(locale, 'host.health.winSettingCacheLagHint') : ''
 
   if (!enabled) {
     return {
@@ -190,8 +304,12 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
       hint: th(locale, 'host.health.disabled.hint'), actions: [],
     }
   }
-  // 跨平台通道（WS-2）：web / linux-freedesktop 有独立就绪语义，绝不报 PowerShell 被拦/缺 Windows 身份。
+  // 跨平台通道（WS-2）：web / linux-freedesktop / macos-native 有独立就绪语义，
+  // 但存在真实失败/环境降级证据时必须如实降级，不再盲目判绿。
   if (channel === 'web') {
+    if (hasDeliveryFailureEvidence(lastDelivery)) {
+      return nonWindowsDeliveryFailed(lastDelivery, failStreak, locale)
+    }
     return {
       level: 'ok', code: 'web_fallback',
       title: th(locale, 'host.health.webFallback.title'),
@@ -200,18 +318,58 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     }
   }
   if (channel === 'linux-freedesktop') {
+    const le = linuxEnv && typeof linuxEnv === 'object' ? linuxEnv : null
+    const noBus = Boolean(le && (le.sessionBus === false || le.hasSessionBus === false || le.dbusAvailable === false || le.available === false))
+    if (noBus) {
+      return {
+        level: 'error', code: 'linux_no_bus',
+        title: th(locale, 'host.health.linuxNoBus.title'),
+        hint: th(locale, 'host.health.linuxNoBus.hint'),
+        actions: [ACTIONS.TEST, ACTIONS.EXPORT],
+      }
+    }
+    if (hasDeliveryFailureEvidence(lastDelivery)) {
+      return nonWindowsDeliveryFailed(lastDelivery, failStreak, locale)
+    }
+    const daemonDegraded = Boolean(le && (le.actionDaemonState === 'degraded' || le.daemonState === 'degraded' || le.actionMonitorDegraded === true))
+    if (daemonDegraded) {
+      return {
+        level: 'warn', code: 'linux_daemon_degraded',
+        title: th(locale, 'host.health.linuxDaemonDegraded.title'),
+        hint: th(locale, 'host.health.linuxDaemonDegraded.hint'),
+        actions: [ACTIONS.TEST, ACTIONS.EXPORT],
+      }
+    }
     return {
       level: 'ok', code: 'linux_ready',
       title: th(locale, 'host.health.linuxReady.title'),
-      hint: th(locale, 'host.health.linuxReady.hint', { backend: (linuxEnv && linuxEnv.backend) || 'freedesktop' }) + (dndUnknownHint ? clauseSeparator(locale) + dndUnknownHint : ''),
+      hint: th(locale, 'host.health.linuxReady.hint', { backend: (le && le.backend) || 'freedesktop' }) + (dndUnknownHint ? clauseSeparator(locale) + dndUnknownHint : ''),
       actions: [ACTIONS.TEST, ACTIONS.EXPORT],
     }
   }
   if (channel === 'macos-native') {
+    const me = macosEnv && typeof macosEnv === 'object' ? macosEnv : null
+    if (hasDeliveryFailureEvidence(lastDelivery)) {
+      return nonWindowsDeliveryFailed(lastDelivery, failStreak, locale)
+    }
+    if (me && (me.backend === 'unsupported' || me.available === false)) {
+      return {
+        level: 'warn', code: 'macos_unavailable',
+        title: th(locale, 'host.health.macosUnavailable.title'),
+        hint: th(locale, 'host.health.macosUnavailable.hint'),
+        actions: [ACTIONS.EXPORT],
+      }
+    }
+    const parts = [th(locale, 'host.health.macosReady.hint', { backend: (me && me.backend) || 'osascript' })]
+    if (me && me.dndUnknownReason) {
+      // fail-open：TCC/权限导致 DND 探针读不到时保持 ok，只追加非阻断权限提示。
+      parts.push(th(locale, 'host.health.macosDndTccHint', { reason: scrubDiagnosticText(me.dndUnknownReason).slice(0, 120) }))
+    }
+    if (dndUnknownHint) parts.push(dndUnknownHint)
     return {
       level: 'ok', code: 'macos_ready',
       title: th(locale, 'host.health.macosReady.title'),
-      hint: th(locale, 'host.health.macosReady.hint', { backend: (macosEnv && macosEnv.backend) || 'osascript' }) + (dndUnknownHint ? clauseSeparator(locale) + dndUnknownHint : ''),
+      hint: parts.join(clauseSeparator(locale)),
       actions: [ACTIONS.TEST, ACTIONS.EXPORT],
     }
   }
@@ -322,8 +480,9 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   // 顺序选择（放在 no_identity 之前，按需求方指示）：横幅给出的是"为什么看不见"的具体解释，
   // 对得上用户描述的现象；缺身份时 Windows 会整条丢弃通知，而两条都收敛到同一个 REPAIR 动作上，
   // 所以先报横幅不会把人引到别的修法上。反过来的话，用户修好身份还会再撞一次横幅。
-  // 注：真正写 ShowBanner=1 由 regfix 的 mode='banner' 负责；index.js 的 repair 路由目前
-  // 只跑 mode='app'/'global'，把 'banner' 接进去是 Host 侧（index.js）的活，不在本文件范围。
+  // 注：真正写 ShowBanner=1 由 regfix 的 mode='banner' 负责；index.js 的修复链路
+  // （ensureNotificationReady(trigger='repair') → applyRegFix('banner')）已接通该模式，
+  // 本文件负责判定并给出 REPAIR 动作。
   if (p.appShowBanner === 0) {
     return {
       level: 'error', code: 'banner_off',
@@ -370,7 +529,7 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
   }
   // —— 证据面：配置看着对，但真发不出去 / 从没真发过 ——
   if (lastDelivery && lastDelivery.ok === false) {
-    const why = String(lastDelivery.stderr || '').replace(/\s+/g, ' ').slice(0, 140)
+    const why = scrubDiagnosticText(lastDelivery.stderr || '').slice(0, 140)
     // suppressed = toast 脚本在 Show 前读到 Windows 禁用并主动 exit 3（stderr 是英文原文）。
     // 给用户看中文结论，别把 "toast suppressed by Windows: Setting=..." 直接糊到界面上。
     const hint = lastDelivery.timeout
@@ -500,7 +659,7 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     return {
       level: 'ok', code: 'ok',
       title: th(locale, 'host.health.installOk.title'),
-      hint: dndUnknownHint,
+      hint: [dndUnknownHint, winCacheLagHint].filter(Boolean).join(clauseSeparator(locale)),
       actions: [ACTIONS.TEST],
     }
   }
@@ -508,7 +667,7 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     return {
       level: 'warn', code: 'never_verified',
       title: th(locale, 'host.health.neverVerified.title'),
-      hint: [th(locale, 'host.health.neverVerified.hint'), dndUnknownHint].filter(Boolean).join(clauseSeparator(locale)),
+      hint: [th(locale, 'host.health.neverVerified.hint'), dndUnknownHint, winCacheLagHint].filter(Boolean).join(clauseSeparator(locale)),
       actions: [ACTIONS.TEST],
     }
   }
@@ -516,7 +675,7 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
     return {
       level: 'warn', code: 'recovered',
       title: th(locale, 'host.health.recovered.title', { n: failStreak }),
-      hint: [th(locale, 'host.health.recovered.hint'), dndUnknownHint].filter(Boolean).join(clauseSeparator(locale)),
+      hint: [th(locale, 'host.health.recovered.hint'), dndUnknownHint, winCacheLagHint].filter(Boolean).join(clauseSeparator(locale)),
       actions: [ACTIONS.EXPORT],
     }
   }
@@ -528,16 +687,22 @@ export function evaluateHealth({ probe, psOk, lastDelivery, failStreak = 0, enab
       ? th(locale, 'host.health.okFallback.title')
       : th(locale, 'host.health.okNormal.title'),
     // F14：系统免打扰探针失败（unknown）时 fail-open 不静音，但要让用户知道原因，而不是全绿无感。
-    hint: dndUnknownHint,
+    hint: [dndUnknownHint, winCacheLagHint].filter(Boolean).join(clauseSeparator(locale)),
     actions: [ACTIONS.TEST],
   }
 }
 
 /** 给「导出诊断」用的纯文本报告：不含通知正文、不含凭据、不含会话 id */
-export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, pluginVersion, failStreak, platform, nodeVersion, checkedAt, osBuild, settingsSummary, lastClickAction, identity, dnd }, locale = 'zh') {
+export function buildDiagnosticReport({
+  health, probe, psOk, lastDelivery, pluginVersion, failStreak, platform, nodeVersion, checkedAt, osBuild,
+  settingsSummary, lastClickAction, identity, dnd,
+  channel, linuxEnv, macosEnv, webhookStats, webhookTelemetry, audioExtCount, ttsAvailable,
+  fallbackReason, webFallbackReason, lastDecision,
+}, locale = 'zh') {
   const lines = []
   // 中文是双宽字符，padEnd 按字符数会在终端里歪掉；直接 key: value 最稳
   const put = (k, v) => lines.push(String(k) + ': ' + String(v))
+  const safe = (v, max = 300) => scrubDiagnosticText(v == null ? '' : v).slice(0, max)
   // 探针时刻单独输出（issue #3）：探针可能取自缓存，与投递不在同一时刻，
   // 没有这个时间点就看不出「探针 Unknown」和「投递被拒」的时间错位。
   const fmtTime = (v) => {
@@ -545,136 +710,306 @@ export function buildDiagnosticReport({ health, probe, psOk, lastDelivery, plugi
     const d = new Date(v)
     return Number.isNaN(d.getTime()) ? String(v) : d.toISOString()
   }
+  const VALID_REPORT_CHANNELS = ['winrt', 'macos-native', 'linux-freedesktop', 'web']
+  const platformText = String(platform || '')
+  const platformLower = platformText.toLowerCase()
+  const effectiveChannel = VALID_REPORT_CHANNELS.includes(channel)
+    ? channel
+    : (platformLower.startsWith('darwin') || /\bdarwin\b/.test(platformLower))
+      ? 'macos-native'
+      : (platformLower.startsWith('linux') || /\blinux\b/.test(platformLower))
+        ? 'linux-freedesktop'
+        : 'winrt'
+  const isWin = effectiveChannel === 'winrt'
+  const onOff = (v) => (v === true ? 'on' : v === false ? 'off' : 'unknown')
+  // 三态与 appBanner 同口径（issue #5）：0=OFF，1=on，缺值/null/''=not-set（没设过 ≠ 开着）
+  const tri = (v) => (v === 0 || v === '0' ? 'OFF' : v === 1 || v === '1' ? 'on' : 'not-set')
+
   lines.push(th(locale, 'host.health.report.title'))
   lines.push(th(locale, 'host.health.report.generatedAt', { time: new Date().toISOString() }))
   lines.push('')
   lines.push(th(locale, 'host.health.report.conclusion'))
   put(th(locale, 'host.health.report.statusCode'), health?.code || 'unknown')
   put(th(locale, 'host.health.report.level'), health?.level || 'unknown')
-  put(th(locale, 'host.health.report.description'), health?.title || '')
+  put(th(locale, 'host.health.report.description'), safe(health?.title || '', 400))
   lines.push('')
   lines.push(th(locale, 'host.health.report.environment'))
   put(th(locale, 'host.health.report.pluginVersion'), pluginVersion || 'unknown')
   put('Node', nodeVersion || '')
-  put(th(locale, 'host.health.report.platform'), platform || '')
-  put(th(locale, 'host.health.report.osBuild'), osBuild || probe?.osBuild || 'unknown')
-  put('PowerShell', psOk === true ? 'available' : psOk === false ? 'BLOCKED' : 'not-tested')
+  put(th(locale, 'host.health.report.platform'), safe(platformText, 120))
+  put(th(locale, 'host.health.report.channel'), effectiveChannel)
+  put(th(locale, 'host.health.report.osBuild'), safe(osBuild || probe?.osBuild || 'unknown', 120))
+  // PowerShell 行只在 Windows winrt 通道输出；macOS/Linux/Web 绝不出现。
+  if (isWin) {
+    put('PowerShell', psOk === true ? 'available' : psOk === false ? 'BLOCKED' : 'not-tested')
+  }
   lines.push('')
-  lines.push(th(locale, 'host.health.report.notificationConfig'))
-  put('AUMID', probe?.aumid || '')
-  put(th(locale, 'host.health.report.checkedAt'), fmtTime(checkedAt || probe?.checkedAt))
-  put(th(locale, 'host.health.report.shortcut'), probe?.shortcut ? 'yes' : 'NO')
-  put(th(locale, 'host.health.report.systemSetting'), probe?.setting || 'Unknown')
-  // settingSource（WS4B 探针会提供）：Setting 是系统实时判定还是缓存，缺失时整行不输出（兼容旧探针）。
-  if (probe?.settingSource) put(th(locale, 'host.health.report.settingSource'), String(probe.settingSource).slice(0, 120))
-  put(th(locale, 'host.health.report.masterSwitch'), probe?.toastEnabled === 0 ? 'OFF' : 'on/default')
-  // 三态与 appBanner 同口径（issue #5）：0=OFF，1=on，缺值/null/''=not-set（没设过 ≠ 开着）
-  const tri = (v) => (v === 0 || v === '0' ? 'OFF' : v === 1 || v === '1' ? 'on' : 'not-set')
-  put(th(locale, 'host.health.report.appSwitch'), tri(probe?.appEnabled))
-  put(th(locale, 'host.health.report.protocolRegistered'), probe?.protocolOk ? 'yes' : 'NO')
-  // 协议指向的脚本还在不在：升级/移动目录后 command 字符串还在、文件没了 → 点正文/按钮永久无反应
-  // （2026-11-30 用户模拟复核 P1-2）。旧探针没有这个字段时写 unknown，不猜。
-  put(th(locale, 'host.health.report.protocolTargetExists'), probe?.protocolTargetExists === true ? 'yes'
-    : probe?.protocolTargetExists === false ? th(locale, 'host.health.report.protocolTargetExistsNo') : 'unknown')
-  put(th(locale, 'host.health.report.protocolTargetCurrent'), probe?.protocolTargetCurrent === true ? 'yes'
-    : probe?.protocolTargetCurrent === false ? th(locale, 'host.health.report.protocolTargetCurrentNo') : 'unknown')
-  put(th(locale, 'host.health.report.dshTargetExists'), probe?.dshOpenTargetExists === true ? 'yes'
-    : probe?.dshOpenTargetExists === false ? th(locale, 'host.health.report.dshTargetNo') : 'unknown')
-  put(th(locale, 'host.health.report.wscriptAvailable'), probe?.wscriptExists === true ? 'yes'
-    : probe?.wscriptExists === false ? th(locale, 'host.health.report.wscriptNo') : 'unknown')
-  // VBScript 永远输出一行（issue #4）：wscript.exe 在但 VBScript 引擎被策略禁用时同样是
-  // "按钮点了没反应"。非布尔（旧探针/未测）写 unknown；有 wshDisabledReason 时一并输出。
-  {
-    const vbs = probe?.vbsOk === true
-      ? th(locale, 'host.health.report.vbscriptEnabled')
-      : probe?.vbsOk === false
-        ? th(locale, 'host.health.report.vbscriptDisabled')
-        : th(locale, 'host.health.report.vbscriptUnknown')
-    const reason = probe?.wshDisabledReason
-      ? th(locale, 'host.health.report.wshDisabledReason', { reason: scrubUserPaths(probe.wshDisabledReason).slice(0, 160) })
-      : ''
-    put(th(locale, 'host.health.report.vbscript'), vbs + reason)
+
+  const le = linuxEnv && typeof linuxEnv === 'object' ? linuxEnv : {}
+  const me = macosEnv && typeof macosEnv === 'object' ? macosEnv : {}
+
+  if (isWin) {
+    lines.push(th(locale, 'host.health.report.notificationConfig'))
+    put('AUMID', probe?.aumid || '')
+    put(th(locale, 'host.health.report.checkedAt'), fmtTime(checkedAt || probe?.checkedAt))
+    put(th(locale, 'host.health.report.shortcut'), probe?.shortcut ? 'yes' : 'NO')
+    put(th(locale, 'host.health.report.systemSetting'), probe?.setting || 'Unknown')
+    // settingSource（WS4B 探针会提供）：Setting 是系统实时判定还是缓存，缺失时整行不输出（兼容旧探针）。
+    if (probe?.settingSource) put(th(locale, 'host.health.report.settingSource'), safe(probe.settingSource, 120))
+    put(th(locale, 'host.health.report.masterSwitch'), probe?.toastEnabled === 0 ? 'OFF' : 'on/default')
+    put(th(locale, 'host.health.report.appSwitch'), tri(probe?.appEnabled))
+    put(th(locale, 'host.health.report.protocolRegistered'), probe?.protocolOk ? 'yes' : 'NO')
+    // 协议指向的脚本还在不在：升级/移动目录后 command 字符串还在、文件没了 → 点正文/按钮永久无反应
+    // （2026-11-30 用户模拟复核 P1-2）。旧探针没有这个字段时写 unknown，不猜。
+    put(th(locale, 'host.health.report.protocolTargetExists'), probe?.protocolTargetExists === true ? 'yes'
+      : probe?.protocolTargetExists === false ? th(locale, 'host.health.report.protocolTargetExistsNo') : 'unknown')
+    put(th(locale, 'host.health.report.protocolTargetCurrent'), probe?.protocolTargetCurrent === true ? 'yes'
+      : probe?.protocolTargetCurrent === false ? th(locale, 'host.health.report.protocolTargetCurrentNo') : 'unknown')
+    put(th(locale, 'host.health.report.dshTargetExists'), probe?.dshOpenTargetExists === true ? 'yes'
+      : probe?.dshOpenTargetExists === false ? th(locale, 'host.health.report.dshTargetNo') : 'unknown')
+    put(th(locale, 'host.health.report.wscriptAvailable'), probe?.wscriptExists === true ? 'yes'
+      : probe?.wscriptExists === false ? th(locale, 'host.health.report.wscriptNo') : 'unknown')
+    // VBScript 永远输出一行（issue #4）：wscript.exe 在但 VBScript 引擎被策略禁用时同样是
+    // "按钮点了没反应"。非布尔（旧探针/未测）写 unknown；有 wshDisabledReason 时一并输出。
+    {
+      const vbs = probe?.vbsOk === true
+        ? th(locale, 'host.health.report.vbscriptEnabled')
+        : probe?.vbsOk === false
+          ? th(locale, 'host.health.report.vbscriptDisabled')
+          : th(locale, 'host.health.report.vbscriptUnknown')
+      const reason = probe?.wshDisabledReason
+        ? th(locale, 'host.health.report.wshDisabledReason', { reason: safe(probe.wshDisabledReason, 160) })
+        : ''
+      put(th(locale, 'host.health.report.vbscript'), vbs + reason)
+    }
+    // AUMID 图标目标缺失：toast 标题栏图标空白 / 通知身份链不完整，selfcheck 会重注册修它。
+    if (probe?.iconTargetExists !== undefined && probe?.iconTargetExists !== null) {
+      put('icon target', probe.iconTargetExists === true ? 'yes'
+        : probe.iconTargetExists === false ? 'NO (AUMID icon missing; re-register identity)' : 'unknown')
+    }
+    // 协议命令摘要（issue #4）：只摘录并脱敏用户目录，绝不带个人用户名。
+    if (probe?.protocolCommand) {
+      put(th(locale, 'host.health.report.protocolCommand'), safe(probe.protocolCommand, 300))
+    }
+    if (probe?.dshOpenCommand) {
+      put(th(locale, 'host.health.report.dshOpenCommand'), safe(probe.dshOpenCommand, 300))
+    }
+    const probeErr = localizeProbeError(probe?.error || '', locale)
+    put(th(locale, 'host.health.report.probeError'), probeErr ? safe(probeErr, 300) : '')
+  } else if (effectiveChannel === 'macos-native') {
+    // macOS 分区：只输出 macOS 原生通知相关字段，绝不夹带 Windows AUMID/注册表/VBScript/QUNS/ShowBanner/PowerShell。
+    lines.push(th(locale, 'host.health.report.macosSection'))
+    put(th(locale, 'host.health.report.channel'), 'macos-native')
+    put(th(locale, 'host.health.report.backend'), me.backend ? safe(me.backend, 120) : 'unknown')
+    put(th(locale, 'host.health.report.clickCapability'), me.clickCapability ? safe(me.clickCapability, 120) : 'unknown')
+    let macDndActive = 'unknown'
+    if (typeof me.dndActive === 'boolean') macDndActive = String(me.dndActive)
+    else if (me.dndState !== undefined && me.dndState !== null && me.dndState !== '') macDndActive = safe(me.dndState, 80)
+    else if (dnd && typeof dnd === 'object' && dnd.ok === true) macDndActive = String(Boolean(dnd.active))
+    put(th(locale, 'host.health.report.dndState'), macDndActive)
+    if (me.dndUnknownReason || me.permissionHint) {
+      const bits = []
+      if (me.dndUnknownReason) bits.push('reason=' + safe(me.dndUnknownReason, 120))
+      if (me.permissionHint) bits.push('permissionHint=' + safe(me.permissionHint, 160))
+      put(th(locale, 'host.health.report.dndUnknownReason'), bits.join(' '))
+    }
+    if (me.pickerBackend || me.picker) put(th(locale, 'host.health.report.picker'), safe(me.pickerBackend || me.picker, 120))
+    if (me.audioBackend || me.audio || (audioExtCount !== undefined && audioExtCount !== null)) {
+      const bits = [me.audioBackend || me.audio ? safe(me.audioBackend || me.audio, 80) : 'unknown']
+      if (audioExtCount !== undefined && audioExtCount !== null) bits.push('extensions=' + Math.max(0, Math.floor(Number(audioExtCount) || 0)))
+      put(th(locale, 'host.health.report.audio'), bits.join(', '))
+    }
+    if (me.ttsBackend || me.tts || ttsAvailable !== undefined) {
+      const bits = [me.ttsBackend || me.tts ? safe(me.ttsBackend || me.tts, 80) : 'unknown']
+      if (ttsAvailable !== undefined) bits.push('available=' + (ttsAvailable === true ? 'yes' : ttsAvailable === false ? 'no' : safe(ttsAvailable, 40)))
+      put(th(locale, 'host.health.report.tts'), bits.join(', '))
+    }
+  } else if (effectiveChannel === 'linux-freedesktop') {
+    // Linux 分区：只输出 Linux 原生通知相关字段，绝不夹带 Windows AUMID/注册表/VBScript/QUNS/ShowBanner/PowerShell。
+    lines.push(th(locale, 'host.health.report.linuxSection'))
+    put(th(locale, 'host.health.report.channel'), 'linux-freedesktop')
+    put(th(locale, 'host.health.report.backend'), le.backend ? safe(le.backend, 120) : 'unknown')
+    const busFlag = (le.sessionBus === false || le.hasSessionBus === false || le.dbusAvailable === false || le.available === false)
+      ? 'no'
+      : (le.sessionBus === true || le.hasSessionBus === true || le.dbusAvailable === true || le.available === true)
+        ? 'yes'
+        : 'unknown'
+    const serverBits = ['bus=' + busFlag]
+    const srvName = le.serverName || le.dbusServerName || le.dbusServer
+    const srvVer = le.serverVersion || le.dbusServerVersion
+    if (srvName) serverBits.push('server=' + safe(srvName, 120))
+    if (srvVer) serverBits.push('version=' + safe(srvVer, 80))
+    if (!srvName && !srvVer && le.busAddress) serverBits.push('address=' + safe(le.busAddress, 160))
+    put(th(locale, 'host.health.report.dbusServer'), serverBits.join(', '))
+    const caps = le.capabilities
+    let capsText = 'unknown'
+    if (Array.isArray(caps)) {
+      capsText = caps.slice(0, 20).map((c) => safe(c, 60)).filter(Boolean).join(', ') || 'none'
+    } else if (typeof caps === 'string' && caps.trim() !== '') {
+      capsText = safe(caps, 240)
+    } else if (caps && typeof caps === 'object') {
+      capsText = Object.keys(caps).slice(0, 20).map((k) => safe(k, 60) + '=' + (caps[k] === true ? 'yes' : 'no')).join(', ') || 'none'
+    }
+    put(th(locale, 'host.health.report.dbusCapabilities'), capsText)
+    const daemon = le.actionDaemonState || le.daemonState || (le.actionMonitorDegraded === true ? 'degraded' : 'unknown')
+    put(th(locale, 'host.health.report.actionDaemon'), safe(daemon, 120))
+    const dndSource = le.dndSource || (dnd && typeof dnd === 'object' && dnd.source ? dnd.source : 'none')
+    const dndActive = le.dndActive !== undefined
+      ? (typeof le.dndActive === 'boolean' ? String(le.dndActive) : safe(le.dndActive, 40))
+      : (dnd && typeof dnd === 'object' && dnd.ok === true ? String(Boolean(dnd.active)) : 'unknown')
+    put(th(locale, 'host.health.report.dndState'), 'source=' + safe(dndSource, 60) + ', active=' + dndActive)
+    put(th(locale, 'host.health.report.picker'), le.pickerBackend || le.picker ? safe(le.pickerBackend || le.picker, 120) : 'none')
+    {
+      const bits = [le.audioBackend || le.audio ? safe(le.audioBackend || le.audio, 80) : 'none']
+      if (audioExtCount !== undefined && audioExtCount !== null) bits.push('extensions=' + Math.max(0, Math.floor(Number(audioExtCount) || 0)))
+      put(th(locale, 'host.health.report.audio'), bits.join(', '))
+    }
+    {
+      const bits = [le.ttsBackend || le.tts ? safe(le.ttsBackend || le.tts, 80) : 'none']
+      if (ttsAvailable !== undefined) bits.push('available=' + (ttsAvailable === true ? 'yes' : ttsAvailable === false ? 'no' : safe(ttsAvailable, 40)))
+      put(th(locale, 'host.health.report.tts'), bits.join(', '))
+    }
+    if (le.error) put('error', safe(le.error, 200))
+  } else {
+    // Web 分区：浏览器 Notification 回退，绝不夹带 Windows AUMID/注册表/VBScript/QUNS/ShowBanner/PowerShell。
+    lines.push(th(locale, 'host.health.report.webSection'))
+    put(th(locale, 'host.health.report.channel'), 'web')
+    const fb = fallbackReason || webFallbackReason || (settingsSummary && settingsSummary.fallbackReason) || ''
+    if (fb) put(th(locale, 'host.health.report.fallbackReason'), safe(fb, 160))
   }
-  // AUMID 图标目标缺失：toast 标题栏图标空白 / 通知身份链不完整，selfcheck 会重注册修它。
-  if (probe?.iconTargetExists !== undefined && probe?.iconTargetExists !== null) {
-    put('icon target', probe.iconTargetExists === true ? 'yes'
-      : probe.iconTargetExists === false ? 'NO (AUMID icon missing; re-register identity)' : 'unknown')
-  }
-  // 协议命令摘要（issue #4）：只摘录并脱敏用户目录，绝不带个人用户名。
-  if (probe?.protocolCommand) {
-    put(th(locale, 'host.health.report.protocolCommand'), scrubUserPaths(probe.protocolCommand).slice(0, 300))
-  }
-  if (probe?.dshOpenCommand) {
-    put(th(locale, 'host.health.report.dshOpenCommand'), scrubUserPaths(probe.dshOpenCommand).slice(0, 300))
-  }
-  put(th(locale, 'host.health.report.probeError'), localizeProbeError(probe?.error || '', locale))
   lines.push('')
+
   // 插件自身的开关与最近动作（issue #4 诊断盲区）：用户点通知没反应时，先分清是
   // 开关关着、动作没被消费、还是令牌过期。只输出摘要，绝不含 sessionId/令牌/命令全文。
   lines.push(th(locale, 'host.health.report.pluginSettings'))
-  const onOff = (v) => (v === true ? 'on' : v === false ? 'off' : 'unknown')
   put(th(locale, 'host.health.report.clickEnabled'), onOff(settingsSummary?.clickEnabled))
   put(th(locale, 'host.health.report.approvalButtons'), onOff(settingsSummary?.approvalButtons))
   put(th(locale, 'host.health.report.approveEnabled'), onOff(settingsSummary?.approveEnabled))
-  // 离席 Webhook 只输出非敏感摘要：绝不输出 webhookUrl（含 token/路径/主机），只输出模板与触发条件。
-  // 仅在开启时追加一行，未开启/旧调用不新增任何行，保持既有报告逐字节不变。
-  if (settingsSummary?.webhookEnabled === true) {
-    const safeTemplate = WEBHOOK_TEMPLATES.includes(settingsSummary.webhookTemplate) ? settingsSummary.webhookTemplate : 'generic'
-    const safeTrigger = WEBHOOK_TRIGGERS.includes(settingsSummary.webhookTrigger) ? settingsSummary.webhookTrigger : 'away'
-    const signedPart = settingsSummary.webhookSigned === true ? ', signed=yes' : ''
-    put('webhook', 'on (template=' + safeTemplate + ', trigger=' + safeTrigger + signedPart + ')')
+  // 离席 Webhook 只输出非敏感摘要：绝不输出 webhookUrl / webhookSecret / 自定义头名称与值 /
+  // 自定义模板正文，只输出模板名、触发条件、布尔标记、受控 lastDecision 与纯数字计数器。
+  {
+    const whSummary = settingsSummary && typeof settingsSummary === 'object' ? settingsSummary : {}
+    const whStats = (webhookStats && typeof webhookStats === 'object' ? webhookStats : null)
+      || (webhookTelemetry && typeof webhookTelemetry === 'object' ? webhookTelemetry : null)
+      || (whSummary.webhookStats && typeof whSummary.webhookStats === 'object' ? whSummary.webhookStats : null)
+    const whDecisionTop = lastDecision || whSummary.webhookLastDecision || null
+    const whMentioned = whSummary.webhookEnabled === true || Boolean(whStats) || Boolean(whDecisionTop)
+    if (whMentioned) {
+      const safeTemplate = WEBHOOK_TEMPLATES.includes(whSummary.webhookTemplate) ? whSummary.webhookTemplate : 'generic'
+      const safeTrigger = WEBHOOK_TRIGGERS.includes(whSummary.webhookTrigger) ? whSummary.webhookTrigger : 'away'
+      const extras = []
+      if (whSummary.webhookSigned === true) extras.push('signed=yes')
+      let headersCount = 0
+      const hc = whSummary.webhookCustomHeadersCount
+      if (typeof hc === 'number' && Number.isFinite(hc)) {
+        if (hc > 0) headersCount = Math.min(99, Math.floor(hc))
+      } else if (whSummary.webhookCustomHeaders && typeof whSummary.webhookCustomHeaders === 'object' && !Array.isArray(whSummary.webhookCustomHeaders)) {
+        headersCount = Math.min(99, Object.keys(whSummary.webhookCustomHeaders).length)
+      }
+      if (headersCount > 0) extras.push('customHeaders=' + headersCount)
+      const tplSet = whSummary.webhookCustomTemplateSet === true
+        || (whSummary.webhookCustomTemplateSet === undefined
+          && typeof whSummary.webhookCustomTemplate === 'string' && whSummary.webhookCustomTemplate.trim().length > 0)
+      if (tplSet) extras.push('customTemplate=yes')
+      const decRaw = (whStats && whStats.lastDecision) || whDecisionTop
+      const dec = decRaw && typeof decRaw === 'object' ? decRaw : (typeof decRaw === 'string' ? { kind: decRaw, reason: '' } : null)
+      if (dec) {
+        const kind = /^[A-Za-z0-9_-]{1,24}$/.test(String(dec.kind == null ? '' : dec.kind)) ? String(dec.kind).slice(0, 24) : 'unknown'
+        const reasonText = /^[A-Za-z0-9_-]{0,48}$/.test(String(dec.reason == null ? '' : dec.reason)) ? String(dec.reason || '') : ''
+        extras.push('lastDecision=' + kind + '(' + reasonText + ')')
+      }
+      const counterSrc = (whStats && whStats.counters && typeof whStats.counters === 'object')
+        ? whStats.counters
+        : (whStats && typeof whStats === 'object'
+          ? whStats
+          : (whSummary.webhookCounters && typeof whSummary.webhookCounters === 'object' ? whSummary.webhookCounters : null))
+      if (counterSrc) {
+        for (const k of ['sent', 'failed', 'timeout', 'dropped', 'skippedDisabled', 'skippedNoUrl', 'skippedTrigger', 'skippedNotAway']) {
+          if (!Object.prototype.hasOwnProperty.call(counterSrc, k)) continue
+          const n = counterSrc[k]
+          if (typeof n === 'number' && Number.isFinite(n) && n >= 0) extras.push(k + '=' + Math.floor(n))
+        }
+      }
+      const line = (whSummary.webhookEnabled === true ? 'on' : 'unknown')
+        + ' (template=' + safeTemplate + ', trigger=' + safeTrigger
+        + (extras.length ? ', ' + extras.join(', ') : '') + ')'
+      put('webhook', line)
+    }
   }
   if (settingsSummary?.notifySubagentErrors === true) {
     put('subagentErrors', 'on')
   }
-  {
+  if (isWin || identity != null) {
     const id = identity && typeof identity === 'object' ? identity : {}
     put(th(locale, 'host.health.report.identity'),
-      'mode=' + (id.mode || 'unknown') +
-      ' source=' + (id.source ? scrubUserPaths(id.source) : '-') +
-      ' matched=' + (id.matched || 'none'))
+      'mode=' + safe(id.mode || 'unknown', 40) +
+      ' source=' + (id.source ? safe(id.source, 300) : '-') +
+      ' matched=' + safe(id.matched || 'none', 40))
   }
   put(th(locale, 'host.health.report.lastClickAction'),
     lastClickAction && lastClickAction.event
-      ? String(lastClickAction.event).slice(0, 40) + ' @ ' + fmtTime(lastClickAction.at)
+      ? safe(lastClickAction.event, 40) + ' @ ' + fmtTime(lastClickAction.at)
       : 'none')
   lines.push('')
-  // 系统抑制状态：这三项决定"通知进了通知中心但屏幕上没弹"。
-  // 缺值一律写 not-set（不是 OFF）：没设过 = 用系统默认，不能当成"用户关掉了"。
-  lines.push(th(locale, 'host.health.report.suppressionState'))
-  put(th(locale, 'host.health.report.appBanner'), tri(probe?.appShowBanner))
-  put(th(locale, 'host.health.report.globalNotifications'), tri(probe?.globalToastsEnabled))
-  const qunsText = probe?.quns === null || probe?.quns === undefined || probe?.quns === ''
-    ? 'not-set'
-    : String(probe.quns) + ' ' + (probe.qunsName || describeQuns(probe.quns))
-  put(th(locale, 'host.health.report.systemState'), qunsText)
-  // QUNS 2/3/4（忙碌/全屏/演示）只是信息性提示：实测本机空闲也会返回 2，
-  // 判定层刻意不用它们阻断，报告里也写明"非阻断"，避免用户误以为通知被它们挡住。
-  const qunsNum = qunsText === 'not-set' ? null : Number(probe.quns)
-  if (qunsNum === 2 || qunsNum === 3 || qunsNum === 4) {
-    lines.push('quns note: ' + qunsNum + ' (' + describeQuns(qunsNum) + ') is informational only; it does not block notifications')
-  }
-  if (dnd && typeof dnd === 'object') {
-    const dndActive = dnd.ok === true ? String(Boolean(dnd.active)) : 'unknown'
-    const dndParts = ['active=' + dndActive, 'source=' + String(dnd.source || 'none')]
-    if (typeof dnd.crossCheck === 'string' && dnd.crossCheck.trim()) {
-      dndParts.push('crossCheck=' + dnd.crossCheck.replace(/[\r\n]+/g, ' ').trim().slice(0, 64))
+
+  if (isWin) {
+    // 系统抑制状态：这三项决定"通知进了通知中心但屏幕上没弹"。
+    // 缺值一律写 not-set（不是 OFF）：没设过 = 用系统默认，不能当成"用户关掉了"。
+    lines.push(th(locale, 'host.health.report.suppressionState'))
+    put(th(locale, 'host.health.report.appBanner'), tri(probe?.appShowBanner))
+    put(th(locale, 'host.health.report.globalNotifications'), tri(probe?.globalToastsEnabled))
+    const qunsText = probe?.quns === null || probe?.quns === undefined || probe?.quns === ''
+      ? 'not-set'
+      : String(probe.quns) + ' ' + (probe.qunsName || describeQuns(probe.quns))
+    put(th(locale, 'host.health.report.systemState'), safe(qunsText, 80))
+    // QUNS 2/3/4（忙碌/全屏/演示）只是信息性提示：实测本机空闲也会返回 2，
+    // 判定层刻意不用它们阻断，报告里也写明"非阻断"，避免用户误以为通知被它们挡住。
+    const qunsNum = qunsText === 'not-set' ? null : Number(probe.quns)
+    if (qunsNum === 2 || qunsNum === 3 || qunsNum === 4) {
+      lines.push('quns note: ' + qunsNum + ' (' + describeQuns(qunsNum) + ') is informational only; it does not block notifications')
     }
-    put('system DND probe', dndParts.join(' '))
+    if (dnd && typeof dnd === 'object') {
+      const dndActive = dnd.ok === true ? String(Boolean(dnd.active)) : 'unknown'
+      const dndParts = ['active=' + dndActive, 'source=' + safe(dnd.source || 'none', 60)]
+      if (typeof dnd.crossCheck === 'string' && dnd.crossCheck.trim()) {
+        dndParts.push('crossCheck=' + safe(dnd.crossCheck.replace(/[\r\n]+/g, ' ').trim(), 64))
+      }
+      if (typeof dnd.reason === 'string' && dnd.reason.trim()) {
+        dndParts.push('reason=' + safe(dnd.reason, 80))
+      }
+      if (typeof dnd.unknownReason === 'string' && dnd.unknownReason.trim()) {
+        dndParts.push('unknownReason=' + safe(dnd.unknownReason, 80))
+      }
+      put('system DND probe', dndParts.join(' '))
+    }
+    lines.push('')
   }
-  lines.push('')
+
   lines.push(th(locale, 'host.health.report.lastDelivery'))
   if (lastDelivery) {
     put(th(locale, 'host.health.report.success'), lastDelivery.ok ? 'yes' : 'NO')
-    put(th(locale, 'host.health.report.exitCode'), String(lastDelivery.code))
+    if (isWin) {
+      put(th(locale, 'host.health.report.exitCode'), String(lastDelivery.code))
+    } else if (lastDelivery.code !== null && lastDelivery.code !== undefined) {
+      put(th(locale, 'host.health.report.exitCode'), safe(lastDelivery.code, 40))
+    }
     put(th(locale, 'host.health.report.timeout15s'), lastDelivery.timeout ? 'yes' : 'no')
-    put(th(locale, 'host.health.report.fallbackScript'), lastDelivery.fallback ? 'yes' : 'no')
+    if (isWin) put(th(locale, 'host.health.report.fallbackScript'), lastDelivery.fallback ? 'yes' : 'no')
     put(th(locale, 'host.health.report.time'), new Date(lastDelivery.at).toISOString())
-    put(th(locale, 'host.health.report.deliveryAumid'), lastDelivery.aumid || probe?.aumid || 'unknown')
-    put(th(locale, 'host.health.report.deliverySuppressedSetting'), parseSuppressedSetting(lastDelivery.stderr || lastDelivery.stderrTail || '')
-      || (DISABLED_SETTINGS.includes(String(lastDelivery.suppressedSetting || '')) ? String(lastDelivery.suppressedSetting) : '')
-      || parseSuppressedSetting(lastDelivery.suppressedSetting || '') || 'unknown')
-    put(th(locale, 'host.health.report.errorTail'), String(lastDelivery.stderr || '').replace(/\s+/g, ' ').slice(0, 400))
+    if (isWin) {
+      put(th(locale, 'host.health.report.deliveryAumid'), safe(lastDelivery.aumid || probe?.aumid || 'unknown', 120))
+      put(th(locale, 'host.health.report.deliverySuppressedSetting'), parseSuppressedSetting(lastDelivery.stderr || lastDelivery.stderrTail || '')
+        || (DISABLED_SETTINGS.includes(String(lastDelivery.suppressedSetting || '')) ? String(lastDelivery.suppressedSetting) : '')
+        || parseSuppressedSetting(lastDelivery.suppressedSetting || '') || 'unknown')
+    }
+    // errorTail 永远经过 scrubDiagnosticText：Windows/POSIX 用户目录、URL 查询密钥、
+    // Authorization / Bearer / Basic / X-*-Token / secret= 等全部脱敏后再输出。
+    const tailParts = []
+    for (const key of ['stderr', 'stderrTail', 'error', 'reason']) {
+      const v = lastDelivery[key]
+      if (typeof v === 'string' && v.trim() !== '' && !tailParts.includes(v)) tailParts.push(v)
+    }
+    put(th(locale, 'host.health.report.errorTail'), scrubDiagnosticText(tailParts.join(' ')).slice(0, 400))
   } else {
     lines.push(th(locale, 'host.health.report.notDeliveredYet'))
   }

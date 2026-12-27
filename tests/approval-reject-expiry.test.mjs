@@ -14,7 +14,7 @@ process.env.DSH_NOTIFICATION_NO_TOAST = '1'
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
 const A = await import('file://' + resolve(root, 'approval-actions.js').replace(/\\/g, '/'))
-const hostSrc = readFileSync(resolve(root, 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+const hostSrc = ['index.js', 'approval-flow.js', 'routes.js'].map((f) => readFileSync(resolve(root, f), 'utf8').replace(/\r\n/g, '\n')).join('\n')
 const { MAX_TTL_MS } = A
 
 function makeStore() {
@@ -64,7 +64,7 @@ test('a dropped reject click is logged instead of failing silently', () => {
   const body = hostSrc.slice(start, start + 320)
   assert.ok(!body.includes('DIAGNOSTICS'), 'action diagnostics must be always-on, not gated by DSH_NOTIFICATION_DIAG')
   assert.ok(hostSrc.includes('reject dropped: verdict='), 'a failed click must leave a trace')
-  assert.ok(hostSrc.includes('reject delivered:'), 'a successful click must leave a trace')
+  assert.ok(hostSrc.includes('reject delivered:') || hostSrc.includes('reject delivered (linux):'), 'a successful click must leave a trace')
 })
 
 test('registering an approval never clobbers an existing veto waiter', () => {

@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs'
 import './_test-env.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
+const hostRoutes = readFileSync(resolve(here, '..', 'routes.js'), 'utf8').replace(/\r\n/g, '\n')
 const ctx = {
   on() { return () => { } },
   effect(fn) { try { fn() } catch { /* ignore */ } return () => { } },
@@ -52,18 +53,22 @@ test('test-notification route returns ok on POST', async () => {
 })
 
 test('test-notification route is behind the auth fence', async () => {
-  const src = (await import('node:fs')).readFileSync(resolve(here, '..', 'index.js'), 'utf8')
-  const seg = src.slice(src.indexOf('path: TEST_PATH'), src.indexOf('path: TEST_PATH') + 600)
-  assert.ok(seg.includes('gateRequest(req)'), 'missing auth fence on TEST_PATH')
+  const src = (await import('node:fs')).readFileSync(resolve(here, '..', 'routes.js'), 'utf8')
+  const gi = src.indexOf('const guarded = (spec, label)')
+  assert.ok(gi >= 0 && src.slice(gi, gi + 400).includes('gateRequest(req)'), 'missing single auth wrapper')
+  const at = src.indexOf('path: h.TEST_PATH')
+  assert.ok(at > 0)
+  assert.ok(src.slice(Math.max(0, at - 120), at).includes('guarded({'), 'TEST_PATH must register through guarded wrapper')
 })
 
 // 0.5.8：点「发送」不许顺手改系统。旧版这里会走 ensureNotificationReady（建快捷方式/写注册表），
 // 这才是用户看到的"点发送 → 真的去修"。截取整段 handler（到下一个 register 为止）做守卫。
 function testRouteSource() {
-  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
-  const start = src.indexOf('path: TEST_PATH')
+  const src = readFileSync(resolve(here, '..', 'routes.js'), 'utf8').replace(/\r\n/g, '\n')
+  const start = src.indexOf('path: h.TEST_PATH')
   assert.ok(start >= 0, '找不到 TEST_PATH 注册段')
-  const end = src.indexOf('routeRegister(', start)
+  const next = src.indexOf('guarded({', start + 10)
+  const end = next > start ? next : src.length
   assert.ok(end > start, '找不到下一个 routeRegister，截取边界不可靠')
   return src.slice(start, end)
 }
@@ -71,11 +76,11 @@ function testRouteSource() {
 test('test route is read-only: no ensureNotificationReady, only the read-only probe', () => {
   const seg = testRouteSource()
   assert.ok(!seg.includes('ensureNotificationReady'), '/test 不许再顺手自愈（会写快捷方式/注册表）')
-  assert.ok(seg.includes('probeNotificationState'), '/test 必须用只读探针刷新状态')
-  assert.ok(seg.includes('selfState ='), '/test 必须把探针结果写回缓存，供状态行复用')
+  assert.ok(seg.includes('h.probeNotificationState'), '/test 必须用只读探针刷新状态')
+  assert.ok(seg.includes('h.selfState ='), '/test 必须把探针结果写回缓存，供状态行复用')
   assert.ok(seg.includes('decideRepairs('), '/test 必须按真实状态决定发不发')
-  assert.ok(seg.includes('selfCheckPayload()'), '/test 返回前要带上只读的 check')
-  assert.ok(seg.includes('gateRequest(req)'), '鉴权围栏不许丢')
+  assert.ok(seg.includes('h.selfCheckPayload()'), '/test 返回前要带上只读的 check')
+  assert.ok(hostRoutes.includes('const rejection = gateRequest(req)') || hostRoutes.includes('gateRequest(req)'), '鉴权围栏不许丢')
   // 探针不会抛错：脚本失败时返回合成 state，必须按内容判定可信度，别用坏数据覆盖缓存
   assert.ok(seg.includes('probeOk'), '/test 要按内容判断探针是否可信')
   assert.ok(seg.includes('fresh.error'), '合成失败 state 靠 error 识别')
@@ -114,6 +119,6 @@ test('/test suppressed 归因：用 parseSuppressedSetting 的解析值拼 note 
 
 test('/test 路由用 identityFailureReason，旧的二元归因必须消失', () => {
   const seg = testRouteSource()
-  assert.ok(seg.includes('identityFailureReason(state, effectiveLanguage)'), '/test note 要复用按原因归因的 helper 并按生效语言取词（P1 第二批）')
+  assert.ok(seg.includes('h.identityFailureReason(state, h.effectiveLanguage)'), '/test note 要复用按原因归因的 helper 并按生效语言取词（P1 第二批）')
   assert.ok(!seg.includes("(!state.shortcut ? '快捷方式缺失' : '系统开关关闭')"), '旧二元归因必须删除')
 })

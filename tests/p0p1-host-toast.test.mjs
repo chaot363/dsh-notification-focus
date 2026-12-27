@@ -504,6 +504,6 @@ test('P1 soundVolume: play-file.ps1 accepts [double]$Volume, clamps [0.0,1.0], s
   assert.ok(text.includes('$player.Volume = $vol'))
   assertPs51Parses(file)
 
-  const idxSrc = readFileSync(resolve(root, 'index.js'), 'utf8')
-  assert.ok(idxSrc.includes("['-Volume', String(vol)]"), 'index.js must pass -Volume to play-file.ps1')
+  const idxSrc = readFileSync(resolve(root, 'index.js'), 'utf8') + '\n' + readFileSync(resolve(root, 'delivery.js'), 'utf8')
+  assert.ok(idxSrc.includes("['-Volume', String(vol)]"), 'host must pass -Volume to play-file.ps1')
 })

@@ -9,7 +9,8 @@ import { dirname, resolve, join } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
-const hostSrc = readFileSync(resolve(root, 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+const hostSrc = readFileSync(resolve(root, 'index.js'), 'utf8').replace(/\r\n/g, '\n') + '\n' +
+  readFileSync(resolve(root, 'routes.js'), 'utf8').replace(/\r\n/g, '\n')
 const toastScriptSrc = readFileSync(resolve(root, 'toast-script.js'), 'utf8').replace(/\r\n/g, '\n')
 const clientSrc = readFileSync(resolve(root, 'client.js'), 'utf8').replace(/\r\n/g, '\n')
 const scriptPath = resolve(root, 'preview-sound.ps1')
@@ -58,12 +59,14 @@ test('preview script exit codes: 0 for None, 2 for an unknown sound', () => {
 
 test('preview route is auth-fenced, POST-only and validates against SOUND_CHOICES', () => {
   assert.ok(hostSrc.includes("const PREVIEW_PATH = '/api/dsh-notify/preview'"))
-  const iRoute = hostSrc.indexOf('path: PREVIEW_PATH')
+  const gi = hostSrc.indexOf('const guarded = (spec, label)')
+  assert.ok(gi > 0 && hostSrc.slice(gi, gi + 400).includes('gateRequest(req)'), 'single auth wrapper missing')
+  const iRoute = hostSrc.indexOf('path: h.PREVIEW_PATH')
   assert.ok(iRoute > 0, 'preview route not registered')
-  const route = hostSrc.slice(iRoute, iRoute + 1600)
-  assert.ok(route.includes('gateRequest(req)'), 'missing auth fence')
+  assert.ok(hostSrc.slice(Math.max(0, iRoute - 120), iRoute).includes('guarded({'), 'preview route must register through guarded wrapper')
+  const route = hostSrc.slice(iRoute, iRoute + 2600)
   assert.ok(route.includes("if (req.method !== 'POST')"), 'preview must be POST-only')
-  assert.ok(route.includes('!SOUND_CHOICES.includes(sound)'), 'sound must be whitelisted')
+  assert.ok(route.includes('!h.SOUND_CHOICES.includes(sound)'), 'sound must be whitelisted')
   assert.ok(route.includes('res.statusCode = 400'), 'invalid sound must be rejected')
 })
 
@@ -98,4 +101,17 @@ test('both manifests ship the preview script', () => {
   for (const manifest of [pkg, publishPkg].filter(Boolean)) {
     assert.ok(manifest.files.includes('preview-sound.ps1'), 'missing preview-sound.ps1 in ' + manifest.name)
   }
+})
+
+test('preview script checks MediaPlayer errors and never exits 0 silently on failure', () => {
+  assert.ok(scriptSrc.includes('MediaFailed'), 'must handle MediaFailed')
+  assert.ok(scriptSrc.includes('NaturalDuration'), 'must inspect NaturalDuration for open/decode failures')
+  assert.ok(scriptSrc.includes('PlaybackSession'), 'must inspect the playback session state/position')
+  assert.ok(scriptSrc.includes('[Console]::Error.WriteLine'), 'failures must write a clear stderr reason')
+  assert.ok(scriptSrc.includes('MEDIA_FAILED') && scriptSrc.includes('MEDIA_NOT_STARTED'), 'failure tokens missing')
+  assert.ok(scriptSrc.includes('exit 3'), 'failure path must exit non-zero')
+  // The failure path must not fall through to unconditional success.
+  const failBlock = scriptSrc.slice(scriptSrc.indexOf("if ($failure) {"))
+  assert.ok(failBlock.includes('exit 3'), 'failure branch must exit 3')
+  assert.ok(scriptSrc.includes("Write-PreviewError 'UNKNOWN_SOUND'"), 'unknown sound should explain itself on stderr')
 })

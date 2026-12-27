@@ -7,8 +7,10 @@
 //
 // 三条硬约束：
 //   1. fail-open：设置关、状态未知、解析失败、子进程崩 —— 一律当作「不静音」，宁可多响一声。
-//   2. 不引入任何新依赖（只用内建能力；本模块甚至不需要 import）。
-//   3. 子进程生命周期可停可清：stop() 幂等、不留定时器；连续失败 3 次后停手，保持 fail-open。
+//   2. 不引入任何第三方依赖（只用 Node 内建模块）。
+//   3. 子进程生命周期可停可清：stop() 幂等、不留定时器；连续失败后降级低频重试，始终 fail-open。
+
+import { spawnSync } from 'node:child_process'
 
 const DEFAULT_INTERVAL_MS = 5000
 const DEFAULT_RESTART_DELAY_MS = 5000
@@ -26,13 +28,71 @@ const MAX_STDERR_TAIL = 2048
 // .NET DateTime ticks offset from Unix epoch (1970-01-01T00:00:00Z).
 const DOTNET_EPOCH_TICKS = 621355968000000000n
 
+// Cache of THIS process's real start time (UTC ticks). Resolved once from the OS so
+// repeated watcher restarts pass the same stable value; never recomputed with
+// Date.now() - process.uptime() * 1000 (wall-clock subtraction) because a sleep or
+// NTP clock jump would shift the result by the jump and make dnd-state.ps1 think the
+// parent PID was reused, exiting the watcher in a loop.
+let cachedOwnStartTicks = ''
+let ownStartResolved = false
+
+function readOwnProcessStartTicksFromOs() {
+  if (process.platform !== 'win32') return ''
+  const pid = Number.isInteger(process.pid) && process.pid > 0 ? process.pid : 0
+  if (!pid) return ''
+  try {
+    const psExe = process.env.WINDIR
+      ? process.env.WINDIR + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+      : 'powershell.exe'
+    // Read-only query of the current process StartTime; no scripts, no registry writes.
+    const cmd = '(Get-Process -Id ' + pid + ' -ErrorAction Stop).StartTime.ToUniversalTime().Ticks'
+    const r = spawnSync(psExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd], {
+      encoding: 'utf8',
+      timeout: 4000,
+      windowsHide: true,
+    })
+    if (!r || r.status !== 0) return ''
+    const s = String(r.stdout || '').trim()
+    return /^[1-9]\d{0,19}$/.test(s) ? s : ''
+  } catch {
+    return ''
+  }
+}
+
 /**
  * Compute parent process start time as .NET UTC ticks string (for dnd-state.ps1 -ParentStartTimeUtc).
  * Uses BigInt to avoid IEEE-754 precision loss (~6.39e17 ticks exceeds Number.MAX_SAFE_INTEGER).
+ *
+ * - Explicit (nowMs, uptimeSec) arguments keep the deterministic legacy calculation (tests).
+ * - No-argument call (index.js Host) returns a cached real OS StartTime so sleep/clock drift
+ *   cannot change the value between watcher restarts.
  */
-export function getParentStartTimeUtcTicks(nowMs = Date.now(), uptimeSec = (typeof process.uptime === 'function' ? process.uptime() : -1)) {
-  if (!Number.isFinite(nowMs) || !Number.isFinite(uptimeSec) || uptimeSec < 0) return ''
-  const startMs = Math.floor(nowMs - uptimeSec * 1000)
+export function getParentStartTimeUtcTicks(nowMs, uptimeSec) {
+  if (nowMs === undefined && uptimeSec === undefined) {
+    if (!ownStartResolved) {
+      ownStartResolved = true
+      const fromOs = readOwnProcessStartTicksFromOs()
+      if (fromOs) {
+        cachedOwnStartTicks = fromOs
+      } else {
+        const now = Date.now()
+        const up = typeof process.uptime === 'function' ? process.uptime() : -1
+        if (Number.isFinite(now) && Number.isFinite(up) && up >= 0) {
+          const startMs = Math.floor(now - up * 1000)
+          if (Number.isFinite(startMs) && startMs > 0) {
+            cachedOwnStartTicks = (DOTNET_EPOCH_TICKS + BigInt(startMs) * 10000n).toString()
+          }
+        }
+      }
+    }
+    return cachedOwnStartTicks
+  }
+  const effNow = nowMs === undefined ? Date.now() : nowMs
+  const effUp = uptimeSec === undefined
+    ? (typeof process.uptime === 'function' ? process.uptime() : -1)
+    : uptimeSec
+  if (!Number.isFinite(effNow) || !Number.isFinite(effUp) || effUp < 0) return ''
+  const startMs = Math.floor(effNow - effUp * 1000)
   if (!Number.isFinite(startMs) || startMs <= 0) return ''
   return (DOTNET_EPOCH_TICKS + BigInt(startMs) * 10000n).toString()
 }
@@ -184,7 +244,17 @@ export function createDndWatcher(options = {}) {
   const staleAfterMs = Number.isFinite(rawStale) && rawStale > 0
     ? Math.max(1000, Math.floor(rawStale))
     : intervalMs * 3
-  const nowMs = typeof opts.nowMs === 'function' ? opts.nowMs : Date.now
+  // Stale-output watchdog uses a monotonic clock by default: a wall-clock forward jump
+  // (sleep/resume, NTP) must not be mistaken for a hung probe. Tests inject nowMs.
+  const defaultNowMs = () => {
+    try {
+      if (typeof process.hrtime === 'function' && typeof process.hrtime.bigint === 'function') {
+        return Number(process.hrtime.bigint() / 1000000n)
+      }
+    } catch { /* fall back below */ }
+    return Date.now()
+  }
+  const nowMs = typeof opts.nowMs === 'function' ? opts.nowMs : defaultNowMs
   const parentPid = Number.isInteger(opts.parentPid) && opts.parentPid > 0
     ? opts.parentPid
     : (Number.isInteger(process.pid) && process.pid > 0 ? process.pid : 0)
@@ -225,11 +295,24 @@ export function createDndWatcher(options = {}) {
       staleTimer = null
       if (stopped || !child) return
       const limit = limitNow()
-      const idle = nowMs() - lastLineAt
+      const now = nowMs()
+      const idle = now - lastLineAt
+      // Backwards clock jump (e.g. injected wall clock moved back): reset the baseline
+      // and retry instead of treating the probe as hung. Fail-open stays unknown if needed.
+      if (idle < 0) {
+        lastLineAt = now
+        // Fail-open: drop any cached active=true verdict until the next real sample.
+        emitState({ ...DND_UNKNOWN_STATE, at: Date.now(), error: 'clock jumped backwards; retrying' })
+        diag('clock jumped backwards; resetting stale baseline')
+        scheduleStaleCheck()
+        return
+      }
       if (idle < limit) {
         scheduleStaleCheck()
         return
       }
+      // Stale output: drop the stuck child, publish unknown (fail-open) and retry via
+      // the normal restart/degraded-retry path. Never stop the watcher permanently.
       const proc = child
       child = null
       stdoutBuffer = ''

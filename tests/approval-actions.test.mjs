@@ -238,3 +238,16 @@ test('deadcorner: escapeXmlAttribute strips illegal XML codepoints and lone surr
   assert.equal(out, 'a&lt;b&gt;&amp;&quot;&apos;cde');
   assert.ok(!/[\u0000-\u001F\uFFFE\uFFFF]/.test(out), '输出不得残留 XML 非法码点');
 });
+
+test('buildActionXml is annotated legacy/test-only while keeping export parity and closed whitelist', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../approval-actions.js', import.meta.url), 'utf8');
+  assert.ok(src.includes('@deprecated LEGACY / TEST-ONLY'), 'buildActionXml must carry a deprecation annotation');
+  assert.equal(typeof A.buildActionXml, 'function', 'export parity: buildActionXml stays exported for legacy tests');
+  assert.ok(Object.prototype.hasOwnProperty.call(A.default, 'buildActionXml'), 'default export parity');
+  // Security is not relaxed: only the legacy open-approval op is accepted.
+  const token = 'AbCdEf0123456789AbCdEf0123456789';
+  assert.equal(A.buildActionXml([{ op: 'approve', token, key: 'asked-abc', label: 'x' }]), '');
+  assert.equal(A.buildActionXml([{ op: 'reject', token, key: 'asked-abc', label: 'x' }]), '');
+  assert.deepEqual(A.ALLOWED_OPS, ['open-approval']);
+});

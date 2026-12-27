@@ -3,7 +3,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { existsSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import { fileURLToPath } from 'node:url'
 import {
   detectLinuxEnv,
   formatGVariantString,
@@ -16,6 +20,12 @@ import {
   parseNotificationClosedSignal,
   createLinuxActionMonitor,
   probeLinuxDnd,
+  probeLinuxCapabilities,
+  previewLinuxSound,
+  listLinuxVoices,
+  takeLinuxNotificationAction,
+  pruneLinuxNotificationActions,
+  pendingLinuxActionCount,
   resetLinuxNotifyState,
 } from '../linux-notify.js'
 
@@ -36,9 +46,11 @@ function makeChild({ stdout = '', stderr = '', code = 0, neverClose = false, emi
   child.stderr = new PassThrough()
   child.killed = false
   child.killSignal = null
+  child.killSignals = []
   child.kill = (signal) => {
     child.killed = true
     child.killSignal = signal || null
+    child.killSignals.push(signal || null)
     if (!neverClose) {
       queueMicrotask(() => child.emit('close', null, signal || null))
     }
@@ -247,16 +259,25 @@ test('detectLinuxEnv: DND source priority and desktop filtering', () => {
   })
   assert.equal(gnome.dndSource, 'gsettings')
 
-  // Cinnamon and Unity also allow gsettings
-  for (const d of ['Cinnamon', 'Unity', 'X-Cinnamon']) {
+  // Cinnamon must NEVER be grouped as GNOME (distinct DND source and schema)
+  for (const d of ['Cinnamon', 'X-Cinnamon', 'cinnamon']) {
     const info = detectLinuxEnv({
       env: { ...BUS_ENV, XDG_CURRENT_DESKTOP: d },
       whichFn: whichSet(['gsettings']),
       fsExistsFn: () => false,
       getuidFn: () => 1,
     })
-    assert.equal(info.dndSource, 'gsettings')
+    assert.equal(info.dndSource, 'cinnamon-gsettings')
   }
+
+  // Unity stays in the GNOME-like gsettings group
+  const unity = detectLinuxEnv({
+    env: { ...BUS_ENV, XDG_CURRENT_DESKTOP: 'Unity' },
+    whichFn: whichSet(['gsettings']),
+    fsExistsFn: () => false,
+    getuidFn: () => 1,
+  })
+  assert.equal(unity.dndSource, 'gsettings')
 
   // GNOME but no gsettings: next in line dunstctl
   const gnomeNoGs = detectLinuxEnv({
@@ -417,6 +438,10 @@ test('deliverLinuxNotification: gdbus argv shape, body combine, id extraction', 
   assert.equal(call.cmd, 'gdbus')
   assert.equal(call.options.shell, false)
   assert.equal(call.options.env, env)
+  const assetUrl = new URL('../assets/icon-transparent.png', import.meta.url)
+  const expectedIcon = existsSync(fileURLToPath(assetUrl))
+    ? fileURLToPath(assetUrl)
+    : 'dialog-information'
   assert.deepEqual(call.args, [
     'call',
     '--session',
@@ -429,11 +454,11 @@ test('deliverLinuxNotification: gdbus argv shape, body combine, id extraction', 
     '--',
     '"DeepSeek Harness"',
     '0',
-    '"dialog-information"',
+    formatGVariantString(expectedIcon),
     '"Hello"',
     '"Sub\\nBody line"',
     '[]',
-    "{'urgency': <byte 1>}",
+    "{'urgency': <byte 1>, 'category': <'presence.online'>, 'desktop-entry': <'dsh'>}",
     '-1',
   ])
 })
@@ -459,11 +484,11 @@ test('deliverLinuxNotification: urgency mapping approval/error=2, others=1', asy
       whichFn: whichSet(['gdbus']),
     })
     assert.equal(res.ok, true)
-    assert.equal(calls[0].args[15], `{'urgency': <byte ${expected}>}`)
+    assert.ok(calls[0].args[15].includes(`'urgency': <byte ${expected}>`))
   }
 })
 
-test('deliverLinuxNotification: sticky maps to expire-time 0 vs -1', async () => {
+test('deliverLinuxNotification: sticky maps to expire-time 0 vs -1 and resident hint', async () => {
   const sticky = makeSpawn({ stdout: '(uint32 1,)' })
   await deliverLinuxNotification({
     title: 'a',
@@ -473,6 +498,7 @@ test('deliverLinuxNotification: sticky maps to expire-time 0 vs -1', async () =>
     whichFn: whichSet(['gdbus']),
   })
   assert.equal(sticky.calls[0].args[16], '0')
+  assert.ok(sticky.calls[0].args[15].includes("'resident': <true>"))
 
   const normal = makeSpawn({ stdout: '(uint32 1,)' })
   await deliverLinuxNotification({
@@ -483,6 +509,7 @@ test('deliverLinuxNotification: sticky maps to expire-time 0 vs -1', async () =>
     whichFn: whichSet(['gdbus']),
   })
   assert.equal(normal.calls[0].args[16], '-1')
+  assert.equal(normal.calls[0].args[15].includes("'resident'"), false)
 })
 
 test('deliverLinuxNotification: gdbus string params are always quoted GVariant literals', async () => {
@@ -699,10 +726,12 @@ test('validateLinuxAudioPath: accepts valid absolute POSIX audio paths', () => {
   assert.equal(validateLinuxAudioPath('/home/user/sound.wav'), true)
   assert.equal(validateLinuxAudioPath('/tmp/ding.MP3'), true)
   assert.equal(validateLinuxAudioPath('/a/b/c.ogg'), true)
-  assert.equal(validateLinuxAudioPath('/a/b/c.oga'), true)
+  assert.equal(validateLinuxAudioPath('/a/b/c.wma'), true)
+  assert.equal(validateLinuxAudioPath('/a/b/c.WMA'), true)
   assert.equal(validateLinuxAudioPath('/a/b/c.flac'), true)
   assert.equal(validateLinuxAudioPath('/a/b/c.m4a'), true)
   assert.equal(validateLinuxAudioPath('/a/b/c.aac'), true)
+  assert.equal(validateLinuxAudioPath('/a/b/c.opus'), true)
   assert.equal(validateLinuxAudioPath('/tmp/a..b.wav'), true)
 })
 
@@ -716,6 +745,7 @@ test('validateLinuxAudioPath: rejects traversal, Windows, URL, control, bad ext,
   assert.equal(validateLinuxAudioPath(null), false)
   assert.equal(validateLinuxAudioPath(123), false)
   assert.equal(validateLinuxAudioPath('/tmp/a.txt'), false)
+  assert.equal(validateLinuxAudioPath('/a/b/c.oga'), false)
   assert.equal(validateLinuxAudioPath('/tmp/a.wav.exe'), false)
   assert.equal(validateLinuxAudioPath('file:///tmp/a.wav'), false)
   assert.equal(validateLinuxAudioPath('/tmp/a\x00.wav'), false)
@@ -1667,7 +1697,7 @@ test('pickLinuxAudioFile: zenity success argv and result', async () => {
     '--file-selection',
     '--title',
     'Select an audio file',
-    '--file-filter=Audio files | *.wav *.mp3 *.ogg *.oga *.flac *.m4a *.aac',
+    '--file-filter=Audio files | *.wav *.mp3 *.m4a *.wma *.aac *.flac *.ogg *.opus',
   ])
 })
 
@@ -1815,9 +1845,10 @@ test('pickLinuxAudioFile: kdialog success argv with HOME and fallback root', asy
   assert.deepEqual(calls[0].args, [
     '--getopenfilename',
     '/home/alice',
-    '*.wav *.mp3 *.ogg *.oga *.flac *.m4a *.aac|Audio files',
     '--title',
     'Pick ding',
+    '--filter',
+    '*.wav *.mp3 *.m4a *.wma *.aac *.flac *.ogg *.opus|Audio files',
   ])
 
   for (const [homeEnv, expectedHome] of [
@@ -2073,6 +2104,7 @@ test('createLinuxActionMonitor: start spawns gdbus monitor with exact argv, is i
     trackedCount: 0,
     restarts: 0,
     lastError: null,
+    degraded: false,
   })
 
   assert.deepEqual(mon.start(), { ok: true, started: true })
@@ -2095,6 +2127,7 @@ test('createLinuxActionMonitor: start spawns gdbus monitor with exact argv, is i
     trackedCount: 0,
     restarts: 0,
     lastError: null,
+    degraded: false,
   })
 
   // Idempotent while running: no second spawn.
@@ -2111,6 +2144,7 @@ test('createLinuxActionMonitor: start spawns gdbus monitor with exact argv, is i
     trackedCount: 0,
     restarts: 0,
     lastError: null,
+    degraded: false,
   })
 
   // Emitting close after stop must not trigger a restart.
@@ -2170,7 +2204,13 @@ test('createLinuxActionMonitor: chunked ActionInvoked fires once with exact meta
   assert.equal(events[0].id, 7)
   assert.equal(events[0].actionKey, 'default')
   assert.equal(events[0].meta, meta)
-  assert.deepEqual(events[0], { id: 7, actionKey: 'default', meta })
+  assert.deepEqual(events[0], {
+    id: 7,
+    notificationId: 7,
+    actionKey: 'default',
+    action: null,
+    meta,
+  })
   assert.equal(mon.status().trackedCount, 0)
 
   // Duplicate signal cannot double-fire (single-shot consumption).
@@ -2233,7 +2273,7 @@ test('createLinuxActionMonitor: NotificationClosed removes tracked entry and cal
   assert.equal(closes[0].id, 42)
   assert.equal(closes[0].reason, 2)
   assert.equal(closes[0].meta, metaA)
-  assert.deepEqual(closes[0], { id: 42, reason: 2, meta: metaA })
+  assert.deepEqual(closes[0], { id: 42, notificationId: 42, reason: 2, meta: metaA })
   assert.equal(mon.status().trackedCount, 0)
 
   // Duplicate close cannot double-fire.
@@ -2251,7 +2291,7 @@ test('createLinuxActionMonitor: NotificationClosed removes tracked entry and cal
   child.stdout.write('   uint32 3\n')
   await flush()
   assert.equal(closes.length, 2)
-  assert.deepEqual(closes[1], { id: 43, reason: 3, meta: metaB })
+  assert.deepEqual(closes[1], { id: 43, notificationId: 43, reason: 3, meta: metaB })
   assert.equal(mon.status().trackedCount, 0)
   mon.stop()
 })
@@ -2272,7 +2312,9 @@ test('createLinuxActionMonitor: multi-line dbus-monitor ActionInvoked block trig
     'signal time=1.2 sender=:1.2 -> destination=(null destination) serial=9 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=ActionInvoked\n   uint32 55\n   string "default"\n',
   )
   await flush()
-  assert.deepEqual(actions, [{ id: 55, actionKey: 'default', meta }])
+  assert.deepEqual(actions, [
+    { id: 55, notificationId: 55, actionKey: 'default', action: null, meta },
+  ])
   assert.equal(mon.status().trackedCount, 0)
 
   // A blank-line separated block also works even when split mid-line.
@@ -2518,9 +2560,1015 @@ test('createLinuxActionMonitor: oversized stdout line buffer stays bounded and s
 
   child.stdout.write(actionLine(8))
   await flush()
-  assert.deepEqual(actions, [{ id: 8, actionKey: 'default', meta }])
+  assert.deepEqual(actions, [
+    { id: 8, notificationId: 8, actionKey: 'default', action: null, meta },
+  ])
   assert.equal(mon.status().trackedCount, 0)
   mon.stop()
+})
+
+// ---------------------------------------------------------------- probeLinuxCapabilities
+
+function makeApprovalSpawn({
+  serverName = 'dsh-verify-mock',
+  serverVendor = 'dsh',
+  caps = ['actions', 'body', 'body-markup', 'sound'],
+  notifyId = 77,
+  capsError = null,
+} = {}) {
+  const calls = []
+  const spawnFn = (cmd, args, options) => {
+    calls.push({ cmd, args: [...args], options })
+    if (args.includes('org.freedesktop.Notifications.GetServerInformation')) {
+      return makeChild({
+        stdout: `('${serverName}', '${serverVendor}', '1.0', '1.2')\n`,
+        code: 0,
+      })
+    }
+    if (args.includes('org.freedesktop.Notifications.GetCapabilities')) {
+      if (capsError) return makeChild({ stdout: '', stderr: capsError, code: 1 })
+      const list = caps.map((c) => `'${c}'`).join(', ')
+      return makeChild({ stdout: `([${list}],)\n`, code: 0 })
+    }
+    return makeChild({ stdout: `(uint32 ${notifyId},)\n`, code: 0 })
+  }
+  return { spawnFn, calls }
+}
+
+test('probeLinuxCapabilities: parses server info, capabilities, tools and DND fields', async () => {
+  const calls = []
+  const runnerFn = async (cmd, args, meta) => {
+    calls.push({ cmd, args: [...args], meta })
+    if (args.includes('org.freedesktop.Notifications.GetServerInformation')) {
+      return "('gnome-shell', 'GNOME', '46.0', '1.2')\n"
+    }
+    if (args.includes('org.freedesktop.Notifications.GetCapabilities')) {
+      return "(['actions', 'body', 'body-markup', 'sound'],)\n"
+    }
+    if (args.includes('org.freedesktop.DBus.Properties.Get')) {
+      return { code: 1, stderrTail: 'No such property' }
+    }
+    if (cmd === 'gsettings') return 'false\n'
+    return { code: 1, stderrTail: 'unexpected' }
+  }
+  const caps = await probeLinuxCapabilities({
+    env: { ...BUS_ENV, PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'GNOME' },
+    whichFn: whichSet(['gdbus', 'gsettings', 'pw-play', 'spd-say', 'zenity']),
+    fsExistsFn: () => false,
+    getuidFn: () => 1000,
+    runnerFn,
+    includeDnd: true,
+    timeoutMs: 500,
+  })
+  assert.equal(caps.backend, 'gdbus')
+  assert.equal(caps.serverName, 'gnome-shell')
+  assert.equal(caps.serverVendor, 'GNOME')
+  assert.deepEqual(caps.capabilities, ['actions', 'body', 'body-markup', 'sound'])
+  assert.equal(caps.supportsActions, true)
+  assert.equal(caps.supportsSound, true)
+  assert.equal(caps.supportsBodyMarkup, true)
+  assert.equal(caps.hasPicker, true)
+  assert.equal(caps.pickerTool, 'zenity')
+  assert.equal(caps.hasAudioPlayer, true)
+  assert.equal(caps.audioPlayer, 'pw-play')
+  assert.equal(caps.hasTts, true)
+  assert.equal(caps.ttsEngine, 'spd-say')
+  assert.equal(caps.dndSource, 'gsettings')
+  assert.equal(caps.dndStatus, true)
+  assert.ok(calls.every((c) => c.meta.shell === false))
+  const capCall = calls.find((c) => c.args.includes('org.freedesktop.Notifications.GetCapabilities'))
+  assert.equal(capCall.cmd, 'gdbus')
+  assert.ok(capCall.args.includes('/org/freedesktop/Notifications'))
+})
+
+test('probeLinuxCapabilities: caches results, supports refresh/cache:false/reset', async () => {
+  let runs = 0
+  const runnerFn = async (cmd, args) => {
+    runs += 1
+    if (args.includes('org.freedesktop.Notifications.GetServerInformation')) {
+      return "('srv', 'vend', '1', '1.2')"
+    }
+    return "(['body'],)"
+  }
+  const base = {
+    env: { ...BUS_ENV, PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'KDE' },
+    whichFn: whichSet(['gdbus']),
+    fsExistsFn: () => false,
+    getuidFn: () => 1000,
+    runnerFn,
+    includeDnd: false,
+    timeoutMs: 500,
+  }
+  const first = await probeLinuxCapabilities(base)
+  assert.equal(first.serverName, 'srv')
+  assert.equal(first.supportsActions, false)
+  assert.equal(runs, 2)
+  const second = await probeLinuxCapabilities(base)
+  assert.equal(second.serverName, 'srv')
+  assert.equal(runs, 2, 'second call must hit cache')
+  // Mutating returned copy does not poison cache
+  second.capabilities.push('actions')
+  const third = await probeLinuxCapabilities(base)
+  assert.deepEqual(third.capabilities, ['body'])
+  await probeLinuxCapabilities({ ...base, refresh: true })
+  assert.equal(runs, 4)
+  await probeLinuxCapabilities({ ...base, cache: false })
+  assert.equal(runs, 6)
+  resetLinuxNotifyState()
+  await probeLinuxCapabilities(base)
+  assert.equal(runs, 8)
+})
+
+test('probeLinuxCapabilities: fail-open on errors/timeouts/no bus', async () => {
+  const throwing = await probeLinuxCapabilities({
+    env: { ...BUS_ENV, PATH: '/usr/bin' },
+    whichFn: whichSet(['gdbus']),
+    fsExistsFn: () => false,
+    getuidFn: () => 1000,
+    runnerFn: async () => {
+      throw new Error('runner-boom')
+    },
+    includeDnd: false,
+  })
+  assert.equal(throwing.backend, 'gdbus')
+  assert.equal(throwing.serverName, '')
+  assert.deepEqual(throwing.capabilities, [])
+  assert.equal(throwing.supportsActions, false)
+  assert.equal(throwing.supportsSound, false)
+  assert.equal(throwing.dndStatus, null)
+
+  const timedOut = await probeLinuxCapabilities({
+    env: { ...BUS_ENV, PATH: '/usr/bin' },
+    whichFn: whichSet(['gdbus']),
+    fsExistsFn: () => false,
+    getuidFn: () => 1000,
+    runnerFn: async () => ({ timeout: true }),
+    includeDnd: false,
+  })
+  assert.equal(timedOut.supportsActions, false)
+  assert.deepEqual(timedOut.capabilities, [])
+
+  const noBus = await probeLinuxCapabilities({
+    env: {},
+    whichFn: whichSet([]),
+    fsExistsFn: () => false,
+    getuidFn: () => 1000,
+    includeDnd: false,
+  })
+  assert.equal(noBus.backend, 'none')
+  assert.equal(noBus.hasPicker, false)
+  assert.equal(noBus.hasAudioPlayer, false)
+  assert.equal(noBus.hasTts, false)
+  assert.equal(noBus.dndSource, 'none')
+  assert.equal(noBus.supportsActions, false)
+})
+
+// ---------------------------------------------------------------- deliver rich payload
+
+test('deliverLinuxNotification: rich hints (category/desktop-entry/resident/sound-name/sound-file)', async () => {
+  const run = makeSpawn({ stdout: '(uint32 3,)' })
+  const res = await deliverLinuxNotification({
+    title: 'err',
+    body: 'b',
+    kind: 'error',
+    sticky: true,
+    appIcon: '/usr/share/icons/my.png',
+    category: 'device.error',
+    desktopEntry: 'dsh-custom',
+    soundName: 'dialog-error',
+    env: BUS_ENV,
+    spawnFn: run.spawnFn,
+    whichFn: whichSet(['gdbus']),
+  })
+  assert.equal(res.ok, true)
+  const args = run.calls[0].args
+  assert.equal(args[11], formatGVariantString('/usr/share/icons/my.png'))
+  const hints = args[15]
+  assert.ok(hints.includes("'urgency': <byte 2>"))
+  assert.ok(hints.includes("'category': <'device.error'>"))
+  assert.ok(hints.includes("'desktop-entry': <'dsh-custom'>"))
+  assert.ok(hints.includes("'resident': <true>"))
+  assert.ok(hints.includes("'sound-name': <'dialog-error'>"))
+
+  // sound-file + default sound mapping
+  const sf = makeSpawn({ stdout: '(uint32 4,)' })
+  await deliverLinuxNotification({
+    title: 't',
+    kind: 'approval',
+    sound: 'dialog-warning',
+    soundFile: '/tmp/alert.opus',
+    desktopEntry: '',
+    env: BUS_ENV,
+    spawnFn: sf.spawnFn,
+    whichFn: whichSet(['gdbus']),
+  })
+  const sfHints = sf.calls[0].args[15]
+  assert.ok(sfHints.includes("'category': <'im.received'>"))
+  assert.ok(sfHints.includes("'resident': <true>"))
+  assert.ok(sfHints.includes("'sound-name': <'dialog-warning'>"))
+  assert.ok(sfHints.includes("'sound-file': <'/tmp/alert.opus'>"))
+  assert.equal(sfHints.includes('desktop-entry'), false)
+
+  // Host Windows-style sound name is NOT leaked as freedesktop sound-name
+  const winSound = makeSpawn({ stdout: '(uint32 5,)' })
+  await deliverLinuxNotification({
+    title: 't',
+    kind: 'success',
+    sound: 'Notification.IM',
+    env: BUS_ENV,
+    spawnFn: winSound.spawnFn,
+    whichFn: whichSet(['gdbus']),
+  })
+  assert.equal(winSound.calls[0].args[15].includes('sound-name'), false)
+  assert.ok(winSound.calls[0].args[15].includes("'category': <'presence.online'>"))
+})
+
+test('deliverLinuxNotification: sound hints suppressed when plugin audio/TTS is playing', async () => {
+  for (const opts of [
+    { audioFile: '/tmp/custom.wav' },
+    { ttsPlaying: true },
+    { pluginAudio: true },
+  ]) {
+    const run = makeSpawn({ stdout: '(uint32 6,)' })
+    await deliverLinuxNotification({
+      title: 't',
+      kind: 'success',
+      soundName: 'message-new-instant',
+      soundFile: '/tmp/alert.opus',
+      env: BUS_ENV,
+      spawnFn: run.spawnFn,
+      whichFn: whichSet(['gdbus']),
+      ...opts,
+    })
+    const hints = run.calls[0].args[15]
+    assert.equal(hints.includes('sound-name'), false)
+    assert.equal(hints.includes('sound-file'), false)
+  }
+})
+
+test('deliverLinuxNotification: localized openLabel is UTF-8 safe and escaped', async () => {
+  const run = makeSpawn({ stdout: '(uint32 1,)' })
+  await deliverLinuxNotification({
+    title: 't',
+    clickUrl: 'dsh://session/abc',
+    includeDefaultAction: true,
+    openLabel: `打开 "会话" '现在' \\`,
+    env: BUS_ENV,
+    spawnFn: run.spawnFn,
+    whichFn: whichSet(['gdbus']),
+  })
+  assert.equal(run.calls[0].args[14], "['default', '打开 \"会话\" \\'现在\\' \\\\']")
+
+  const zh = makeSpawn({ stdout: '(uint32 1,)' })
+  await deliverLinuxNotification({
+    title: 't',
+    clickUrl: 'dsh://session/abc',
+    includeDefaultAction: true,
+    openLabel: '打开',
+    env: BUS_ENV,
+    spawnFn: zh.spawnFn,
+    whichFn: whichSet(['gdbus']),
+  })
+  assert.equal(zh.calls[0].args[14], "['default', '打开']")
+
+  for (const bad of ['', '   ', '\x00\n\x07']) {
+    const fallback = makeSpawn({ stdout: '(uint32 1,)' })
+    await deliverLinuxNotification({
+      title: 't',
+      clickUrl: 'dsh://session/abc',
+      includeDefaultAction: true,
+      openLabel: bad,
+      env: BUS_ENV,
+      spawnFn: fallback.spawnFn,
+      whichFn: whichSet(['gdbus']),
+    })
+    assert.equal(fallback.calls[0].args[14], "['default', 'Open']")
+  }
+})
+
+// ---------------------------------------------------------------- L8 safe approval actions
+
+test('deliverLinuxNotification: opt-in approval actions emitted only when daemon supports actions', async () => {
+  const route = makeApprovalSpawn({ notifyId: 77 })
+  const rejectToken = 'T'.repeat(24)
+  const approveToken = 'A'.repeat(24)
+  const res = await deliverLinuxNotification({
+    title: 'Approval needed',
+    body: 'tool wants permission',
+    kind: 'approval',
+    sticky: true,
+    approvalActions: [
+      { op: 'reject', token: rejectToken, key: 'asked-1', label: '拒绝' },
+      { label: '批准一次', action: { op: 'approve', token: approveToken, key: 'asked-1', callId: 'call-1', sessionId: 'sess-1', toolName: 'pwsh', argsHash: 'a'.repeat(16) } },
+    ],
+    env: BUS_ENV,
+    spawnFn: route.spawnFn,
+    whichFn: whichSet(['gdbus']),
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.id, 77)
+  assert.equal(res.approvalActionsAttached, true)
+  // probe happened before Notify
+  assert.equal(route.calls.length, 3)
+  assert.ok(route.calls[0].args.includes('org.freedesktop.Notifications.GetServerInformation'))
+  assert.ok(route.calls[1].args.includes('org.freedesktop.Notifications.GetCapabilities'))
+  const notifyCall = route.calls[2]
+  assert.ok(notifyCall.args.includes('org.freedesktop.Notifications.Notify'))
+  assert.equal(notifyCall.args[14], "['reject', '拒绝', 'approve', '批准一次']")
+  assert.ok(notifyCall.args[15].includes("'resident': <true>"))
+  // No tokens/secrets anywhere in the D-Bus argv
+  for (const a of notifyCall.args) {
+    assert.equal(String(a).includes(rejectToken), false)
+    assert.equal(String(a).includes(approveToken), false)
+  }
+  assert.equal(pendingLinuxActionCount(), 1)
+  const reject = takeLinuxNotificationAction(77, 'reject')
+  assert.deepEqual(reject, { op: 'reject', token: rejectToken, key: 'asked-1', label: '拒绝' })
+  assert.equal(takeLinuxNotificationAction(77, 'reject'), null, 'single-use map entry')
+  const approve = takeLinuxNotificationAction(77, 'approve')
+  assert.equal(approve.op, 'approve')
+  assert.equal(approve.token, approveToken)
+  assert.equal(approve.callId, 'call-1')
+  assert.equal(approve.sessionId, 'sess-1')
+  assert.equal(approve.toolName, 'pwsh')
+  assert.equal(approve.argsHash, 'a'.repeat(16))
+  assert.equal(pendingLinuxActionCount(), 0)
+})
+
+test('deliverLinuxNotification: approval actions fall back cleanly without actions capability', async () => {
+  const route = makeApprovalSpawn({ caps: ['body'], notifyId: 15 })
+  const res = await deliverLinuxNotification({
+    title: 'Approval',
+    kind: 'approval',
+    approvalActions: [
+      { op: 'reject', token: 'T'.repeat(24), key: 'asked-1', label: '拒绝' },
+      { op: 'approve', token: 'A'.repeat(24), key: 'asked-1', label: '批准' },
+    ],
+    env: BUS_ENV,
+    spawnFn: route.spawnFn,
+    whichFn: whichSet(['gdbus']),
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.id, 15)
+  assert.equal(res.approvalActionsAttached, false)
+  const notifyCall = route.calls.find((c) => c.args.includes('org.freedesktop.Notifications.Notify'))
+  assert.equal(notifyCall.args[14], '[]')
+  assert.equal(pendingLinuxActionCount(), 0)
+  assert.equal(takeLinuxNotificationAction(15, 'reject'), null)
+
+  // probe failure also falls back cleanly
+  resetLinuxNotifyState()
+  const failed = makeApprovalSpawn({ capsError: 'dbus unavailable', notifyId: 16 })
+  const res2 = await deliverLinuxNotification({
+    title: 'Approval',
+    kind: 'approval',
+    includeDefaultAction: true,
+    clickUrl: 'dsh://session/abc',
+    approvalActions: [{ op: 'reject', token: 'R'.repeat(24), key: 'asked-2', label: '拒绝' }],
+    env: BUS_ENV,
+    spawnFn: failed.spawnFn,
+    whichFn: whichSet(['gdbus']),
+  })
+  assert.equal(res2.ok, true)
+  assert.equal(res2.approvalActionsAttached, false)
+  const notifyCall2 = failed.calls.find((c) => c.args.includes('org.freedesktop.Notifications.Notify'))
+  assert.equal(notifyCall2.args[14], "['default', 'Open']")
+  assert.equal(pendingLinuxActionCount(), 0)
+})
+
+test('deliverLinuxNotification: malformed approval actions skipped, max 3, opaque dedup keys', async () => {
+  const route = makeApprovalSpawn({ notifyId: 21 })
+  const res = await deliverLinuxNotification({
+    title: 'Approval',
+    kind: 'approval',
+    approvalActions: [
+      { op: 'exec', label: 'Run shell' },
+      { op: 'reject', token: 'X'.repeat(24), label: '\x00\x07' },
+      { op: 'reject', token: 'T'.repeat(24), key: 'asked-1', label: '拒绝' },
+      { op: 'reject', token: 'U'.repeat(24), key: 'asked-1', label: '拒绝二' },
+      { op: 'approve', token: 'A'.repeat(24), key: 'asked-1', label: '批准' },
+      { op: 'open-approval', token: 'O'.repeat(24), key: 'asked-1', label: '查看' },
+    ],
+    env: BUS_ENV,
+    spawnFn: route.spawnFn,
+    whichFn: whichSet(['gdbus']),
+  })
+  assert.equal(res.approvalActionsAttached, true)
+  const notifyCall = route.calls.find((c) => c.args.includes('org.freedesktop.Notifications.Notify'))
+  assert.equal(
+    notifyCall.args[14],
+    "['reject', '拒绝', 'reject-2', '拒绝二', 'approve', '批准']",
+  )
+  const raw = notifyCall.args.join(' ')
+  assert.equal(raw.includes('T'.repeat(24)), false)
+  assert.equal(raw.includes('U'.repeat(24)), false)
+  assert.equal(raw.includes('A'.repeat(24)), false)
+  assert.equal(raw.includes('O'.repeat(24)), false)
+  assert.equal(raw.includes('asked-1'), false)
+  assert.equal(pendingLinuxActionCount(), 1)
+  // max 3 actions only stored
+  assert.deepEqual(takeLinuxNotificationAction(21, 'reject'), {
+    op: 'reject',
+    token: 'T'.repeat(24),
+    key: 'asked-1',
+    label: '拒绝',
+  })
+  assert.equal(takeLinuxNotificationAction(21, 'reject-2').token, 'U'.repeat(24))
+  assert.equal(takeLinuxNotificationAction(21, 'approve').token, 'A'.repeat(24))
+  assert.equal(pendingLinuxActionCount(), 0)
+})
+
+test('deliverLinuxNotification: default action and approval actions can coexist', async () => {
+  const route = makeApprovalSpawn({ notifyId: 22 })
+  await deliverLinuxNotification({
+    title: 't',
+    kind: 'approval',
+    clickUrl: 'dsh://session/abc',
+    includeDefaultAction: true,
+    openLabel: '查看',
+    approvalActions: [{ op: 'reject', token: 'T'.repeat(24), key: 'a', label: '拒绝' }],
+    env: BUS_ENV,
+    spawnFn: route.spawnFn,
+    whichFn: whichSet(['gdbus']),
+  })
+  const notifyCall = route.calls.find((c) => c.args.includes('org.freedesktop.Notifications.Notify'))
+  assert.equal(notifyCall.args[14], "['default', '查看', 'reject', '拒绝']")
+  assert.equal(pruneLinuxNotificationActions(22), true)
+  assert.equal(pendingLinuxActionCount(), 0)
+})
+
+test('createLinuxActionMonitor: dispatches structured action payload and prunes on NotificationClosed', async () => {
+  const route = makeApprovalSpawn({ notifyId: 88 })
+  const first = await deliverLinuxNotification({
+    title: 'Approval 88',
+    kind: 'approval',
+    sticky: true,
+    approvalActions: [
+      { op: 'reject', token: 'T'.repeat(24), key: 'asked-88', label: '拒绝' },
+      { op: 'approve', token: 'A'.repeat(24), key: 'asked-88', label: '批准' },
+    ],
+    env: BUS_ENV,
+    spawnFn: route.spawnFn,
+    whichFn: whichSet(['gdbus']),
+  })
+  assert.equal(first.id, 88)
+  assert.equal(pendingLinuxActionCount(), 1)
+
+  const child = makeChild({ neverClose: true })
+  const events = []
+  const closes = []
+  const mon = createLinuxActionMonitor({
+    ...MONITOR_ENV_OPTS,
+    spawnFn: () => child,
+    onAction: (event) => events.push(event),
+    onClose: (event) => closes.push(event),
+  })
+  assert.equal(mon.start().started, true)
+  assert.equal(mon.track(88, { sessionId: 'sess-88' }), true)
+  child.stdout.write(actionLine(88, 'reject'))
+  await flush()
+  assert.equal(events.length, 1)
+  assert.equal(events[0].id, 88)
+  assert.equal(events[0].notificationId, 88)
+  assert.equal(events[0].actionKey, 'reject')
+  assert.deepEqual(events[0].action, {
+    op: 'reject',
+    token: 'T'.repeat(24),
+    key: 'asked-88',
+    label: '拒绝',
+  })
+  assert.deepEqual(events[0].meta, { sessionId: 'sess-88' })
+  assert.equal(pendingLinuxActionCount(), 1, 'approve action still pending until clicked/closed')
+  assert.equal(takeLinuxNotificationAction(88, 'reject'), null)
+  assert.equal(takeLinuxNotificationAction(88, 'approve').op, 'approve')
+  assert.equal(pendingLinuxActionCount(), 0)
+
+  // Second notification -> NotificationClosed prunes stale action map + emits onClose
+  const route2 = makeSpawn({ stdout: '(uint32 89,)' })
+  const second = await deliverLinuxNotification({
+    title: 'Approval 89',
+    kind: 'approval',
+    approvalActions: [{ op: 'reject', token: 'U'.repeat(24), key: 'asked-89', label: '拒绝' }],
+    env: BUS_ENV,
+    spawnFn: route2.spawnFn,
+    whichFn: whichSet(['gdbus']),
+  })
+  assert.equal(second.id, 89)
+  assert.equal(pendingLinuxActionCount(), 1)
+  mon.track(89, { sessionId: 'sess-89' })
+  child.stdout.write(closedLine(89, 2))
+  await flush()
+  assert.equal(closes.length, 1)
+  assert.equal(closes[0].notificationId, 89)
+  assert.equal(closes[0].reason, 2)
+  assert.deepEqual(closes[0].meta, { sessionId: 'sess-89' })
+  assert.equal(pendingLinuxActionCount(), 0)
+
+  // Untracked NotificationClosed still prunes its action map
+  const route3 = makeSpawn({ stdout: '(uint32 90,)' })
+  const third = await deliverLinuxNotification({
+    title: 'Approval 90',
+    kind: 'approval',
+    approvalActions: [{ op: 'reject', token: 'V'.repeat(24), key: 'asked-90', label: '拒绝' }],
+    env: BUS_ENV,
+    spawnFn: route3.spawnFn,
+    whichFn: whichSet(['gdbus']),
+  })
+  assert.equal(third.id, 90)
+  assert.equal(pendingLinuxActionCount(), 1)
+  child.stdout.write(closedLine(90, 2))
+  await flush()
+  assert.equal(closes.length, 1)
+  assert.equal(pendingLinuxActionCount(), 0)
+  mon.stop()
+  assert.equal(pendingLinuxActionCount(), 0)
+})
+
+// ---------------------------------------------------------------- multi-DE DND detection
+
+test('probeLinuxDnd: Cinnamon uses its own gsettings schema and never GNOME', async () => {
+  const { spawnFn, calls } = makeSpawn({ stdout: 'false\n', code: 0 })
+  const res = await probeLinuxDnd({
+    env: { PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'Cinnamon' },
+    spawnFn,
+    whichFn: whichSet(['gsettings']),
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.active, true)
+  assert.equal(res.source, 'cinnamon-gsettings')
+  assert.deepEqual(calls[0].args, [
+    'get',
+    'org.cinnamon.desktop.notifications',
+    'display-notifications',
+  ])
+  assert.equal(calls[0].args.includes('org.gnome.desktop.notifications'), false)
+})
+
+test('probeLinuxDnd: Inhibited failure falls through to GNOME gsettings', async () => {
+  const calls = []
+  const spawnFn = (cmd, args, options) => {
+    calls.push({ cmd, args: [...args], options })
+    if (cmd === 'gdbus') return makeChild({ stdout: '', stderr: 'No such property', code: 1 })
+    return makeChild({ stdout: 'true\n', code: 0 })
+  }
+  const res = await probeLinuxDnd({
+    env: { PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'GNOME' },
+    spawnFn,
+    whichFn: whichSet(['gdbus', 'gsettings']),
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.active, false)
+  assert.equal(res.source, 'gsettings')
+  assert.equal(calls.length, 2)
+  assert.ok(calls[0].args.includes('org.freedesktop.DBus.Properties.Get'))
+  assert.deepEqual(calls[1].args, ['get', 'org.gnome.desktop.notifications', 'show-banners'])
+})
+
+test('probeLinuxDnd: SwayNC / XFCE / Mako sources and argv', async () => {
+  const sway = makeSpawn({ stdout: 'true\n', code: 0 })
+  const r1 = await probeLinuxDnd({
+    env: { PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'sway' },
+    spawnFn: sway.spawnFn,
+    whichFn: whichSet(['swaync-client']),
+  })
+  assert.equal(r1.ok, true)
+  assert.equal(r1.active, true)
+  assert.equal(r1.source, 'swaync')
+  assert.deepEqual(sway.calls[0].args, ['-D'])
+
+  const xfce = makeSpawn({ stdout: 'false\n', code: 0 })
+  const r2 = await probeLinuxDnd({
+    env: { PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'XFCE' },
+    spawnFn: xfce.spawnFn,
+    whichFn: whichSet(['xfconf-query']),
+  })
+  assert.equal(r2.ok, true)
+  assert.equal(r2.active, false)
+  assert.equal(r2.source, 'xfconf')
+  assert.deepEqual(xfce.calls[0].args, ['-c', 'xfce4-notifyd', '-p', '/do-not-disturb'])
+
+  const makoOn = makeSpawn({ stdout: 'do-not-disturb\n', code: 0 })
+  const r3 = await probeLinuxDnd({
+    env: { PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'sway' },
+    spawnFn: makoOn.spawnFn,
+    whichFn: whichSet(['makoctl']),
+  })
+  assert.equal(r3.ok, true)
+  assert.equal(r3.active, true)
+  assert.equal(r3.source, 'mako')
+  assert.deepEqual(makoOn.calls[0].args, ['mode'])
+
+  const makoOff = makeSpawn({ stdout: 'default\n', code: 0 })
+  const r4 = await probeLinuxDnd({
+    env: { PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'sway' },
+    spawnFn: makoOff.spawnFn,
+    whichFn: whichSet(['makoctl']),
+  })
+  assert.equal(r4.ok, true)
+  assert.equal(r4.active, false)
+  assert.equal(r4.source, 'mako')
+})
+
+test('probeLinuxDnd: first definitive boolean wins and failures fall through', async () => {
+  const calls = []
+  const spawnFn = (cmd, args) => {
+    calls.push({ cmd, args: [...args] })
+    if (cmd === 'dunstctl') return makeChild({ stdout: '', stderr: 'dunst down', code: 1 })
+    if (cmd === 'makoctl') return makeChild({ stdout: 'do-not-disturb\n', code: 0 })
+    return makeChild({ stdout: '', code: 1 })
+  }
+  const res = await probeLinuxDnd({
+    env: { PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'sway' },
+    spawnFn,
+    whichFn: whichSet(['dunstctl', 'makoctl']),
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.active, true)
+  assert.equal(res.source, 'mako')
+  assert.deepEqual(calls.map((c) => c.cmd), ['dunstctl', 'makoctl'])
+
+  const allFail = await probeLinuxDnd({
+    env: { PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'sway' },
+    spawnFn: (cmd, args) => makeChild({ stdout: '', stderr: `${cmd}-boom`, code: 2 }),
+    whichFn: whichSet(['dunstctl', 'makoctl']),
+  })
+  assert.equal(allFail.ok, false)
+  assert.equal(allFail.active, null)
+  assert.equal(allFail.source, 'mako')
+  assert.match(allFail.error, /makoctl-boom/)
+})
+
+test('probeLinuxDnd: timeout on one source falls through to next; runnerFn injectable', async () => {
+  const calls = []
+  const spawnFn = (cmd) => {
+    calls.push(cmd)
+    if (cmd === 'dunstctl') return makeChild({ neverClose: true })
+    if (cmd === 'makoctl') return makeChild({ stdout: 'default\n', code: 0 })
+    return makeChild({ stdout: '', code: 1 })
+  }
+  const res = await probeLinuxDnd({
+    env: { PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'sway' },
+    spawnFn,
+    whichFn: whichSet(['dunstctl', 'makoctl']),
+    timeoutMs: 25,
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.active, false)
+  assert.equal(res.source, 'mako')
+  assert.deepEqual(calls, ['dunstctl', 'makoctl'])
+
+  const injected = await probeLinuxDnd({
+    env: { PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'GNOME' },
+    whichFn: whichSet(['gsettings']),
+    runnerFn: async (cmd, args) => {
+      assert.equal(cmd, 'gsettings')
+      assert.deepEqual(args, ['get', 'org.gnome.desktop.notifications', 'show-banners'])
+      return 'false\n'
+    },
+  })
+  assert.equal(injected.ok, true)
+  assert.equal(injected.active, true)
+  assert.equal(injected.source, 'gsettings')
+})
+
+test('detectLinuxEnv: SwayNC / XFCE / Mako DND source detection', () => {
+  for (const [desktop, bins, expected] of [
+    ['i3', ['swaync-client'], 'swaync'],
+    ['XFCE', ['xfconf-query'], 'xfconf'],
+    ['sway', ['makoctl'], 'mako'],
+    ['i3', ['gdbus', 'dunstctl'], 'dunstctl'],
+    ['i3', ['gdbus'], 'kde-gdbus'],
+  ]) {
+    const info = detectLinuxEnv({
+      env: { ...BUS_ENV, XDG_CURRENT_DESKTOP: desktop },
+      whichFn: whichSet(bins),
+      fsExistsFn: () => false,
+      getuidFn: () => 1,
+    })
+    assert.equal(info.dndSource, expected, `${desktop}/${bins.join(',')}`)
+  }
+})
+
+// ---------------------------------------------------------------- ttsRate / preview / voices / qarma
+
+test('speakLinuxText: ttsRate maps to spd-say -r and espeak -s with clamping', async () => {
+  const run = async (backend, opts) => {
+    const { spawnFn, calls } = makeSpawn({ stdout: '', code: 0 })
+    const res = await speakLinuxText({
+      text: 'hi',
+      env: {},
+      spawnFn,
+      whichFn: whichSet([backend]),
+      ...opts,
+    })
+    assert.equal(res.ok, true)
+    return calls[0].args
+  }
+
+  assert.deepEqual(await run('spd-say', { ttsRate: 1.5 }), [
+    '--wait',
+    '-r',
+    '50',
+    '--',
+    'hi',
+  ])
+  assert.deepEqual(await run('spd-say', { ttsRate: 0.5 }), ['--wait', '-r', '-50', '--', 'hi'])
+  assert.deepEqual(await run('spd-say', { ttsRate: 2.0 }), ['--wait', '-r', '100', '--', 'hi'])
+  assert.deepEqual(await run('spd-say', { ttsRate: 9 }), ['--wait', '-r', '100', '--', 'hi'])
+  assert.deepEqual(await run('spd-say', { ttsRate: 0.1 }), ['--wait', '-r', '-50', '--', 'hi'])
+  assert.deepEqual(await run('spd-say', { ttsRate: 1.25 }), ['--wait', '-r', '25', '--', 'hi'])
+  // ttsRate takes precedence over legacy rate; legacy rate still works when ttsRate absent
+  assert.deepEqual(await run('spd-say', { ttsRate: 1.5, rate: 90 }), [
+    '--wait',
+    '-r',
+    '50',
+    '--',
+    'hi',
+  ])
+  assert.deepEqual(await run('spd-say', { rate: 25 }), ['--wait', '-r', '25', '--', 'hi'])
+
+  assert.deepEqual(await run('espeak-ng', { ttsRate: 0.5 }), ['-s', '88', '--', 'hi'])
+  assert.deepEqual(await run('espeak-ng', { ttsRate: 1.0 }), ['-s', '175', '--', 'hi'])
+  assert.deepEqual(await run('espeak-ng', { ttsRate: 2.0 }), ['-s', '350', '--', 'hi'])
+  assert.deepEqual(await run('espeak', { ttsRate: 5 }), ['-s', '350', '--', 'hi'])
+  assert.deepEqual(await run('espeak-ng', { ttsRate: 0.01 }), ['-s', '88', '--', 'hi'])
+  assert.deepEqual(await run('espeak-ng', { ttsRate: 'fast' }), ['--', 'hi'])
+})
+
+test('previewLinuxSound: validation, canberra-gtk-play --id, synthesized WAV fallback + cleanup', async () => {
+  for (const bad of ['', '   ', '../x', 'a b', 'x;rm -rf /', null, undefined, 123]) {
+    const { spawnFn, calls } = makeSpawn({ stdout: '', code: 0 })
+    const res = await previewLinuxSound(bad, {
+      env: {},
+      spawnFn,
+      whichFn: whichSet(['canberra-gtk-play', 'pw-play']),
+    })
+    assert.equal(res.ok, false)
+    assert.equal(res.error, 'invalid-sound-name')
+    assert.equal(calls.length, 0)
+  }
+
+  const canberra = makeSpawn({ stdout: '', code: 0 })
+  const r1 = await previewLinuxSound('message-new-instant', {
+    env: { PATH: '/usr/bin' },
+    spawnFn: canberra.spawnFn,
+    whichFn: whichSet(['canberra-gtk-play', 'pw-play']),
+  })
+  assert.equal(r1.ok, true)
+  assert.equal(r1.backend, 'canberra-gtk-play')
+  assert.equal(canberra.calls[0].cmd, 'canberra-gtk-play')
+  assert.equal(canberra.calls[0].options.shell, false)
+  assert.deepEqual(canberra.calls[0].args, ['--id', 'message-new-instant'])
+
+  let wavPath = ''
+  let wavSig = ''
+  const synth = makeSpawn((call) => {
+    wavPath = call.args[call.args.length - 1]
+    wavSig = readFileSync(wavPath).toString('ascii', 0, 4)
+    return { stdout: '', code: 0 }
+  })
+  const r2 = await previewLinuxSound('dialog-information', {
+    env: { PATH: '/usr/bin' },
+    spawnFn: synth.spawnFn,
+    whichFn: whichSet(['pw-play']),
+  })
+  assert.equal(r2.ok, true)
+  assert.equal(r2.backend, 'pw-play')
+  assert.equal(r2.synthesized, true)
+  assert.equal(wavSig, 'RIFF')
+  assert.equal(existsSync(wavPath), false, 'temporary WAV must be cleaned up')
+  assert.equal(synth.calls[0].options.shell, false)
+  assert.equal(synth.calls[0].args[0], '--volume')
+
+  const aplay = makeSpawn({ stdout: '', code: 0 })
+  const r3 = await previewLinuxSound('bell', {
+    env: { PATH: '/usr/bin' },
+    spawnFn: aplay.spawnFn,
+    whichFn: whichSet(['aplay']),
+  })
+  assert.equal(r3.ok, true)
+  assert.equal(r3.backend, 'aplay')
+  assert.equal(aplay.calls[0].args[0], '-q')
+  assert.equal(existsSync(aplay.calls[0].args[aplay.calls[0].args.length - 1]), false)
+
+  const noPlayer = await previewLinuxSound('bell', {
+    env: {},
+    spawnFn: makeSpawn({ stdout: '' }).spawnFn,
+    whichFn: whichSet([]),
+  })
+  assert.equal(noPlayer.ok, false)
+  assert.equal(noPlayer.error, 'no-audio-backend')
+
+  let hangPath = ''
+  const hang = makeSpawn((call) => {
+    hangPath = call.args[call.args.length - 1]
+    return makeChild({ neverClose: true })
+  })
+  const timed = await previewLinuxSound('bell', {
+    env: {},
+    spawnFn: hang.spawnFn,
+    whichFn: whichSet(['ffplay']),
+    timeoutMs: 25,
+  })
+  assert.equal(timed.ok, false)
+  assert.equal(timed.timeout, true)
+  assert.equal(hangPath.length > 0, true)
+  assert.equal(existsSync(hangPath), false, 'temporary WAV cleaned up after timeout')
+})
+
+test('listLinuxVoices: parses spd-say -L and espeak-ng/espeak --voices', async () => {
+  const spd = makeSpawn({
+    stdout: [
+      'Name            Language',
+      'en              English',
+      'en-US           English (United States)',
+      'zh              Chinese (zh)',
+      '',
+    ].join('\n'),
+    code: 0,
+  })
+  const r1 = await listLinuxVoices({
+    env: { PATH: '/usr/bin' },
+    spawnFn: spd.spawnFn,
+    whichFn: whichSet(['spd-say', 'espeak-ng']),
+  })
+  assert.equal(r1.ok, true)
+  assert.equal(r1.backend, 'spd-say')
+  assert.deepEqual(r1.voices, [
+    { name: 'English', lang: 'en' },
+    { name: 'English (United States)', lang: 'en-US' },
+    { name: 'Chinese', lang: 'zh' },
+  ])
+  assert.deepEqual(spd.calls[0].args, ['-L'])
+  assert.equal(spd.calls[0].options.shell, false)
+
+  const espeak = makeSpawn({
+    stdout: [
+      'Pty Language       Age/Gender VoiceName          File                 Other Languages',
+      ' 5  af             --/M      Afrikaans          af                   (af)',
+      ' 5  en-gb          --/M      English (Great Britain)  en-gb            (en-gb)',
+      '',
+    ].join('\n'),
+    code: 0,
+  })
+  const r2 = await listLinuxVoices({
+    env: { PATH: '/usr/bin' },
+    spawnFn: espeak.spawnFn,
+    whichFn: whichSet(['espeak-ng', 'espeak']),
+  })
+  assert.equal(r2.ok, true)
+  assert.equal(r2.backend, 'espeak-ng')
+  assert.deepEqual(r2.voices, [
+    { name: 'Afrikaans', lang: 'af' },
+    { name: 'English (Great Britain)', lang: 'en-gb' },
+  ])
+  assert.deepEqual(espeak.calls[0].args, ['--voices'])
+
+  const missing = await listLinuxVoices({
+    env: {},
+    spawnFn: makeSpawn({ stdout: '' }).spawnFn,
+    whichFn: whichSet([]),
+  })
+  assert.equal(missing.ok, false)
+  assert.equal(missing.unsupported, true)
+  assert.equal(missing.error, 'linux-tts-unavailable')
+  assert.deepEqual(missing.voices, [])
+
+  const timed = await listLinuxVoices({
+    env: {},
+    spawnFn: makeSpawn(() => makeChild({ neverClose: true })).spawnFn,
+    whichFn: whichSet(['espeak']),
+    timeoutMs: 25,
+  })
+  assert.equal(timed.ok, false)
+  assert.equal(timed.error, 'timeout')
+  assert.deepEqual(timed.voices, [])
+
+  const failed = await listLinuxVoices({
+    env: {},
+    spawnFn: makeSpawn({ stdout: '', stderr: 'list failed', code: 3 }).spawnFn,
+    whichFn: whichSet(['espeak']),
+  })
+  assert.equal(failed.ok, false)
+  assert.match(failed.error, /list failed/)
+  assert.deepEqual(failed.voices, [])
+})
+
+test('pickLinuxAudioFile: qarma fallback uses zenity-style args and cancel codes', async () => {
+  const { spawnFn, calls } = makeSpawn({ stdout: '/home/u/voice.opus\n', code: 0 })
+  const res = await pickLinuxAudioFile({
+    env: { DISPLAY: ':0', HOME: '/home/u' },
+    spawnFn,
+    whichFn: whichSet(['qarma']),
+  })
+  assert.deepEqual(res, {
+    ok: true,
+    cancelled: false,
+    path: '/home/u/voice.opus',
+    backend: 'qarma',
+  })
+  assert.equal(calls[0].cmd, 'qarma')
+  assert.equal(calls[0].options.shell, false)
+  assert.deepEqual(calls[0].args, [
+    '--file-selection',
+    '--title',
+    'Select an audio file',
+    '--file-filter=Audio files | *.wav *.mp3 *.m4a *.wma *.aac *.flac *.ogg *.opus',
+  ])
+
+  for (const code of [1, 5]) {
+    const cancel = makeSpawn({ stdout: '', code })
+    const out = await pickLinuxAudioFile({
+      env: { DISPLAY: ':0' },
+      spawnFn: cancel.spawnFn,
+      whichFn: whichSet(['qarma']),
+    })
+    assert.equal(out.ok, true)
+    assert.equal(out.cancelled, true)
+    assert.equal(out.backend, 'qarma')
+  }
+
+  // kdialog wins over qarma; qarma used only as fallback
+  const both = pickLinuxAudioFile({
+    env: { DISPLAY: ':0' },
+    spawnFn: makeSpawn({ stdout: '/tmp/a.wav', code: 0 }).spawnFn,
+    whichFn: whichSet(['kdialog', 'qarma']),
+  })
+  assert.equal((await both).backend, 'kdialog')
+
+  const detectQarma = detectLinuxEnv({
+    env: BUS_ENV,
+    whichFn: whichSet(['qarma']),
+    fsExistsFn: () => false,
+    getuidFn: () => 1,
+  })
+  assert.equal(detectQarma.pickerBackend, 'qarma')
+})
+
+// ---------------------------------------------------------------- monitor self-healing
+
+test('createLinuxActionMonitor: self-heals past >5 crashes with bounded backoff and degraded state', async () => {
+  const children = []
+  const { spawnFn } = makeSpawn(() => {
+    const child = makeChild({ neverClose: true })
+    children.push(child)
+    return child
+  })
+  const mon = createLinuxActionMonitor({
+    ...MONITOR_ENV_OPTS,
+    spawnFn,
+    restartDelayMs: 5,
+    maxRestartDelayMs: 20,
+    killGraceMs: 15,
+  })
+  assert.equal(mon.start().started, true)
+  for (let i = 0; i < 8; i++) {
+    const prev = children.length
+    children[children.length - 1].emit('close', 1, null)
+    assert.equal(await waitFor(() => children.length === prev + 1, 1000), true, `restart ${i + 1}`)
+    if (i < 4) assert.equal(mon.status().degraded, false, `not degraded after ${i + 1}`)
+  }
+  assert.equal(children.length, 9)
+  const st = mon.status()
+  assert.equal(st.restarts, 8)
+  assert.equal(st.degraded, true)
+  assert.equal(st.running, true)
+  // Crash one more time: still retries (no permanent death cap)
+  const prev = children.length
+  children[children.length - 1].emit('close', 1, null)
+  assert.equal(await waitFor(() => children.length === prev + 1, 1000), true)
+  assert.equal(mon.status().restarts, 9)
+  mon.stop()
+  assert.equal(mon.status().running, false)
+  assert.equal(mon.status().degraded, false)
+})
+
+test('createLinuxActionMonitor: stop sends SIGTERM then escalates to SIGKILL after grace', async () => {
+  const child = makeChild({ neverClose: true })
+  const { spawnFn } = makeSpawn(() => child)
+  const mon = createLinuxActionMonitor({
+    ...MONITOR_ENV_OPTS,
+    spawnFn,
+    killGraceMs: 20,
+  })
+  mon.start()
+  mon.stop()
+  assert.deepEqual(child.killSignals, ['SIGTERM'])
+  assert.equal(await waitFor(() => child.killSignals.includes('SIGKILL'), 500), true)
+  assert.deepEqual(child.killSignals, ['SIGTERM', 'SIGKILL'])
+
+  // Child that exits promptly on SIGTERM is not SIGKILLed
+  const polite = makeChild({ neverClose: false })
+  const run2 = makeSpawn(() => polite)
+  const mon2 = createLinuxActionMonitor({
+    ...MONITOR_ENV_OPTS,
+    spawnFn: run2.spawnFn,
+    killGraceMs: 20,
+  })
+  mon2.start()
+  mon2.stop()
+  await sleep(50)
+  assert.deepEqual(polite.killSignals, ['SIGTERM'])
 })
 
 // ---------------------------------------------------------------- optional live Linux
@@ -2530,7 +3578,7 @@ test('live Linux smoke: detect/probe never throw', { skip: process.platform !== 
   assert.equal(typeof info.hasSessionBus, 'boolean')
   assert.equal(typeof info.backend, 'string')
   assert.ok(['spd-say', 'espeak-ng', 'espeak', 'none'].includes(info.ttsBackend))
-  assert.ok(['zenity', 'kdialog', 'none'].includes(info.pickerBackend))
+  assert.ok(['zenity', 'kdialog', 'qarma', 'none'].includes(info.pickerBackend))
   assert.equal(typeof info.hasDisplay, 'boolean')
   const dnd = await probeLinuxDnd({ timeoutMs: 500 })
   assert.equal(typeof dnd.ok, 'boolean')

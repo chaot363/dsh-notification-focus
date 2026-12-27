@@ -10,7 +10,7 @@ import { ALLOWED_OPS as PAUSE_OPS } from '../pause-actions.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
-const src = readFileSync(resolve(root, 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+const src = ['index.js', 'routes.js', 'approval-flow.js', 'delivery.js'].map((f) => readFileSync(resolve(root, f), 'utf8').replace(/\r\n/g, '\n')).join('\n')
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
 const PUBLISH_MANIFEST = resolve(root, 'package.publish.json')
 // 公开仓里没有 package.publish.json（它只存在于源码仓），缺失时跳过与之相关的断言。
@@ -40,9 +40,9 @@ test('all new gates default to off', () => {
 
 test('explicit actionsXml wins over pause actions (no >5 buttons on approval)', () => {
   assert.ok(src.includes('let resolvedActions = actionsXml || \'\''))
-  assert.ok(src.includes('if (!resolvedActions && PAUSE_BUTTONS)'))
+  assert.ok(src.includes('if (!resolvedActions && h.PAUSE_BUTTONS)'))
   const iExplicit = src.indexOf('let resolvedActions')
-  const iPause = src.indexOf('if (!resolvedActions && PAUSE_BUTTONS)')
+  const iPause = src.indexOf('if (!resolvedActions && h.PAUSE_BUTTONS)')
   assert.ok(iPause > iExplicit, 'explicit check must come first')
 })
 
@@ -60,9 +60,9 @@ test('every locally imported module is in both package manifests', () => {
 
 test('quiet hours, approval grace and always-notify are user-configurable', () => {
   // Host 配置可读可写 + 落盘
-  assert.ok(src.includes('quietStart: QUIET_START'))
-  assert.ok(src.includes('approvalGraceMs: APPROVAL_GRACE_MS'))
-  assert.ok(src.includes('alwaysNotify: ALWAYS_NOTIFY'))
+  assert.ok(src.includes('quietStart: h.QUIET_START'))
+  assert.ok(src.includes('approvalGraceMs: h.APPROVAL_GRACE_MS'))
+  assert.ok(src.includes('alwaysNotify: h.ALWAYS_NOTIFY'))
   assert.ok(src.includes("body.approvalGraceMs !== undefined"))
   assert.ok(src.includes("typeof body.alwaysNotify === 'boolean'"))
   // 界面两个入口共用 SettingsView
@@ -77,7 +77,7 @@ test('quiet hours, approval grace and always-notify are user-configurable', () =
 
 test('remaining experimental buttons are configurable; pause buttons are removed per user', () => {
   for (const [key, value] of [['clickEnabled', 'CLICK_ENABLED'], ['approvalButtons', 'APPROVAL_BUTTONS']]) {
-    assert.ok(src.includes(key + ': ' + value), 'host config missing ' + key)
+    assert.ok(src.includes(key + ': h.' + value), 'host config missing ' + key)
     assert.ok(src.includes("typeof body." + key + " === 'boolean'"), 'host POST missing ' + key)
   }
   const client = readFileSync(resolve(root, 'client.js'), 'utf8').replace(/\r\n/g, '\n')
@@ -91,7 +91,7 @@ test('remaining experimental buttons are configurable; pause buttons are removed
 })
 
 test('action watcher is synced when settings flags change', () => {
-  assert.ok(src.includes('if (!PAUSE_BUTTONS && !APPROVAL_BUTTONS && !CLICK_ENABLED) return'))
+  assert.ok(src.includes('if (!h.PAUSE_BUTTONS && !h.APPROVAL_BUTTONS && !h.CLICK_ENABLED) return'))
   assert.ok(src.includes('syncActionWatcher() // 开关变化时立即注册/注销动作文件监听'))
   assert.ok(src.includes("process.env.DSH_NOTIFICATION_NO_TOAST !== '1'"), 'tests must not hang on watchFile')
 })
@@ -99,7 +99,7 @@ test('action watcher is synced when settings flags change', () => {
 test('persistence is the single source of truth for enable/snooze writes', () => {
   // F15：config 写入走带预约参数的 persistSettings({ reserved: hasSettingFields })，其余三处仍无参；
   // 统计所有 persistSettings( 调用点（函数定义形如 `persistSettings = (` 不匹配），并钉死 config 预约形状。
-  assert.ok(src.includes('hasSettingFields ? await persistSettings({ reserved: hasSettingFields }) : true'), 'config 写入必须走预约版本号的 persistSettings 调用并 await')
+  assert.ok(src.includes('hasSettingFields ? await h.persistSettings({ reserved: hasSettingFields }) : true'), 'config 写入必须走预约版本号的 persistSettings 调用并 await')
   const calls = (src.match(/persistSettings\(/g) || []).length
   assert.ok(calls >= 4, 'expected config/snooze/quiet/pause-write hooks, got ' + calls)
   // F4：原来的整体早退守卫改为字段级合并门控；enable/snooze 必须仍走该门控
@@ -116,7 +116,7 @@ test('open-settings：后端路由存在，且只打开固定系统页（不接�
   assert.ok(src.includes("'ms-settings:notifications'"), '必须打开固定的系统通知页')
   // 目标写死：spawn 的第二个参数里不能出现变量插值
   // 可执行文件改为绝对路径常量（C1-2 F2），但参数数组仍是写死的字面量
-  assert.ok(src.includes("spawn(EXPLORER_EXE, ['ms-settings:notifications']"), '参数必须写死，避免注入')
+  assert.ok(src.includes("h.spawn(h.EXPLORER_EXE, ['ms-settings:notifications']"), '参数必须写死，避免注入')
   assert.ok(src.includes("req.method !== 'POST'"), '只接受 POST')
 })
 

@@ -13,7 +13,9 @@ const mod = await import('file://' + storePath.replace(/\\/g, '/'))
 const {
   createStateStore, mergeDefaults, validateState, resolveDefaultPath, DEFAULT_STATE,
   exportConfigSnapshot, parseImportedConfig,
+  AUDIO_EXTENSIONS, validAudioPath, validWebhookUrl, WEBHOOK_TEMPLATES, WEBHOOK_TRIGGERS,
 } = mod
+const contract = await import('../webhook-contract.js')
 const TARGET = path.resolve('/virtual-store', 'dsh-notification', 'settings.json')
 
 // 内存 fs 替身：记录操作顺序，绝不碰真实磁盘。
@@ -407,4 +409,310 @@ test('0.7.2 security: parseImportedConfig strips webhookSecret and reports it in
   assert.ok(!JSON.stringify(back).includes(attackerSecret))
   assert.equal(back.settings.webhookTemplate, 'feishu')
   assert.equal(back.settings.webhookTrigger, 'always')
+})
+
+// ── 0.8.0 W2: ttsRate / AUDIO_EXTENSIONS / webhookCustomHeaders / webhookCustomTemplate ──
+
+test('ttsRate: default 1.0, clamp [0.5, 2.0], round 2 decimals, invalid dropped', () => {
+  assert.equal(DEFAULT_STATE.ttsRate, 1.0)
+  assert.equal(mergeDefaults({}).ttsRate, 1.0)
+  assert.equal(validateState({ ttsRate: 1.25 }).ttsRate, 1.25)
+  assert.equal(validateState({ ttsRate: 0.5 }).ttsRate, 0.5)
+  assert.equal(validateState({ ttsRate: 2.0 }).ttsRate, 2.0)
+
+  // Clamped to [0.5, 2.0].
+  for (const [input, expected] of [
+    [0, 0.5], [-5, 0.5], [0.1, 0.5], [0.49, 0.5],
+    [3, 2.0], [99, 2.0], [2.001, 2.0],
+    [1.234, 1.23], [1.235, 1.24], [0.555, 0.56], [1.999, 2.0],
+  ]) {
+    assert.equal(validateState({ ttsRate: input }).ttsRate, expected, 'ttsRate=' + input)
+    assert.equal(mergeDefaults({ ttsRate: input }).ttsRate, expected, 'merge ttsRate=' + input)
+  }
+
+  // Only finite numbers accepted; everything else is dropped -> default 1.0 via mergeDefaults.
+  for (const bad of ['1.2', '', 'abc', null, undefined, true, false, {}, [], NaN, Infinity, -Infinity, () => {}]) {
+    assert.equal(validateState({ ttsRate: bad }).ttsRate, undefined, 'must drop: ' + String(bad))
+    assert.equal(mergeDefaults({ ttsRate: bad }).ttsRate, 1.0, 'must default: ' + String(bad))
+  }
+
+  // Persists through save/load.
+  const fs = createMemFs()
+  const store = createStateStore({ fs, path, filePath: TARGET, now: () => 1000 })
+  return store.save({ ttsRate: 1.75 }).then(async () => {
+    assert.equal(JSON.parse(fs.files.get(TARGET)).ttsRate, 1.75)
+    assert.equal((await store.load()).ttsRate, 1.75)
+  })
+})
+
+test('ttsRate is non-sensitive: included in exportConfigSnapshot and parseImportedConfig', () => {
+  const snap = exportConfigSnapshot({ enabled: true, ttsRate: 1.33 }, { pluginVersion: '0.8.0', platform: 'win32' })
+  assert.equal(snap.settings.ttsRate, 1.33)
+  const parsed = parseImportedConfig(JSON.stringify(snap), { platform: 'win32' })
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.settings.ttsRate, 1.33)
+  assert.ok(parsed.appliedKeys.includes('ttsRate'))
+  assert.ok(!parsed.ignoredKeys.includes('ttsRate'))
+
+  // Explicit clamp on import.
+  const clamped = parseImportedConfig({ enabled: true, ttsRate: 9 }, { platform: 'win32' })
+  assert.equal(clamped.settings.ttsRate, 2.0)
+  // Invalid import falls back to export default 1.0.
+  assert.equal(exportConfigSnapshot({ ttsRate: 'fast' }).settings.ttsRate, 1.0)
+  const invalid = parseImportedConfig({ enabled: true, ttsRate: 'fast' })
+  assert.equal(invalid.ok, true)
+  assert.ok(!('ttsRate' in invalid.settings))
+  assert.ok(invalid.ignoredKeys.includes('ttsRate'))
+})
+
+test('AUDIO_EXTENSIONS is frozen with exactly the 8 supported formats and validAudioPath enforces it', () => {
+  assert.equal(Object.isFrozen(AUDIO_EXTENSIONS), true)
+  assert.deepEqual([...AUDIO_EXTENSIONS], ['.wav', '.mp3', '.m4a', '.wma', '.aac', '.flac', '.ogg', '.opus'])
+
+  for (const ext of AUDIO_EXTENSIONS) {
+    assert.equal(validAudioPath(`C:\\Audio\\clip${ext}`, 'win32'), true, 'win32 ' + ext)
+    assert.equal(validAudioPath(`C:\\Audio\\clip${ext.toUpperCase()}`, 'win32'), true, 'win32 upper ' + ext)
+    assert.equal(validAudioPath(`/home/u/audio/clip${ext}`, 'linux'), true, 'linux ' + ext)
+    assert.equal(validAudioPath(`/Users/u/audio/clip${ext}`, 'darwin'), true, 'darwin ' + ext)
+  }
+  for (const bad of [
+    'C:\\Audio\\clip.txt', 'C:\\Audio\\clip.exe', 'C:\\Audio\\clip.wave', 'C:\\Audio\\clip.wav.exe',
+    'C:\\Audio\\clip', 'C:\\Audio\\.wav', 'C:\\Audio\\', '/home/u/clip.txt', '/home/u/clip',
+    '/home/u/.mp3', '/home/u/clip.wav ', ' /home/u/clip.wav',
+  ]) {
+    assert.equal(validAudioPath(bad, 'win32'), false, 'win32 reject ' + JSON.stringify(bad))
+  }
+  for (const bad of ['/home/u/clip.txt', '/home/u/clip', '/home/u/../x.wav', 'relative/x.wav', 'file:///home/u/x.wav', '/home/u/x.wav?evil']) {
+    assert.equal(validAudioPath(bad, 'linux'), false, 'linux reject ' + JSON.stringify(bad))
+  }
+  // Existing valid paths stay valid.
+  assert.equal(validAudioPath('C:\\Users\\T\\Music\\x.wav', 'win32'), true)
+  assert.equal(validAudioPath('/home/t/Music/x.wav', 'linux'), true)
+  assert.equal(validAudioPath('C:\\a\\..\\b.wav', 'win32'), true)
+})
+
+test('webhookCustomHeaders: default empty, validated via contract, invalid values dropped to default', async () => {
+  assert.deepEqual(DEFAULT_STATE.webhookCustomHeaders, {})
+  assert.equal(Object.isFrozen(DEFAULT_STATE.webhookCustomHeaders), true)
+  assert.deepEqual(mergeDefaults({}).webhookCustomHeaders, {})
+  const defMerged = mergeDefaults({})
+  defMerged.webhookCustomHeaders['X-Mut'] = '1'
+  assert.deepEqual(DEFAULT_STATE.webhookCustomHeaders, {}, 'DEFAULT_STATE must not be mutated')
+
+  const valid = { 'X-Trace-Id': 'abc', 'X-Team': 'notify' }
+  assert.deepEqual(validateState({ webhookCustomHeaders: valid }).webhookCustomHeaders, valid)
+  assert.deepEqual(mergeDefaults({ webhookCustomHeaders: valid }).webhookCustomHeaders, valid)
+  assert.deepEqual(validateState({ webhookCustomHeaders: {} }).webhookCustomHeaders, {})
+  assert.notEqual(mergeDefaults({ webhookCustomHeaders: valid }).webhookCustomHeaders, valid, 'returns fresh plain object')
+  // null is accepted by contract validator as empty headers.
+  assert.deepEqual(validateState({ webhookCustomHeaders: null }).webhookCustomHeaders, {})
+
+  for (const bad of [
+    { Host: 'evil.example' },
+    { 'Content-Type': 'text/plain' },
+    { 'X-Bad': 'line1\r\ninjected: yes' },
+    { 'X-Bad': 42 },
+    { 'Bad Name': 'v' },
+    { 'x-dup': 'a', 'X-Dup': 'b' },
+    ['X-A'],
+    'X-A: 1',
+    42,
+    true,
+    { ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`X-H${i}`, 'v'])) },
+  ]) {
+    assert.equal(validateState({ webhookCustomHeaders: bad }).webhookCustomHeaders, undefined, 'dropped: ' + JSON.stringify(bad))
+    assert.deepEqual(mergeDefaults({ webhookCustomHeaders: bad }).webhookCustomHeaders, {})
+  }
+
+  // Persists through save/load.
+  const fs = createMemFs()
+  const store = createStateStore({ fs, path, filePath: TARGET, now: () => 1000 })
+  assert.equal(await store.save({ webhookCustomHeaders: valid }), true)
+  assert.deepEqual(JSON.parse(fs.files.get(TARGET)).webhookCustomHeaders, valid)
+  assert.deepEqual((await store.load()).webhookCustomHeaders, valid)
+})
+
+test('webhookCustomTemplate: default empty, validated via contract, invalid values dropped to default', async () => {
+  assert.equal(DEFAULT_STATE.webhookCustomTemplate, '')
+  assert.equal(mergeDefaults({}).webhookCustomTemplate, '')
+  // Valid template with all known placeholders.
+  const template = '{"title":"{{title}}","body":"{{body}}","session":"{{session}}"}'
+  assert.equal(validateState({ webhookCustomTemplate: template }).webhookCustomTemplate, template)
+  assert.equal(mergeDefaults({ webhookCustomTemplate: template }).webhookCustomTemplate, template)
+  assert.equal(validateState({ webhookCustomTemplate: '' }).webhookCustomTemplate, '')
+  assert.equal(validateState({ webhookCustomTemplate: null }).webhookCustomTemplate, '')
+  assert.equal(mergeDefaults({ webhookCustomTemplate: null }).webhookCustomTemplate, '')
+
+  for (const bad of [
+    '{"title":"{{unknown}}"}',
+    '{"title": {{title}}}',
+    '[{"title":"{{title}}"}]',
+    'not json',
+    '{"title":"\u0000"}',
+    'x'.repeat(2049),
+    42,
+    true,
+    {},
+    [],
+  ]) {
+    assert.equal(validateState({ webhookCustomTemplate: bad }).webhookCustomTemplate, undefined, 'dropped: ' + JSON.stringify(bad).slice(0, 80))
+    assert.equal(mergeDefaults({ webhookCustomTemplate: bad }).webhookCustomTemplate, '')
+  }
+
+  const fs = createMemFs()
+  const store = createStateStore({ fs, path, filePath: TARGET, now: () => 1000 })
+  assert.equal(await store.save({ webhookCustomTemplate: template }), true)
+  assert.equal(JSON.parse(fs.files.get(TARGET)).webhookCustomTemplate, template)
+  assert.equal((await store.load()).webhookCustomTemplate, template)
+})
+
+test('SECURITY: all 5 sensitive webhook keys are STRICTLY stripped from exportConfigSnapshot and parseImportedConfig', () => {
+  const sensitive = {
+    webhookUrl: 'https://hooks.example.com/services/T/B/SECRET_URL_TOKEN',
+    webhookEnabled: true,
+    webhookSecret: 'TOP_SECRET_SIGNING_KEY_9f8e7d',
+    webhookCustomHeaders: { 'X-API-Key': 'HEADER_SECRET_VALUE' },
+    webhookCustomTemplate: '{"title":"SECRET_TEMPLATE_MARKER {{title}}"}',
+  }
+  const keys = Object.keys(sensitive)
+
+  // Export snapshot: none of the 5 keys, no values leak; non-sensitive fields stay.
+  const snap = exportConfigSnapshot({
+    enabled: true,
+    ttsRate: 1.25,
+    webhookTemplate: 'dingtalk',
+    webhookTrigger: 'always',
+    ...sensitive,
+  }, { pluginVersion: '0.8.0', platform: 'win32' })
+  for (const key of keys) {
+    assert.ok(!(key in snap.settings), 'export must not contain ' + key)
+  }
+  assert.equal(snap.settings.ttsRate, 1.25)
+  assert.equal(snap.settings.webhookTemplate, 'dingtalk')
+  assert.equal(snap.settings.webhookTrigger, 'always')
+  const exportJson = JSON.stringify(snap)
+  for (const leak of ['SECRET_URL_TOKEN', 'TOP_SECRET_SIGNING_KEY_9f8e7d', 'HEADER_SECRET_VALUE', 'SECRET_TEMPLATE_MARKER', 'hooks.example.com']) {
+    assert.ok(!exportJson.includes(leak), 'export leaked ' + leak)
+  }
+  const defSnap = exportConfigSnapshot({})
+  for (const key of keys) assert.ok(!(key in defSnap.settings), 'default export must not contain ' + key)
+
+  // Wrapped import: stripped keys listed in ignoredKeys, never applied, no leak.
+  const wrapped = parseImportedConfig({
+    schema: 'dsh-notification-config',
+    schemaVersion: 1,
+    settings: {
+      enabled: false,
+      ttsRate: 1.5,
+      webhookTemplate: 'feishu',
+      webhookTrigger: 'urgent',
+      ...sensitive,
+      webhookSecret: 'ATTACKER_SECRET_123',
+    },
+  }, { platform: 'win32' })
+  assert.equal(wrapped.ok, true)
+  for (const key of keys) {
+    assert.ok(!(key in wrapped.settings), 'wrapped import must not contain ' + key)
+    assert.ok(wrapped.ignoredKeys.includes(key), 'wrapped ignoredKeys must report ' + key)
+    assert.ok(!wrapped.appliedKeys.includes(key), 'wrapped appliedKeys must not include ' + key)
+  }
+  assert.equal(wrapped.settings.enabled, false)
+  assert.equal(wrapped.settings.ttsRate, 1.5)
+  assert.equal(wrapped.settings.webhookTemplate, 'feishu')
+  assert.equal(wrapped.settings.webhookTrigger, 'urgent')
+  const wrappedJson = JSON.stringify(wrapped)
+  for (const leak of ['ATTACKER_SECRET_123', 'HEADER_SECRET_VALUE', 'SECRET_TEMPLATE_MARKER', 'SECRET_URL_TOKEN', 'hooks.example.com']) {
+    assert.ok(!wrappedJson.includes(leak), 'wrapped import leaked ' + leak)
+  }
+
+  // Flat import.
+  const flat = parseImportedConfig({ enabled: true, ...sensitive }, { platform: 'win32' })
+  assert.equal(flat.ok, true)
+  assert.deepEqual(flat.settings, { enabled: true })
+  assert.deepEqual(flat.appliedKeys, ['enabled'])
+  assert.deepEqual(flat.ignoredKeys.slice().sort(), keys.slice().sort())
+  assert.ok(!JSON.stringify(flat).includes('SECRET'))
+
+  // Only sensitive fields -> empty-settings with all 5 ignored.
+  const only = parseImportedConfig({ ...sensitive })
+  assert.equal(only.ok, false)
+  assert.equal(only.error, 'empty-settings')
+  assert.deepEqual(only.ignoredKeys.slice().sort(), keys.slice().sort())
+  assert.ok(!JSON.stringify(only).includes('SECRET'))
+
+  // Export -> import round-trip never carries any of the 5 keys.
+  const back = parseImportedConfig(JSON.stringify(snap), { platform: 'win32' })
+  assert.equal(back.ok, true)
+  for (const key of keys) {
+    assert.ok(!(key in back.settings))
+    assert.ok(!back.ignoredKeys.includes(key), 'absent from snapshot => not ignored: ' + key)
+  }
+  assert.equal(back.settings.ttsRate, 1.25)
+  assert.ok(!JSON.stringify(back).includes('SECRET'))
+})
+
+test('state-store re-exports WEBHOOK_TEMPLATES / WEBHOOK_TRIGGERS / validWebhookUrl aligned with webhook-contract', () => {
+  assert.equal(WEBHOOK_TEMPLATES, contract.WEBHOOK_TEMPLATES)
+  assert.equal(WEBHOOK_TRIGGERS, contract.WEBHOOK_TRIGGERS)
+  assert.deepEqual([...WEBHOOK_TEMPLATES], ['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack'])
+  assert.deepEqual([...WEBHOOK_TRIGGERS], ['away', 'urgent', 'always'])
+
+  const good = [
+    'https://api.day.app/ABC123/hello',
+    'https://hooks.slack.com/services/T000/B000/XXXX',
+    'https://open.feishu.cn/open-apis/bot/v2/hook/abc',
+    'https://example.com:8443/webhook?token=abc',
+    'https://8.8.8.8/hook',
+    'https://[2606:4700:4700::1111]/hook',
+    'https://172.15.0.1/hook',
+    'https://172.32.0.1/hook',
+    'https://192.169.1.1/hook',
+  ]
+  for (const u of good) {
+    assert.equal(validWebhookUrl(u), true, 'should accept ' + u)
+    assert.equal(validWebhookUrl(u), contract.validateWebhookUrl(u).ok, u)
+  }
+  const bad = [
+    'http://example.com/hook',
+    'ftp://example.com/hook',
+    'javascript:alert(1)',
+    'not a url',
+    'https://',
+    ' https://example.com/hook',
+    'https://example.com/hook ',
+    'https://example.com/a b',
+    'https://example.com/hook\n',
+    'https://example.com/\u0000',
+    'https://user:pass@example.com/hook',
+    'https://user@example.com/hook',
+    'https://localhost/hook',
+    'https://LOCALHOST./hook',
+    'https://foo.localhost/hook',
+    'https://myhost.local/hook',
+    'https://api.internal/hook',
+    'https://0.0.0.0/hook',
+    'https://127.0.0.1/hook',
+    'https://127.1/hook',
+    'https://2130706433/hook',
+    'https://10.0.0.1/hook',
+    'https://192.168.1.1/hook',
+    'https://172.16.0.1/hook',
+    'https://172.31.255.255/hook',
+    'https://169.254.169.254/latest/meta-data',
+    'https://[::1]/hook',
+    'https://[::]/hook',
+    'https://[fc00::1]/hook',
+    'https://[fd12:3456::1]/hook',
+    'https://[fe80::1]/hook',
+    'https://[::ffff:127.0.0.1]/hook',
+    'https://[::ffff:169.254.169.254]/hook',
+    'https://example.com/' + 'a'.repeat(2100),
+  ]
+  for (const u of bad) {
+    assert.equal(validWebhookUrl(u), false, 'should reject ' + JSON.stringify(u.slice(0, 80)))
+    if (!/\s/.test(u)) assert.equal(validWebhookUrl(u), contract.validateWebhookUrl(u).ok, u)
+  }
+  for (const v of [null, undefined, 1, true, {}, []]) {
+    assert.equal(validWebhookUrl(v), false)
+  }
 })

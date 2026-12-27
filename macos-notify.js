@@ -19,14 +19,36 @@ const DEFAULT_SOUND_GROUP = 'dsh-notification'
 
 const STANDARD_BIN_DIRS = ['/usr/bin', '/opt/homebrew/bin', '/usr/local/bin']
 
-const AUDIO_EXT_RE = /\.(wav|mp3|aiff|aif|m4a|aac|caf|ogg|flac)$/i
+export const MACOS_AUDIO_EXTENSIONS = Object.freeze([
+  '.wav', '.mp3', '.m4a', '.wma', '.aac', '.flac', '.ogg', '.opus',
+])
+
+export const MACOS_DSH_BUNDLE_IDS = Object.freeze([
+  'com.deepseek.dsh',
+  'ai.deepseek.dsh.desktop',
+])
+
+export const MACOS_DSH_APP_NAMES = Object.freeze([
+  'deepseek harness',
+  'deepseek harness desktop',
+  'dsh',
+])
+
+const AUDIO_EXT_RE = /\.(?:wav|mp3|m4a|wma|aac|flac|ogg|opus)$/i
+const SYSTEM_SOUND_EXT_RE = /\.aiff$/i
 const SOUND_NAME_RE = /^[A-Za-z0-9 _.-]{1,40}$/
 const VOICE_RE = /^[A-Za-z0-9 _().-]{1,64}$/
 const SAY_VOICE_LINE_RE = /^(.+?)\s+([a-z]{2,3}[_-][A-Za-z0-9]{2,4})\s+#/
-const CLICK_URL_RE = /^(?:dsh|dshnotify):\/\/[^\s\x00-\x1f]{1,512}$/
+const CLICK_URL_RE = /^(?:dsh|dshnotify):\/\/[^\s\x00-\x1f\x7f\\"'<>]{1,512}$/
+const BUNDLE_ID_RE = /^[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+$/
+const MAX_BUNDLE_ID_LEN = 155
+const LSAPPINFO_ASN_RE = /^[A-Za-z0-9:._-]{1,128}$/
 const CONTROL_RE = /[\x00-\x1f\x7f]/g
 const ANY_CONTROL_RE = /[\x00-\x1f\x7f]/
 const GUI_DENIED_RE = /-10810|No user interaction allowed|window server|Connection invalid/i
+const TCC_DENIED_RE = /(?:^|[^0-9])-1743(?![0-9])|not authori[sz]ed|errAEEventNotPermitted|assistive access/i
+const PICKER_CANCEL_RE = /(?:^|[^0-9])-128(?![0-9])|user cancel(?:l)?ed/i
+const DND_UNKNOWN_REASONS = new Set(['tcc-denied', 'not-found', 'parse-error', 'unsupported'])
 
 export const MACOS_SYSTEM_SOUNDS = Object.freeze([
   'Glass', 'Ping', 'Pop', 'Hero', 'Submarine', 'Basso', 'Funk',
@@ -69,7 +91,7 @@ const APPLESCRIPT_DISPLAY = [
 
 const APPLESCRIPT_PICK = [
   'on run argv',
-  '  return POSIX path of (choose file of type {"public.audio"} with prompt (item 1 of argv))',
+  '  return POSIX path of (choose file of type {"public.audio", "org.xiph.ogg-audio", "org.xiph.opus"} with prompt (item 1 of argv))',
   'end run',
 ].join('\n')
 
@@ -124,16 +146,71 @@ function pushTail(current, chunk, maxBytes) {
   return text
 }
 
-function focusDbPath(env) {
+function homeDir(env) {
   let home = ''
   try {
     home = String((env && env.HOME) || homedir() || '')
   } catch {
     home = ''
   }
-  home = home.replace(/[\\/]+$/, '')
+  return home.replace(/[\\/]+$/, '')
+}
+
+function focusDbPath(env) {
+  const home = homeDir(env)
   if (!home) return ''
   return home + '/Library/DoNotDisturb/DB/Assertions.json'
+}
+
+function modeConfigsDbPath(env) {
+  const home = homeDir(env)
+  if (!home) return ''
+  return home + '/Library/DoNotDisturb/DB/ModeConfigurations.json'
+}
+
+/** Validate a macOS bundle identifier for `terminal-notifier -activate` (argv only). */
+export function isValidBundleId(value) {
+  if (typeof value !== 'string') return false
+  if (!value || value.length > MAX_BUNDLE_ID_LEN) return false
+  if (ANY_CONTROL_RE.test(value) || /\s/.test(value)) return false
+  return BUNDLE_ID_RE.test(value)
+}
+
+/** Validate a click-through URL for `terminal-notifier -open` (dsh:// / dshnotify:// only). */
+export function isValidMacosClickUrl(value) {
+  if (typeof value !== 'string' || !value) return false
+  if (value.length > 512 || ANY_CONTROL_RE.test(value)) return false
+  if (!CLICK_URL_RE.test(value)) return false
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol !== 'dsh:' && parsed.protocol !== 'dshnotify:') return false
+    if (parsed.username || parsed.password) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
+function clickCapabilityFor(backend) {
+  if (backend === 'terminal-notifier') return 'terminal-notifier'
+  if (backend === 'osascript') return 'osascript-no-click'
+  return 'none'
+}
+
+/** Clamp a TTS multiplier to 0.5..2.0 (default 1.0). */
+export function normalizeTtsRate(value) {
+  if (value === undefined || value === null || value === '') return 1
+  const n = Number(value)
+  if (!Number.isFinite(n)) return 1
+  if (n < 0.5) return 0.5
+  if (n > 2) return 2
+  return n
+}
+
+/** Map a TTS multiplier to `say -r` words-per-minute (80..400, default multiplier 1.0 => 180). */
+export function ttsRateToWpm(value) {
+  const wpm = Math.round(normalizeTtsRate(value) * 180)
+  return Math.min(400, Math.max(80, wpm))
 }
 
 function defaultWhich(env, fsExistsFn) {
@@ -365,6 +442,7 @@ export function detectMacosEnv({ env = process.env, whichFn, fsExistsFn } = {}) 
   return {
     available: !headless && backend !== 'none',
     backend,
+    clickCapability: clickCapabilityFor(backend),
     hasTerminalNotifier,
     hasOsascript,
     hasAfplay,
@@ -382,7 +460,7 @@ export function detectMacosEnv({ env = process.env, whichFn, fsExistsFn } = {}) 
  * Rejects non-strings, relative paths, control characters, unsupported extensions,
  * traversal segments, missing files, non-files and files over 25 MB.
  */
-export function validateMacosAudioPath(filePath, { statFn } = {}) {
+export function validateMacosAudioPath(filePath, { statFn, allowSystemSound = false } = {}) {
   const fail = (error) => ({ ok: false, path: typeof filePath === 'string' ? filePath : '', error })
   if (typeof filePath !== 'string') return fail('invalid-type')
   if (filePath.length === 0) return fail('empty-path')
@@ -391,7 +469,8 @@ export function validateMacosAudioPath(filePath, { statFn } = {}) {
   if (!filePath.startsWith('/')) return fail('not-absolute')
   if (filePath.includes('://')) return fail('url-not-allowed')
   if (filePath.split('/').includes('..')) return fail('path-traversal')
-  if (!AUDIO_EXT_RE.test(filePath)) return fail('unsupported-extension')
+  const supported = AUDIO_EXT_RE.test(filePath) || (allowSystemSound === true && SYSTEM_SOUND_EXT_RE.test(filePath))
+  if (!supported) return fail('unsupported-extension')
 
   const stat = typeof statFn === 'function' ? statFn : statSync
   let st = null
@@ -467,6 +546,9 @@ export async function deliverMacosNotification({
   group = DEFAULT_SOUND_GROUP,
   tag = '',
   clickUrl = '',
+  activateBundleId = '',
+  activate = '',
+  bundleId = '',
   env = process.env,
   spawnFn,
   whichFn,
@@ -503,7 +585,17 @@ export async function deliverMacosNotification({
   const safeSubtitle = sanitizeText(subtitle, MAX_SUBTITLE_LEN)
   const safeGroup = sanitizeText(group, MAX_GROUP_LEN) || DEFAULT_SOUND_GROUP
   const safeSound = normalizeDeliverSound(soundName)
-  const safeClickUrl = typeof clickUrl === 'string' && CLICK_URL_RE.test(clickUrl) ? clickUrl : ''
+  const safeClickUrl = isValidMacosClickUrl(clickUrl) ? clickUrl : ''
+  const rawActivate = activateBundleId !== undefined && activateBundleId !== null && activateBundleId !== ''
+    ? activateBundleId
+    : (activate !== undefined && activate !== null && activate !== '' ? activate : bundleId)
+  let safeBundleId = ''
+  if (rawActivate !== undefined && rawActivate !== null && rawActivate !== '') {
+    if (isValidBundleId(rawActivate)) safeBundleId = rawActivate
+  } else if (safeClickUrl) {
+    const envBundle = safeEnv.DSH_NOTIFICATION_MACOS_BUNDLE_ID
+    safeBundleId = isValidBundleId(envBundle) ? envBundle : MACOS_DSH_BUNDLE_IDS[0]
+  }
   const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
   const limitMs = positiveTimeout(timeoutMs, 8000)
 
@@ -512,6 +604,7 @@ export async function deliverMacosNotification({
     if (safeSubtitle) args.push('-subtitle', safeSubtitle)
     if (safeSound) args.push('-sound', safeSound)
     if (safeClickUrl) args.push('-open', safeClickUrl)
+    if (safeBundleId) args.push('-activate', safeBundleId)
     const run = await runChild(doSpawn, 'terminal-notifier', args, { env: safeEnv, timeoutMs: limitMs })
     return interpretDeliveryRun(run, 'terminal-notifier')
   }
@@ -527,13 +620,14 @@ export async function deliverMacosNotification({
 export async function playMacosAudio({
   audioFile = '',
   soundVolume = 100,
+  allowSystemSound = false,
   env = process.env,
   spawnFn,
   whichFn,
   statFn,
   timeoutMs = 15000,
 } = {}) {
-  const check = validateMacosAudioPath(audioFile, { statFn })
+  const check = validateMacosAudioPath(audioFile, { statFn, allowSystemSound })
   if (!check.ok) {
     return {
       ok: false,
@@ -651,6 +745,7 @@ export async function previewMacosSound({
   const played = await playMacosAudio({
     audioFile: resolved.path,
     soundVolume,
+    allowSystemSound: true,
     env,
     spawnFn,
     whichFn,
@@ -751,6 +846,7 @@ export async function speakMacosText({
   text = '',
   voice = '',
   rate = 0,
+  ttsRate,
   env = process.env,
   spawnFn,
   whichFn,
@@ -797,9 +893,13 @@ export async function speakMacosText({
   const args = []
   if (typeof voice === 'string' && VOICE_RE.test(voice)) args.push('-v', voice)
   const r = Number(rate)
-  if (Number.isFinite(r) && r > 0) {
+  const hasExplicitRate = rate !== undefined && rate !== null && rate !== '' && Number.isFinite(r) && r > 0
+  if (hasExplicitRate) {
+    // Explicit words-per-minute wins for backwards compatibility with existing callers.
     const clamped = Math.min(400, Math.max(80, Math.round(r)))
     args.push('-r', String(clamped))
+  } else if (ttsRate !== undefined && ttsRate !== null && ttsRate !== '') {
+    args.push('-r', String(ttsRateToWpm(ttsRate)))
   }
   args.push('--', safeText)
 
@@ -844,9 +944,42 @@ export async function speakMacosText({
   }
 }
 
+function classifyPickerErrorText(text) {
+  const s = String(text || '')
+  if (TCC_DENIED_RE.test(s)) return 'tcc-denied'
+  if (PICKER_CANCEL_RE.test(s)) return 'cancelled'
+  if (/timeout|timed out/i.test(s)) return 'timeout'
+  if (/unsupported|not available|headless|no user interaction allowed/i.test(s) || GUI_DENIED_RE.test(s)) return 'unsupported'
+  return 'error'
+}
+
+/**
+ * Classify an osascript `choose file` failure into
+ * 'cancelled' | 'tcc-denied' | 'timeout' | 'unsupported' | 'error'.
+ */
+export function classifyPickerError(input) {
+  try {
+    if (input && typeof input === 'object') {
+      if (input.timeout === true) return 'timeout'
+      const code = typeof input.code === 'number' ? input.code : null
+      if (code === -1743) return 'tcc-denied'
+      if (code === -128) return 'cancelled'
+      const text = [input.stderrTail, input.stderr, input.error, input.message]
+        .filter((v) => v !== undefined && v !== null && v !== '')
+        .join(' ')
+      if (text) return classifyPickerErrorText(text)
+      if (input.unsupported === true) return 'unsupported'
+      return 'error'
+    }
+    return classifyPickerErrorText(input)
+  } catch {
+    return 'error'
+  }
+}
+
 /**
  * Show the native macOS audio file picker through osascript + choose file.
- * Prompt text is passed via argv; user cancel is reported cleanly.
+ * Prompt text is passed via argv; user cancel and TCC denials are classified.
  */
 export async function pickMacosAudioFile({
   prompt = 'Select an audio file',
@@ -858,7 +991,7 @@ export async function pickMacosAudioFile({
   const safeEnv = env && typeof env === 'object' ? env : {}
   const info = detectMacosEnv({ env: safeEnv, whichFn })
   if (info.headless || !info.hasOsascript) {
-    return { ok: false, unsupported: true, error: 'macos-picker-unavailable' }
+    return { ok: false, unsupported: true, error: 'macos-picker-unavailable', errorKind: 'unsupported' }
   }
 
   const safePrompt = sanitizeText(prompt, MAX_PROMPT_LEN) || 'Select an audio file'
@@ -869,49 +1002,106 @@ export async function pickMacosAudioFile({
   })
 
   if (run.timeout) {
-    return { ok: false, unsupported: false, cancelled: false, path: '', error: 'timeout', timeout: true }
+    return { ok: false, unsupported: false, cancelled: false, path: '', error: 'timeout', timeout: true, errorKind: 'timeout' }
   }
   const stderr = String(run.stderrTail || '')
-  if (/-128/.test(stderr) || /user cancel(?:l)?ed/i.test(stderr)) {
-    return { ok: true, cancelled: true, path: '' }
+  if (PICKER_CANCEL_RE.test(stderr)) {
+    return { ok: true, cancelled: true, path: '', errorKind: 'cancelled' }
   }
   if (run.error) {
-    return { ok: false, unsupported: false, cancelled: false, path: '', error: run.error }
+    const errorKind = classifyPickerError(run.error)
+    return { ok: false, unsupported: errorKind === 'unsupported', cancelled: false, path: '', error: run.error, errorKind }
   }
   if (run.code !== 0) {
+    const errorKind = classifyPickerError(stderr)
+    if (errorKind === 'cancelled') {
+      return { ok: true, cancelled: true, path: '', errorKind: 'cancelled' }
+    }
     return {
       ok: false,
-      unsupported: false,
+      unsupported: errorKind === 'unsupported',
       cancelled: false,
       path: '',
       error: stderr.trim().slice(0, 240) || `exit-${run.code === null ? 'null' : run.code}`,
       code: typeof run.code === 'number' ? run.code : null,
+      errorKind,
     }
   }
   const picked = String(run.stdout || '').trim()
   if (!picked) {
-    return { ok: false, unsupported: false, cancelled: false, path: '', error: 'picker-empty-output' }
+    return { ok: false, unsupported: false, cancelled: false, path: '', error: 'picker-empty-output', errorKind: 'error' }
   }
-  return { ok: true, unsupported: false, cancelled: false, path: picked, backend: 'osascript' }
+  return { ok: true, unsupported: false, cancelled: false, path: picked, backend: 'osascript', errorKind: null }
+}
+
+function classifyDndFsError(err) {
+  const code = err && err.code ? String(err.code).toUpperCase() : ''
+  const msg = String((err && err.message) || err || '')
+  if (code === 'EACCES' || code === 'EPERM' || /operation not permitted|permission denied|not permitted/i.test(msg)) {
+    return 'tcc-denied'
+  }
+  if (code === 'ENOENT' || /no such file|file not found/i.test(msg)) return 'not-found'
+  return 'unsupported'
+}
+
+function safeDndReason(reason) {
+  return DND_UNKNOWN_REASONS.has(reason) ? reason : 'unsupported'
+}
+
+function readDndJson(read, filePath) {
+  let raw
+  try {
+    raw = read(filePath, 'utf8')
+  } catch (err) {
+    return { ok: false, parsed: null, reason: classifyDndFsError(err) }
+  }
+  try {
+    return { ok: true, parsed: JSON.parse(String(raw)), reason: null }
+  } catch {
+    return { ok: false, parsed: null, reason: 'parse-error' }
+  }
+}
+
+function isValidModeConfigsShape(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+  if (!Array.isArray(parsed.data)) return false
+  if (parsed.data.length === 0) return true
+  return parsed.data.some((entry) => entry && typeof entry === 'object' && !Array.isArray(entry))
+}
+
+function knownDndResult(active, source, at) {
+  return {
+    ok: true,
+    active,
+    unknown: false,
+    source,
+    reason: null,
+    dndUnknownReason: null,
+    error: null,
+    at,
+  }
 }
 
 /**
- * Probe macOS Do Not Disturb state. Strictly fail-open:
- * first reads the Focus assertion DB, then falls back to `defaults`;
- * any error or TCC denial returns { active: false, unknown: true, source: 'none' }.
+ * Probe macOS Do Not Disturb / Focus state. Strictly fail-open and read-only:
+ * 1. Reads the Focus assertion DB (distinguishes TCC denial, missing file and malformed JSON).
+ * 2. Safely attempts a read-only ModeConfigurations.json fallback for diagnostics
+ *    (it does NOT infer live active state; scheduled Focus remains unknown).
+ * 3. Falls back to read-only `defaults` where available.
+ * Never writes files and never opens dialogs. Unknown always returns active: null.
  */
 export async function probeMacosDnd({ env = process.env, fsReadFn, spawnFn, whichFn, timeoutMs = 3000 } = {}) {
   const at = Date.now()
-  const fail = () => ({ active: false, unknown: true, source: 'none' })
   const safeEnv = env && typeof env === 'object' ? env : {}
+  const read = typeof fsReadFn === 'function' ? fsReadFn : readFileSync
+  let lastReason = null
 
   const dbPath = focusDbPath(safeEnv)
   if (dbPath) {
-    try {
-      const read = typeof fsReadFn === 'function' ? fsReadFn : readFileSync
-      const raw = read(dbPath, 'utf8')
-      const parsed = JSON.parse(String(raw))
-      if (parsed && Array.isArray(parsed.data)) {
+    const res = readDndJson(read, dbPath)
+    if (res.ok) {
+      const parsed = res.parsed
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.data)) {
         let active = false
         for (const entry of parsed.data) {
           const records = entry && Array.isArray(entry.storeAssertionRecords) ? entry.storeAssertionRecords : []
@@ -920,26 +1110,239 @@ export async function probeMacosDnd({ env = process.env, fsReadFn, spawnFn, whic
             break
           }
         }
-        return { ok: true, active, unknown: false, source: 'focus-db', error: null, at }
+        return knownDndResult(active, 'focus-db', at)
       }
-    } catch {
-      /* unreadable / TCC denied / ENOENT / malformed: fall back to defaults */
+      lastReason = 'parse-error'
+    } else {
+      lastReason = safeDndReason(res.reason)
+    }
+  } else {
+    lastReason = 'unsupported'
+  }
+
+  // Read-only ModeConfigurations.json fallback: only refines the unknown reason,
+  // never fabricates an active/inactive result (it lists configured modes only).
+  const modePath = modeConfigsDbPath(safeEnv)
+  if (modePath) {
+    const mc = readDndJson(read, modePath)
+    if (mc.ok) {
+      if (!isValidModeConfigsShape(mc.parsed) && lastReason !== 'tcc-denied' && lastReason !== 'parse-error') {
+        lastReason = 'parse-error'
+      }
+    } else {
+      const mcReason = safeDndReason(mc.reason)
+      if (mcReason === 'tcc-denied') {
+        lastReason = 'tcc-denied'
+      } else if (lastReason === null || lastReason === 'unsupported' || (lastReason === 'not-found' && mcReason === 'parse-error')) {
+        lastReason = mcReason
+      }
     }
   }
 
+  const canTryDefaults = typeof spawnFn === 'function'
+    || typeof whichFn !== 'function'
+    || safeHas(whichFn, 'defaults')
+  if (canTryDefaults) {
+    try {
+      const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
+      const run = await runChild(doSpawn, 'defaults', ['-currentHost', 'read', 'com.apple.notificationcenterui', 'doNotDisturb'], {
+        env: safeEnv,
+        timeoutMs: positiveTimeout(timeoutMs, 3000),
+      })
+      if (run.timeout) {
+        if (!lastReason) lastReason = 'unsupported'
+      } else if (run.error) {
+        const errReason = classifyDndFsError(run.error)
+        if (errReason === 'tcc-denied') lastReason = 'tcc-denied'
+        else if (!lastReason) lastReason = 'unsupported'
+      } else if (run.code !== 0) {
+        const errText = String(run.stderrTail || '')
+        if (/does not exist|not found|not exist/i.test(errText)) {
+          if (!lastReason) lastReason = 'not-found'
+        } else if (!lastReason) {
+          lastReason = 'unsupported'
+        }
+      } else {
+        const out = String(run.stdout || '').trim().replace(/^['"]|['"]$/g, '')
+        if (out === '1') return knownDndResult(true, 'defaults', at)
+        if (out === '0') return knownDndResult(false, 'defaults', at)
+        if (!lastReason) lastReason = 'parse-error'
+      }
+    } catch {
+      if (!lastReason) lastReason = 'unsupported'
+    }
+  }
+
+  const reason = safeDndReason(lastReason || 'unsupported')
+  return {
+    ok: false,
+    active: null,
+    unknown: true,
+    source: 'none',
+    reason,
+    dndUnknownReason: reason,
+    error: reason,
+    at,
+  }
+}
+
+function defaultMacosRunner(spawnFn, env, timeoutMs) {
+  const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
+  return (command, args) => runChild(doSpawn, command, args, { env, timeoutMs })
+}
+
+/** Normalize an app name for DSH frontmost matching. */
+export function isDshMacosAppName(name) {
+  if (typeof name !== 'string') return false
+  const normalized = name.trim().toLowerCase().replace(/\s+/g, ' ').replace(/\.app$/, '')
+  return MACOS_DSH_APP_NAMES.includes(normalized)
+}
+
+function parseLsappinfoName(stdout) {
+  const text = String(stdout || '').replace(/\x00/g, '')
+  for (const line of text.split(/\r?\n/)) {
+    const m = /"(?:LSDisplayName|name|CFBundleName)"\s*=\s*"([^"]*)"/i.exec(line)
+    if (m) return sanitizeText(m[1], 200)
+    const m2 = /(?:LSDisplayName|name|CFBundleName)\s*[:=]\s*(.+)$/i.exec(line.trim())
+    if (m2) {
+      const value = sanitizeText(m2[1].replace(/^"|"$/g, ''), 200)
+      if (value && !/[={}\[\]]/.test(value)) return value
+    }
+  }
+  const trimmed = sanitizeText(text.trim().replace(/^"|"$/g, ''), 200)
+  if (trimmed && !/[={}\[\]]/.test(trimmed) && !/\r|\n/.test(trimmed)) return trimmed
+  return ''
+}
+
+function resultReason(result, fallback) {
+  if (!result) return fallback
+  if (result.timeout === true) return 'timeout'
+  if (result.error) return 'error'
+  if (typeof result.code === 'number' && result.code !== 0) return 'error'
+  return ''
+}
+
+/**
+ * Read-only, timeout-bounded, fail-open detection of the macOS frontmost app
+ * using `lsappinfo front` and `lsappinfo info -only name -app <front>`.
+ * Returns { isDshFront: boolean|null, appName?, reason? }. Never throws.
+ * Injectable `runner(command, args, opts)` or `spawnFn` for deterministic tests.
+ */
+export async function probeMacosFrontmost({
+  env = process.env,
+  runner,
+  runFn,
+  spawnFn,
+  whichFn,
+  timeoutMs = 1200,
+  isDshAppName,
+} = {}) {
   try {
-    if (typeof whichFn === 'function' && typeof spawnFn !== 'function' && !safeHas(whichFn, 'defaults')) return fail()
-    const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
-    const run = await runChild(doSpawn, 'defaults', ['-currentHost', 'read', 'com.apple.notificationcenterui', 'doNotDisturb'], {
-      env: safeEnv,
-      timeoutMs: positiveTimeout(timeoutMs, 3000),
-    })
-    if (run.timeout || run.error || run.code !== 0) return fail()
-    const out = String(run.stdout || '').trim().replace(/^['"]|['"]$/g, '')
-    if (out === '1') return { ok: true, active: true, unknown: false, source: 'defaults', error: null, at }
-    if (out === '0') return { ok: true, active: false, unknown: false, source: 'defaults', error: null, at }
-    return fail()
+    const safeEnv = env && typeof env === 'object' ? env : {}
+    const runnerFn = typeof runner === 'function' ? runner : (typeof runFn === 'function' ? runFn : null)
+    const hasInjected = Boolean(runnerFn) || typeof spawnFn === 'function'
+    const remoteSession = Boolean(safeEnv.SSH_CONNECTION || safeEnv.SSH_TTY || safeEnv.TMUX || safeEnv.STY || safeEnv.ZELLIJ)
+    if (remoteSession) return { isDshFront: null, reason: 'unsupported' }
+    if (!hasInjected && process.platform !== 'darwin') return { isDshFront: null, reason: 'unsupported' }
+    if (typeof whichFn === 'function' && !runnerFn && typeof spawnFn !== 'function') {
+      if (!safeHas(whichFn, 'lsappinfo')) return { isDshFront: null, reason: 'unsupported' }
+    }
+
+    const limitMs = positiveTimeout(timeoutMs, 1200)
+    const run = runnerFn || defaultMacosRunner(spawnFn, safeEnv, limitMs)
+
+    const call = async (command, args) => {
+      let timer = null
+      try {
+        const pending = Promise.resolve()
+          .then(() => run(command, args, { env: safeEnv, timeoutMs: limitMs }))
+          .catch((err) => ({ error: String((err && err.message) || err || 'error') }))
+        const raced = await Promise.race([
+          pending,
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve({ timeout: true, code: null, stdout: '', stderrTail: '' }), limitMs)
+          }),
+        ])
+        const raw = raced
+        if (typeof raw === 'string') return { code: 0, stdout: raw, stderrTail: '', error: '', timeout: false }
+        if (!raw || typeof raw !== 'object') return { code: null, stdout: '', stderrTail: '', error: 'invalid-runner-result', timeout: false }
+        return {
+          code: typeof raw.code === 'number' ? raw.code : (raw.code === 0 ? 0 : (raw.error ? null : 0)),
+          stdout: String(raw.stdout ?? raw.output ?? ''),
+          stderrTail: String(raw.stderrTail ?? raw.stderr ?? ''),
+          error: raw.error ? String(raw.error) : '',
+          timeout: raw.timeout === true,
+        }
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
+    }
+
+    const frontRun = await call('lsappinfo', ['front'])
+    const frontReason = resultReason(frontRun, 'error')
+    if (frontRun.timeout) return { isDshFront: null, reason: 'timeout' }
+    if (frontReason) return { isDshFront: null, reason: frontReason }
+    const front = frontRun.stdout.trim().replace(/^"|"$/g, '')
+    if (!front) return { isDshFront: null, reason: 'parse-error' }
+    if (ANY_CONTROL_RE.test(front) || front.startsWith('-') || !LSAPPINFO_ASN_RE.test(front)) {
+      return { isDshFront: null, reason: 'parse-error' }
+    }
+
+    const infoRun = await call('lsappinfo', ['info', '-only', 'name', '-app', front])
+    if (infoRun.timeout) return { isDshFront: null, reason: 'timeout' }
+    const infoReason = resultReason(infoRun, 'error')
+    if (infoReason) return { isDshFront: null, reason: infoReason }
+    const appName = parseLsappinfoName(infoRun.stdout)
+    if (!appName) return { isDshFront: null, reason: 'parse-error' }
+    const matcher = typeof isDshAppName === 'function' ? isDshAppName : isDshMacosAppName
+    let matched = false
+    try {
+      matched = Boolean(matcher(appName))
+    } catch {
+      matched = isDshMacosAppName(appName)
+    }
+    return { isDshFront: matched, appName }
+  } catch (err) {
+    return { isDshFront: null, reason: err && /timeout/i.test(String(err.message || err)) ? 'timeout' : 'error' }
+  }
+}
+
+/**
+ * Comprehensive read-only capability snapshot for Host `/status` and health.
+ * Returns { backend, clickCapability, hasTerminalNotifier, hasOsascript, hasAfplay,
+ *           hasSay, dndStatus, dndUnknownReason }.
+ */
+export async function probeMacosCapabilities({
+  env = process.env,
+  whichFn,
+  fsExistsFn,
+  fsReadFn,
+  spawnFn,
+  timeoutMs = 3000,
+} = {}) {
+  const safeEnv = env && typeof env === 'object' ? env : {}
+  const info = detectMacosEnv({ env: safeEnv, whichFn, fsExistsFn })
+  let dnd = null
+  try {
+    dnd = await probeMacosDnd({ env: safeEnv, fsReadFn, spawnFn, whichFn, timeoutMs })
   } catch {
-    return fail()
+    dnd = null
+  }
+  const reasonRaw = dnd && (dnd.dndUnknownReason ?? dnd.reason ?? null)
+  const dndUnknownReason = typeof reasonRaw === 'string' && DND_UNKNOWN_REASONS.has(reasonRaw) ? reasonRaw : null
+  const dndStatus = {
+    active: dnd && typeof dnd.active === 'boolean' ? dnd.active : null,
+    source: dnd && typeof dnd.source === 'string' && dnd.source ? dnd.source : 'none',
+    reason: dndUnknownReason,
+  }
+  return {
+    backend: info.backend,
+    clickCapability: info.clickCapability,
+    hasTerminalNotifier: info.hasTerminalNotifier,
+    hasOsascript: info.hasOsascript,
+    hasAfplay: info.hasAfplay,
+    hasSay: info.hasSay,
+    dndStatus,
+    dndUnknownReason,
   }
 }

@@ -16,7 +16,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve, join } from 'node:path'
 
-import { parseDndLine, isDndGated, createDndWatcher, DND_UNKNOWN_STATE } from '../system-dnd.js'
+import { parseDndLine, isDndGated, createDndWatcher, DND_UNKNOWN_STATE, getParentStartTimeUtcTicks } from '../system-dnd.js'
 import { validateState, mergeDefaults, DEFAULT_STATE } from '../state-store.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -426,6 +426,55 @@ test('watcher: 卡死子进程被 kill 后，迟到的 stdout 不得再被消费
   ctx.watcher.stop()
 })
 
+test('watcher: 时钟倒退（sleep/NTP 回调）重置基线、fail-open 为 unknown 且不误杀探针', () => {
+  let now = 1000000
+  const ctx = makeWatcher({ staleAfterMs: 3000, nowMs: () => now })
+  ctx.watcher.start()
+  const child = ctx.children[0]
+  child.stdout.emit('data', VALID_LINE + '\n')
+  assert.equal(ctx.states.at(-1).active, true)
+
+  now = 500000 // clock jumped backwards by 500s
+  ctx.timers.runDue()
+  assert.equal(child.killed, false, 'backwards clock jump must not kill the probe')
+  assert.equal(ctx.calls.length, 1)
+  assert.equal(ctx.timers.pending(), 1, 'watchdog must reschedule itself')
+  assert.equal(ctx.watcher.getState().active, null, 'clock jump must fail-open to unknown until the next sample')
+  assert.ok(ctx.diags.some((d) => d.includes('clock jumped backwards')), 'clock jump should be diagnosed')
+
+  // Baseline was reset to 500000: +2000 is still fresh, +4000 is stale and retries fail-open.
+  now = 502000
+  ctx.timers.runDue()
+  assert.equal(child.killed, false)
+  ctx.watcher.stop()
+  assert.equal(ctx.timers.pending(), 0)
+})
+
+test('getParentStartTimeUtcTicks: no-arg result is cached and stays stable across calls (real OS StartTime)', () => {
+  const a = getParentStartTimeUtcTicks()
+  const b = getParentStartTimeUtcTicks()
+  assert.match(a, /^[1-9]\d{17}$/, 'no-arg ticks must be a .NET UTC ticks string: ' + a)
+  assert.equal(a, b, 'cached start ticks must not drift between calls')
+  // Explicit args still use the deterministic formula (existing test contract).
+  const nowMs = Date.UTC(2026, 11, 24, 6, 0, 0)
+  assert.equal(getParentStartTimeUtcTicks(nowMs, 10), (621355968000000000n + BigInt(nowMs - 10_000) * 10000n).toString())
+  assert.equal(getParentStartTimeUtcTicks(NaN, 1), '')
+})
+
+function dndStateSource() {
+  return readFileSync(resolve(root, 'dnd-state.ps1'), 'utf8')
+}
+
+test('dnd-state.ps1: transient parent-start-time/access errors do not kill the watcher', () => {
+  const src = dndStateSource()
+  assert.ok(src.includes('GetProcessById'), 'must distinguish definitely-gone process from transient errors')
+  assert.ok(src.includes('catch [System.ArgumentException]'), 'ArgumentException = process gone -> exit')
+  assert.ok(src.includes('catch {\n    # Access denied') || src.includes('Access denied / transient Win32 error'), 'StartTime read failures must be fail-open')
+  assert.ok(src.includes('if ($proc.HasExited) { return $false }'), 'must check HasExited explicitly')
+  // Must not revert to the old blanket catch returning false.
+  assert.ok(!src.includes("$proc = Get-Process -Id $ParentPid -ErrorAction Stop"), 'old killing probe must be gone')
+})
+
 // ── 3c. Host 加固：启动宽限 / 失败原因透传 / ok:false 走退避 ────────────────
 test('watcher: 首行到达前至少 30s 启动宽限，不会把慢启动判成卡死', () => {
   let now = 0
@@ -602,19 +651,21 @@ test('state-store: respectSystemDnd 默认 false，只接受 boolean，坏值丢
 })
 
 test('Host 接线：设置字段/生命周期/门控调用/status 形状都在', () => {
-  const host = readFileSync(resolve(root, 'index.js'), 'utf8')
+  const host = readFileSync(resolve(root, 'index.js'), 'utf8') + '\n' +
+    readFileSync(resolve(root, 'routes.js'), 'utf8') + '\n' +
+    readFileSync(resolve(root, 'delivery.js'), 'utf8')
   assert.ok(host.includes("from './system-dnd.js'"), '必须接入 system-dnd.js')
   assert.ok(host.includes("const DND_SCRIPT = fileURLToPath(new URL('./dnd-state.ps1'"), '必须指向 dnd-state.ps1')
   assert.ok(host.includes('let RESPECT_SYSTEM_DND = false'), '设置默认关')
   assert.ok(host.includes('function syncDndWatcher()'), '缺 DND 生命周期函数')
   assert.ok(host.includes('dndWatcher.start()'), '设置开启时必须启动监视器')
   assert.ok(host.includes('if (dndWatcher) { dndWatcher.stop(); dndWatcher = null }'), '卸载必须 stop')
-  assert.ok(host.includes('respectSystemDnd: RESPECT_SYSTEM_DND'), '持久化/GET 快照必须带字段')
-  assert.ok(host.includes("if (typeof body.respectSystemDnd === 'boolean') RESPECT_SYSTEM_DND = body.respectSystemDnd"), 'POST 校验必须是 boolean')
+  assert.ok(host.includes('respectSystemDnd: h.RESPECT_SYSTEM_DND'), '持久化/GET 快照必须带字段')
+  assert.ok(host.includes("if (typeof body.respectSystemDnd === 'boolean') h.RESPECT_SYSTEM_DND = body.respectSystemDnd"), 'POST 校验必须是 boolean')
   assert.ok(host.includes('const dndGated = isDndGated('), '音频门控必须调用 isDndGated')
   assert.ok(host.includes('kind: formatted.kind'), '门控必须带通知类型')
   assert.ok(host.includes("'dnd gate: skip '"), '跳过音频必须写诊断')
-  assert.ok(host.includes('const ttsWanted = TTS_ENABLED && !dndGated'), 'TTS 必须受门控')
+  assert.ok(host.includes('const ttsWanted = h.TTS_ENABLED && !dndGated'), 'TTS 必须受门控')
   assert.ok(host.includes('const canPlayFile = !dndGated'), '自定义音必须受门控')
   assert.ok(host.includes('dnd: {'), '/status 必须带可选 dnd 字段')
 })

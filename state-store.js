@@ -12,6 +12,17 @@ import * as nodePath from 'node:path'
 import { homedir } from 'node:os'
 import { SETTING_VALUES } from './i18n.js'
 import { resolveStateDir } from './channel.js'
+import {
+  WEBHOOK_TEMPLATES,
+  WEBHOOK_TRIGGERS,
+  MAX_WEBHOOK_SECRET_LEN,
+  validateWebhookUrl,
+  validateWebhookSecret,
+  validateWebhookCustomHeaders,
+  validateWebhookCustomTemplate,
+} from './webhook-contract.js'
+
+export { WEBHOOK_TEMPLATES, WEBHOOK_TRIGGERS }
 
 export const SCHEMA_VERSION = 1
 
@@ -22,8 +33,8 @@ export const SOUND_CHOICES = Object.freeze([
   'Notification.Reminder', 'Notification.LoopingCall', 'Notification.LoopingAlarm',
   'Notification.LoopingAlarm2', 'Notification.LoopingCall2', 'None',
 ])
-export const WEBHOOK_TEMPLATES = Object.freeze(['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack'])
-export const WEBHOOK_TRIGGERS = Object.freeze(['away', 'urgent', 'always'])
+// 自定义提示音支持的 8 种本地音频扩展名（小写比较）。
+export const AUDIO_EXTENSIONS = Object.freeze(['.wav', '.mp3', '.m4a', '.wma', '.aac', '.flac', '.ogg', '.opus'])
 
 // 默认值与 index.js 进程内存默认一致：总开关开、类型全开、四种默认音效、无静音、无 snooze。
 export const DEFAULT_STATE = Object.freeze({
@@ -57,6 +68,8 @@ export const DEFAULT_STATE = Object.freeze({
   approveEnabled: false,
   ttsEnabled: false,
   ttsVoice: '',
+  // 语音播报语速：0.5~2.0，默认 1.0，落盘保留两位小数（非敏感，可导出/导入）。
+  ttsRate: 1.0,
   customSounds: Object.freeze({}),
   soundVolume: 100,
   historyEnabled: true,
@@ -72,6 +85,9 @@ export const DEFAULT_STATE = Object.freeze({
   webhookSecret: '',
   webhookTemplate: 'generic',
   webhookTrigger: 'away',
+  // 自定义 Webhook 请求头与 JSON 载荷模板（0.8.0+）：与 URL 同属敏感配置，绝不导出/导入。
+  webhookCustomHeaders: Object.freeze({}),
+  webhookCustomTemplate: '',
   // DSH 0.4 子代理出错提醒：默认关，纯非敏感布尔。
   notifySubagentErrors: false,
   // 界面语言设置（i18n P1）：auto=跟随 DSH 全局语言（默认，与旧行为等价），其余为六种手动语言。
@@ -93,6 +109,13 @@ export function validAudioPath(value, platform = process.platform) {
   if (typeof value !== 'string' || value.length > 4096) return false
   if (value.includes('://')) return false
   if (/[\u0000-\u001f\u007f*?"<>|]/.test(value)) return false
+  // 扩展名必须属于 8 种受支持音频格式（大小写不敏感）。
+  const lastSlash = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'))
+  const baseName = value.slice(lastSlash + 1)
+  const dot = baseName.lastIndexOf('.')
+  if (dot <= 0) return false
+  const ext = baseName.slice(dot).toLowerCase()
+  if (!AUDIO_EXTENSIONS.includes(ext)) return false
   if (platform === 'win32') {
     return LOCAL_PATH_RE.test(value) && !value.startsWith('\\\\')
   }
@@ -101,64 +124,13 @@ export function validAudioPath(value, platform = process.platform) {
   return true
 }
 
-// Webhook URL 安全校验（离席推送）：只接受公网 HTTPS 地址。
-// 为什么严格：Webhook URL 常内嵌 Bark device key / Slack / Discord / 飞书 token（凭据），
-// 且 Host 会主动向该地址发请求（SSRF 面），所以拒绝 HTTP、内嵌凭据、内网/元数据/回环主机。
-const PRIVATE_HOST_SUFFIXES = Object.freeze(['.localhost', '.local', '.internal'])
-
-function isBlockedIpv4(a, b) {
-  return a === 0 || a === 10 || a === 127 ||
-    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
-}
-
+// Webhook URL 安全校验（离席推送）：与 webhook-contract.js 同源（零重复 SSRF 规则）。
+// 设置页/状态校验更严格：原始字符串含任意空白/控制字符（含首尾空白）一律拒绝；
+// 而 sendWebhookNotification 可 trim 用户输入，两者各自保持既有契约。
 export function validWebhookUrl(value) {
   if (typeof value !== 'string') return false
-  if (value.length > 2048) return false
-  // 控制字符与任意空白一律拒绝，防止头注入/参数拆分
   if (/[\u0000-\u001f\u007f\s]/.test(value)) return false
-  let parsed
-  try { parsed = new URL(value) } catch { return false }
-  if (parsed.protocol !== 'https:') return false
-  if (parsed.username || parsed.password) return false
-  let host = String(parsed.hostname || '').toLowerCase()
-  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
-  const bare = host.endsWith('.') ? host.slice(0, -1) : host
-  if (!bare) return false
-  if (bare === 'localhost' || bare === '0.0.0.0') return false
-  for (const suffix of PRIVATE_HOST_SUFFIXES) {
-    if (bare.endsWith(suffix)) return false
-  }
-  if (bare.includes(':')) {
-    // IPv6 字面量：回环/未指定、ULA fc00::/7、链路本地 fe80::/10、IPv4-mapped 内网地址
-    if (bare === '::1' || bare === '::') return false
-    const first = bare.split(':')[0]
-    if (/^f[cd][0-9a-f]{0,2}$/.test(first)) return false
-    if (/^fe[89ab][0-9a-f]{0,2}$/.test(first)) return false
-    if (bare.startsWith('::ffff:')) {
-      const tail = bare.slice('::ffff:'.length)
-      let a
-      let b
-      if (tail.includes('.')) {
-        const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(tail)
-        if (!m) return false
-        a = Number(m[1])
-        b = Number(m[2])
-      } else {
-        const m = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail)
-        if (!m) return false
-        const hi = parseInt(m[1], 16)
-        a = (hi >> 8) & 0xff
-        b = hi & 0xff
-      }
-      if (isBlockedIpv4(a, b)) return false
-    }
-    return true
-  }
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bare)
-  if (m) {
-    if (isBlockedIpv4(Number(m[1]), Number(m[2]))) return false
-  }
-  return true
+  return validateWebhookUrl(value).ok
 }
 
 const HHMM_RE = /^([01]?\d|2[0-3]):([0-5]\d)$/
@@ -268,6 +240,10 @@ export function validateState(state, now = Date.now(), platform = process.platfo
     if (typeof state[key] === 'boolean') out[key] = state[key]
   }
   if (typeof state.ttsVoice === 'string' && VOICE_RE.test(state.ttsVoice)) out.ttsVoice = state.ttsVoice
+  // 语音播报语速：只认有限 number，钳制到 [0.5, 2.0] 并四舍五入到两位小数；非法值丢弃回默认 1.0。
+  if (typeof state.ttsRate === 'number' && Number.isFinite(state.ttsRate)) {
+    out.ttsRate = Math.round(Math.max(0.5, Math.min(2.0, state.ttsRate)) * 100) / 100
+  }
   // B5：系统免打扰静音开关，默认关；坏值直接丢弃（保持默认关），绝不因坏值变成开
   if (typeof state.respectSystemDnd === 'boolean') out.respectSystemDnd = state.respectSystemDnd
   // 离席 Webhook 与 DSH 0.4 子代理错误提醒（0.7.1+）：
@@ -283,11 +259,19 @@ export function validateState(state, now = Date.now(), platform = process.platfo
   }
   if (state.webhookUrl === '') out.webhookUrl = ''
   else if (validWebhookUrl(state.webhookUrl)) out.webhookUrl = state.webhookUrl
-  // 签名密钥：'' 合法（= 不签名，允许清空）；非空必须 <= 512 且不含控制字符，非法值直接丢弃。
-  if (typeof state.webhookSecret === 'string'
-    && state.webhookSecret.length <= 512
-    && !/[\u0000-\u001f\u007f]/.test(state.webhookSecret)) {
-    out.webhookSecret = state.webhookSecret
+  // 签名密钥：'' 合法（= 不签名，允许清空）；共享 webhook-contract.js 校验（<=512、无控制字符、不 trim）。
+  if (state.webhookSecret !== undefined) {
+    const secretCheck = validateWebhookSecret(state.webhookSecret)
+    if (secretCheck.ok) out.webhookSecret = secretCheck.secret
+  }
+  // 自定义 Webhook 请求头/模板：共享校验器；非法值单独丢弃回默认。
+  if (state.webhookCustomHeaders !== undefined) {
+    const headersCheck = validateWebhookCustomHeaders(state.webhookCustomHeaders)
+    if (headersCheck.ok) out.webhookCustomHeaders = { ...headersCheck.headers }
+  }
+  if (state.webhookCustomTemplate !== undefined) {
+    const templateCheck = validateWebhookCustomTemplate(state.webhookCustomTemplate)
+    if (templateCheck.ok) out.webhookCustomTemplate = templateCheck.template
   }
   // 界面语言（i18n P1）：只接受 auto|六语白名单；非法值（含非字符串）归一为 'auto'（跟随全局，安全回退）。
   // 缺省（旧文件）不写入 → mergeDefaults 补 'auto'。
@@ -329,6 +313,7 @@ export function mergeDefaults(partial, platform = process.platform) {
     approveEnabled: clean.approveEnabled !== undefined ? clean.approveEnabled : DEFAULT_STATE.approveEnabled,
     ttsEnabled: clean.ttsEnabled !== undefined ? clean.ttsEnabled : DEFAULT_STATE.ttsEnabled,
     ttsVoice: clean.ttsVoice !== undefined ? clean.ttsVoice : DEFAULT_STATE.ttsVoice,
+    ttsRate: clean.ttsRate !== undefined ? clean.ttsRate : DEFAULT_STATE.ttsRate,
     customSounds: clean.customSounds !== undefined ? { ...clean.customSounds } : { ...DEFAULT_STATE.customSounds },
     soundVolume: clean.soundVolume !== undefined ? clean.soundVolume : DEFAULT_STATE.soundVolume,
     historyEnabled: clean.historyEnabled !== undefined ? clean.historyEnabled : DEFAULT_STATE.historyEnabled,
@@ -339,6 +324,8 @@ export function mergeDefaults(partial, platform = process.platform) {
     webhookSecret: clean.webhookSecret !== undefined ? clean.webhookSecret : DEFAULT_STATE.webhookSecret,
     webhookTemplate: clean.webhookTemplate !== undefined ? clean.webhookTemplate : DEFAULT_STATE.webhookTemplate,
     webhookTrigger: clean.webhookTrigger !== undefined ? clean.webhookTrigger : DEFAULT_STATE.webhookTrigger,
+    webhookCustomHeaders: clean.webhookCustomHeaders !== undefined ? { ...clean.webhookCustomHeaders } : { ...DEFAULT_STATE.webhookCustomHeaders },
+    webhookCustomTemplate: clean.webhookCustomTemplate !== undefined ? clean.webhookCustomTemplate : DEFAULT_STATE.webhookCustomTemplate,
     notifySubagentErrors: clean.notifySubagentErrors !== undefined ? clean.notifySubagentErrors : DEFAULT_STATE.notifySubagentErrors,
     language: clean.language !== undefined ? clean.language : DEFAULT_STATE.language,
   }
@@ -360,6 +347,8 @@ export function exportConfigSnapshot(state, { pluginVersion = '', platform = pro
   delete settings.webhookUrl
   delete settings.webhookEnabled
   delete settings.webhookSecret
+  delete settings.webhookCustomHeaders
+  delete settings.webhookCustomTemplate
   return {
     schema: CONFIG_EXPORT_SCHEMA,
     schemaVersion: SCHEMA_VERSION,
@@ -413,6 +402,8 @@ export function parseImportedConfig(rawInput, { platform = process.platform, now
   delete clean.webhookUrl
   delete clean.webhookEnabled
   delete clean.webhookSecret
+  delete clean.webhookCustomHeaders
+  delete clean.webhookCustomTemplate
   const appliedKeys = Object.keys(clean)
   const ignoredKeys = Object.keys(sourceObj).filter((k) => !Object.prototype.hasOwnProperty.call(clean, k))
   if (appliedKeys.length === 0) return failImport('empty-settings', ignoredKeys)

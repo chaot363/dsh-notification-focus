@@ -1,8 +1,10 @@
 // origin: lead/deepseek-v4.1-flash | 2026-12-25T14:00:00+08:00 | Linux Freedesktop notification/audio/DND backend (zero deps, injectable for deterministic tests)
 
 import { spawn as nodeSpawn } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const MAX_STDERR_TAIL = 16384
 const MAX_STDOUT_BUFFER = 65536
@@ -14,9 +16,17 @@ const MAX_AUDIO_BYTES = 25 * 1024 * 1024
 const MAX_AUDIO_PATH_LEN = 4096
 const MAX_SPEAK_TEXT_CHARS = 500
 const MAX_ACTION_KEY_LEN = 256
+const MAX_APPROVAL_ACTIONS = 3
+const MAX_ACTION_MAPS = 200
+const ACTION_MAP_TTL_MS = 30 * 60 * 1000
+const MAX_ACTION_LABEL_CHARS = 64
+const CAPABILITIES_CACHE_TTL_MS = 60 * 1000
+const DEFAULT_GDBUS_CALL_TIMEOUT_MS = 2500
 
-const AUDIO_EXT_RE = /\.(wav|mp3|ogg|oga|flac|m4a|aac)$/i
-const GNOME_DESKTOP_RE = /gnome|ubuntu|cinnamon|unity/i
+const AUDIO_EXT_RE = /\.(wav|mp3|m4a|wma|aac|flac|ogg|opus)$/i
+const GNOME_DESKTOP_RE = /gnome|ubuntu|unity/i
+const CINNAMON_DESKTOP_RE = /cinnamon/i
+const KDE_DESKTOP_RE = /kde|plasma/i
 // NUL + ASCII controls except tab (0x09), newline (0x0a) and CR (0x0d)
 const CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g
 // Strict single-line strip: NUL + all C0 controls + DEL (used for TTS text / dialog prompt)
@@ -26,12 +36,17 @@ const STRICT_CONTROL_RE = /[\x00-\x1f\x7f]/g
 const ANY_CONTROL_RE = /[\x00-\x1f\x7f]/
 
 const AUDIO_PLAYERS = ['pw-play', 'paplay', 'ffplay', 'aplay', 'canberra-gtk-play']
+const PREVIEW_WAV_PLAYERS = ['pw-play', 'paplay', 'aplay', 'ffplay']
 const TTS_BACKENDS = ['spd-say', 'espeak-ng', 'espeak']
-const PICKER_BACKENDS = ['zenity', 'kdialog']
-const PICKER_AUDIO_FILTER = '*.wav *.mp3 *.ogg *.oga *.flac *.m4a *.aac'
+const PICKER_BACKENDS = ['zenity', 'kdialog', 'qarma']
+const PICKER_AUDIO_FILTER = '*.wav *.mp3 *.m4a *.wma *.aac *.flac *.ogg *.opus'
 const LANG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z]{2,4})?$/
 const CLICK_URL_RE = /^(?:dsh|dshnotify):\/\/[^\s\x00-\x1f]{1,512}$/
-const DEFAULT_ACTION_GVARIANT = "['default', 'Open']"
+const SOUND_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
+const FREEDESKTOP_SOUND_NAME_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/
+const DESKTOP_ENTRY_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/
+const CATEGORY_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
+const APPROVAL_ACTION_OPS = new Set(['open-approval', 'open', 'reject', 'approve'])
 const GDBUS_MONITOR_ARGS = [
   'monitor',
   '--session',
@@ -40,9 +55,24 @@ const GDBUS_MONITOR_ARGS = [
   '--object-path',
   '/org/freedesktop/Notifications',
 ]
+const GDBUS_NOTIFY_BASE_ARGS = [
+  'call',
+  '--session',
+  '--dest',
+  'org.freedesktop.Notifications',
+  '--object-path',
+  '/org/freedesktop/Notifications',
+  '--method',
+]
 
 // Bounded LRU: key = `${group || 'dsh-notification'}:${tag}` -> last replaces_id (uint32)
 const replacesIdCache = new Map()
+// Bounded notificationId -> { at, actions: Map<actionKey, actionPayload> } for D-Bus approval actions
+const notificationActionMaps = new Map()
+// Cached capability probe result: { key, at, value }
+let capabilitiesCache = null
+// Last observed DND probe result (for capability summaries)
+let lastDndProbe = null
 
 function defaultWhich(env) {
   return (name) => {
@@ -151,11 +181,26 @@ export function detectLinuxEnv({ env = process.env, whichFn, fsExistsFn, getuidF
     hasDisplay = false
   }
 
+  // Cinnamon is explicitly NOT GNOME (uses its own schema/keys).
+  const isCinnamon = CINNAMON_DESKTOP_RE.test(desktop)
+  const isGnomeLike = !isCinnamon && GNOME_DESKTOP_RE.test(desktop)
+  const isKdeLike = KDE_DESKTOP_RE.test(desktop)
+
   let dndSource = 'none'
-  if (GNOME_DESKTOP_RE.test(desktop) && has('gsettings')) {
+  if (isKdeLike && hasGdbus) {
+    dndSource = 'kde-gdbus'
+  } else if (isCinnamon && has('gsettings')) {
+    dndSource = 'cinnamon-gsettings'
+  } else if (isGnomeLike && has('gsettings')) {
     dndSource = 'gsettings'
   } else if (has('dunstctl')) {
     dndSource = 'dunstctl'
+  } else if (has('swaync-client')) {
+    dndSource = 'swaync'
+  } else if (has('xfconf-query')) {
+    dndSource = 'xfconf'
+  } else if (has('makoctl')) {
+    dndSource = 'mako'
   } else if (hasGdbus) {
     dndSource = 'kde-gdbus'
   }
@@ -187,6 +232,267 @@ export function detectLinuxEnv({ env = process.env, whichFn, fsExistsFn, getuidF
     pickerBackend,
     hasDisplay,
   }
+}
+
+function capabilitiesCacheKey(env) {
+  try {
+    const safe = env && typeof env === 'object' ? env : {}
+    return [
+      String(safe.DBUS_SESSION_BUS_ADDRESS || ''),
+      String(safe.XDG_CURRENT_DESKTOP || ''),
+      String(safe.PATH || ''),
+    ].join('|')
+  } catch {
+    return ''
+  }
+}
+
+function normalizeInjectedResult(out) {
+  if (typeof out === 'string') {
+    return { code: 0, stdout: out, stderrTail: '', timeout: false, error: '' }
+  }
+  if (out && typeof out === 'object') {
+    const hasErr = Boolean(out.error)
+    return {
+      code: typeof out.code === 'number' ? out.code : hasErr ? null : 0,
+      stdout: typeof out.stdout === 'string' ? out.stdout : String(out.stdout ?? ''),
+      stderrTail: String(out.stderrTail ?? out.stderr ?? ''),
+      timeout: Boolean(out.timeout),
+      error: String(out.error ?? ''),
+    }
+  }
+  return { code: null, stdout: '', stderrTail: '', timeout: false, error: 'invalid-runner-result' }
+}
+
+/**
+ * Run a command via an injectable runnerFn ((cmd, args, meta) => result|string)
+ * or via spawnFn/nodeSpawn using an argv array (never a shell).
+ */
+async function runInjectedCommand(
+  { runnerFn, spawnFn, command, args, env, timeoutMs },
+  childOpts = {},
+) {
+  if (typeof runnerFn === 'function') {
+    try {
+      const out = await runnerFn(command, args.slice(), {
+        env,
+        timeoutMs,
+        shell: false,
+      })
+      return normalizeInjectedResult(out)
+    } catch (err) {
+      return {
+        code: null,
+        stdout: '',
+        stderrTail: '',
+        timeout: false,
+        error: String(err?.message || err || 'runner-error'),
+      }
+    }
+  }
+  const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
+  return runChild(doSpawn, command, args, {
+    env,
+    timeoutMs,
+    ...childOpts,
+  })
+}
+
+function parseQuotedStrings(text) {
+  const out = []
+  if (typeof text !== 'string' || !text) return out
+  const re = /'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"/g
+  let m
+  while ((m = re.exec(text)) !== null) {
+    const raw = m[1] !== undefined ? m[1] : m[2]
+    out.push(unescapeSignalString(raw))
+  }
+  return out
+}
+
+function baseLinuxCapabilities(info, overrides = {}) {
+  return {
+    backend: info.backend,
+    serverName: '',
+    serverVendor: '',
+    capabilities: [],
+    supportsActions: false,
+    supportsSound: false,
+    supportsBodyMarkup: false,
+    hasPicker: info.pickerBackend !== 'none',
+    pickerTool: info.pickerBackend,
+    hasAudioPlayer: info.audioBackend !== 'none',
+    audioPlayer: info.audioBackend,
+    hasTts: info.ttsBackend !== 'none',
+    ttsEngine: info.ttsBackend,
+    dndSource: info.dndSource,
+    dndStatus: null,
+    ...overrides,
+  }
+}
+
+function cloneCapabilities(value) {
+  if (!value || typeof value !== 'object') return null
+  return {
+    ...value,
+    capabilities: Array.isArray(value.capabilities) ? value.capabilities.slice() : [],
+  }
+}
+
+function peekCachedLinuxCapabilities(env) {
+  try {
+    if (!capabilitiesCache) return null
+    const key = capabilitiesCacheKey(env)
+    if (capabilitiesCache.key !== key) return null
+    return cloneCapabilities(capabilitiesCache.value)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Cached, read-only Freedesktop notification daemon capability probe.
+ * Calls GetServerInformation + GetCapabilities via gdbus argv (never a shell).
+ * Never throws; failures are cached fail-open so callers degrade cleanly.
+ */
+export async function probeLinuxCapabilities(opts = {}) {
+  const options = opts && typeof opts === 'object' ? opts : {}
+  const env = options.env && typeof options.env === 'object' ? options.env : process.env
+  const {
+    spawnFn,
+    whichFn,
+    fsExistsFn,
+    getuidFn,
+    runnerFn,
+    timeoutMs = DEFAULT_GDBUS_CALL_TIMEOUT_MS,
+    cacheTtlMs = CAPABILITIES_CACHE_TTL_MS,
+    nowFn,
+    cache = true,
+    refresh = false,
+    includeDnd = true,
+    dndTimeoutMs,
+  } = options
+
+  const now = () => {
+    try {
+      const v = Number(typeof nowFn === 'function' ? nowFn() : Date.now())
+      return Number.isFinite(v) ? v : Date.now()
+    } catch {
+      return Date.now()
+    }
+  }
+
+  let info
+  try {
+    info = detectLinuxEnv({ env, whichFn, fsExistsFn, getuidFn })
+  } catch {
+    info = {
+      hasSessionBus: false,
+      busAddress: '',
+      backend: 'none',
+      audioBackend: 'none',
+      dndSource: 'none',
+      desktop: '',
+      ttsBackend: 'none',
+      pickerBackend: 'none',
+      hasDisplay: false,
+    }
+  }
+
+  const key = capabilitiesCacheKey(env)
+  const ttl =
+    Number.isFinite(Number(cacheTtlMs)) && Number(cacheTtlMs) >= 0
+      ? Number(cacheTtlMs)
+      : CAPABILITIES_CACHE_TTL_MS
+  if (cache !== false && !refresh && capabilitiesCache && capabilitiesCache.key === key) {
+    if (now() - capabilitiesCache.at <= ttl) return cloneCapabilities(capabilitiesCache.value)
+  }
+
+  const limitMs = positiveTimeout(timeoutMs, DEFAULT_GDBUS_CALL_TIMEOUT_MS)
+  const result = baseLinuxCapabilities(info)
+
+  if (info.hasSessionBus && info.backend === 'gdbus') {
+    const baseArgs = [
+      ...GDBUS_NOTIFY_BASE_ARGS,
+    ]
+    const infoRes = await runInjectedCommand({
+      runnerFn,
+      spawnFn,
+      command: 'gdbus',
+      args: [
+        ...baseArgs,
+        'org.freedesktop.Notifications.GetServerInformation',
+      ],
+      env,
+      timeoutMs: limitMs,
+    })
+    if (!infoRes.timeout && !infoRes.error && infoRes.code === 0) {
+      const strings = parseQuotedStrings(infoRes.stdout)
+      if (strings.length >= 1) result.serverName = strings[0].slice(0, 256)
+      if (strings.length >= 2) result.serverVendor = strings[1].slice(0, 256)
+    }
+    const capRes = await runInjectedCommand({
+      runnerFn,
+      spawnFn,
+      command: 'gdbus',
+      args: [
+        ...baseArgs,
+        'org.freedesktop.Notifications.GetCapabilities',
+      ],
+      env,
+      timeoutMs: limitMs,
+    })
+    if (!capRes.timeout && !capRes.error && capRes.code === 0) {
+      const caps = parseQuotedStrings(capRes.stdout)
+        .map((s) => s.trim().toLowerCase())
+        .filter((s) => /^[a-z0-9][a-z0-9-]{0,63}$/.test(s))
+      result.capabilities = Array.from(new Set(caps))
+    }
+  }
+
+  result.supportsActions = result.capabilities.includes('actions')
+  result.supportsSound = result.capabilities.includes('sound')
+  result.supportsBodyMarkup = result.capabilities.includes('body-markup')
+
+  if (includeDnd !== false) {
+    try {
+      const dnd = await probeLinuxDnd({
+        env,
+        spawnFn,
+        whichFn,
+        runnerFn,
+        timeoutMs: positiveTimeout(dndTimeoutMs, Math.min(limitMs, 1500)),
+      })
+      if (dnd && typeof dnd === 'object') {
+        lastDndProbe = {
+          active: dnd.active === true || dnd.active === false ? dnd.active : null,
+          source: dnd.source || info.dndSource,
+        }
+        if (dnd.source && dnd.source !== 'none') result.dndSource = dnd.source
+        if (dnd.active === true || dnd.active === false) result.dndStatus = dnd.active
+      }
+    } catch {
+      /* fail-open */
+    }
+  } else if (options.dndStatus === true || options.dndStatus === false) {
+    result.dndStatus = options.dndStatus
+  } else if (lastDndProbe && typeof lastDndProbe === 'object') {
+    if (lastDndProbe.active === true || lastDndProbe.active === false) {
+      result.dndStatus = lastDndProbe.active
+    }
+    if (lastDndProbe.source && lastDndProbe.source !== 'none') {
+      result.dndSource = lastDndProbe.source
+    }
+  }
+
+  if (cache !== false) {
+    capabilitiesCache = {
+      key,
+      at: now(),
+      value: cloneCapabilities(result),
+    }
+  }
+  return cloneCapabilities(result)
 }
 
 /**
@@ -442,6 +748,279 @@ function parseNotifyId(stdout) {
   return Number.isFinite(n) ? n : null
 }
 
+function resolveLinuxAppIcon(appIcon, fsExistsFn) {
+  if (typeof appIcon === 'string') {
+    const clean = sanitizeLinuxText(appIcon).trim()
+    if (clean) return clean.slice(0, 1024)
+  }
+  try {
+    const assetPath = fileURLToPath(new URL('./assets/icon-transparent.png', import.meta.url))
+    const hasFile = typeof fsExistsFn === 'function' ? fsExistsFn : existsSync
+    if (safeCall(() => hasFile(assetPath), false)) return assetPath
+  } catch {
+    /* ignore */
+  }
+  return 'dialog-information'
+}
+
+function formatGVariantSingleQuoted(str) {
+  const clean = String(str ?? '').replace(STRICT_CONTROL_RE, '')
+  let out = ''
+  for (const ch of clean) {
+    if (ch === '\\') out += '\\\\'
+    else if (ch === "'") out += "\\'"
+    else out += ch
+  }
+  return `'${out}'`
+}
+
+function normalizeActionLabel(value) {
+  if (typeof value !== 'string') return ''
+  const clean = sanitizeStrictText(value)
+  if (!clean) return ''
+  if (clean.length <= MAX_ACTION_LABEL_CHARS) return clean
+  let cut = clean.slice(0, MAX_ACTION_LABEL_CHARS)
+  const last = cut.charCodeAt(cut.length - 1)
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1)
+  return cut.trim()
+}
+
+function categoryForKind(kind, category = '') {
+  if (typeof category === 'string') {
+    const clean = sanitizeStrictText(category)
+    if (clean && CATEGORY_RE.test(clean)) return clean
+  }
+  switch (kind) {
+    case 'approval':
+    case 'needs-input':
+      return 'im.received'
+    case 'error':
+      return 'device.error'
+    case 'success':
+    case 'idle':
+      return 'presence.online'
+    default:
+      return 'device'
+  }
+}
+
+function cloneApprovalActionPayload(action) {
+  if (!action || typeof action !== 'object' || Array.isArray(action)) return null
+  const op = typeof action.op === 'string' ? action.op : ''
+  if (!APPROVAL_ACTION_OPS.has(op)) return null
+  const out = {}
+  let count = 0
+  for (const k of Object.keys(action)) {
+    if (count >= 16) break
+    if (!/^[A-Za-z0-9_]{1,32}$/.test(k)) continue
+    const v = action[k]
+    if (typeof v === 'string') {
+      if (v.length > 2048 || ANY_CONTROL_RE.test(v)) continue
+      out[k] = v
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      out[k] = v
+    } else if (typeof v === 'boolean') {
+      out[k] = v
+    } else {
+      continue
+    }
+    count += 1
+  }
+  if (typeof out.op !== 'string' || !APPROVAL_ACTION_OPS.has(out.op)) return null
+  return out
+}
+
+function deriveApprovalActionKey(op) {
+  if (op === 'open-approval' || op === 'open') return 'open'
+  if (op === 'reject') return 'reject'
+  if (op === 'approve') return 'approve'
+  return ''
+}
+
+/**
+ * Validate caller-supplied approval actions and assign opaque D-Bus keys.
+ * Never puts tokens/secrets or arbitrary commands into D-Bus strings: the key
+ * is either a safe explicit opaque key or derived from the sanctioned op; the
+ * structured action payload is only kept in the in-memory map keyed by id+key.
+ */
+function normalizeApprovalActions(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return []
+  const out = []
+  const used = new Set()
+  for (const item of raw) {
+    if (out.length >= MAX_APPROVAL_ACTIONS) break
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    let rawAction = item
+    let labelHint = item.label
+    if (Object.prototype.hasOwnProperty.call(item, 'action')) {
+      rawAction = item.action
+      labelHint = item.label !== undefined ? item.label : rawAction?.label
+    }
+    const action = cloneApprovalActionPayload(rawAction)
+    if (!action) continue
+    const label = normalizeActionLabel(labelHint)
+    if (!label) continue
+    // Always derive a fixed opaque key from the sanctioned op so caller tokens
+    // or secrets can never leak into D-Bus action keys.
+    const base = deriveApprovalActionKey(action.op)
+    if (!base) continue
+    let key = base
+    let n = 2
+    while (used.has(key)) {
+      key = `${base}-${n}`
+      n += 1
+    }
+    used.add(key)
+    out.push({ key, label, action })
+  }
+  return out
+}
+
+function buildActionsGVariant(wantsDefaultAction, openLabelText, approvalList) {
+  const pairs = []
+  if (wantsDefaultAction) {
+    pairs.push('default', openLabelText)
+  }
+  if (Array.isArray(approvalList)) {
+    for (const entry of approvalList) {
+      pairs.push(entry.key, entry.label)
+    }
+  }
+  if (pairs.length === 0) return '[]'
+  return `[${pairs.map((v) => formatGVariantSingleQuoted(v)).join(', ')}]`
+}
+
+function buildNotifyHints({
+  urgency,
+  kind,
+  sticky,
+  category,
+  desktopEntry,
+  resident,
+  sound,
+  soundName,
+  soundFile,
+  pluginAudioActive,
+  knownCaps,
+}) {
+  const hints = [`'urgency': <byte ${urgency.byte}>`]
+  const cat = categoryForKind(kind, category)
+  hints.push(`'category': <${formatGVariantSingleQuoted(cat)}>`)
+
+  let desktop = 'dsh'
+  if (desktopEntry === false || desktopEntry === '') desktop = ''
+  else if (typeof desktopEntry === 'string' && desktopEntry.trim()) desktop = desktopEntry.trim()
+  if (desktop && DESKTOP_ENTRY_RE.test(desktop)) {
+    hints.push(`'desktop-entry': <${formatGVariantSingleQuoted(desktop)}>`)
+  }
+
+  const residentSupported = !knownCaps || knownCaps.supportsActions === true
+  const wantsResident =
+    resident === true ||
+    (resident !== false && (sticky === true || kind === 'approval'))
+  if (wantsResident && residentSupported) {
+    hints.push(`'resident': <true>`)
+  }
+
+  const soundSupported = !knownCaps || knownCaps.supportsSound === true
+  if (!pluginAudioActive && soundSupported) {
+    let sName = ''
+    if (typeof soundName === 'string' && soundName.trim()) {
+      sName = soundName.trim()
+    } else if (typeof sound === 'string' && FREEDESKTOP_SOUND_NAME_RE.test(sound.trim())) {
+      sName = sound.trim()
+    }
+    if (sName && SOUND_NAME_RE.test(sName)) {
+      hints.push(`'sound-name': <${formatGVariantSingleQuoted(sName)}>`)
+    }
+    if (typeof soundFile === 'string' && validateLinuxAudioPath(soundFile)) {
+      hints.push(`'sound-file': <${formatGVariantSingleQuoted(soundFile)}>`)
+    }
+  }
+
+  return `{${hints.join(', ')}}`
+}
+
+function pruneNotificationActionMaps(now = Date.now()) {
+  for (const [id, entry] of notificationActionMaps) {
+    if (now - entry.at > ACTION_MAP_TTL_MS) notificationActionMaps.delete(id)
+  }
+  while (notificationActionMaps.size > MAX_ACTION_MAPS) {
+    const oldest = notificationActionMaps.keys().next().value
+    if (oldest === undefined) break
+    notificationActionMaps.delete(oldest)
+  }
+}
+
+function storeNotificationActions(notificationId, list) {
+  if (!Number.isSafeInteger(notificationId) || notificationId <= 0) return false
+  if (!Array.isArray(list) || list.length === 0) return false
+  const now = Date.now()
+  pruneNotificationActionMaps(now)
+  const actions = new Map()
+  for (const entry of list) {
+    if (entry && typeof entry.key === 'string' && entry.action) {
+      actions.set(entry.key, entry.action)
+    }
+  }
+  if (actions.size === 0) return false
+  if (notificationActionMaps.has(notificationId)) notificationActionMaps.delete(notificationId)
+  notificationActionMaps.set(notificationId, { at: now, actions })
+  while (notificationActionMaps.size > MAX_ACTION_MAPS) {
+    const oldest = notificationActionMaps.keys().next().value
+    if (oldest === undefined) break
+    notificationActionMaps.delete(oldest)
+  }
+  return true
+}
+
+/**
+ * Consume one in-memory action payload for a notification id + opaque action key.
+ * Returns the structured action payload or null (single-use / pruned on close).
+ */
+export function takeLinuxNotificationAction(notificationId, actionKey) {
+  try {
+    if (!Number.isSafeInteger(notificationId) || notificationId <= 0) return null
+    if (typeof actionKey !== 'string' || !actionKey) return null
+    pruneNotificationActionMaps(Date.now())
+    const entry = notificationActionMaps.get(notificationId)
+    if (!entry) return null
+    const action = entry.actions.get(actionKey)
+    if (action === undefined) return null
+    entry.actions.delete(actionKey)
+    if (entry.actions.size === 0) notificationActionMaps.delete(notificationId)
+    return action
+  } catch {
+    return null
+  }
+}
+
+/** Prune all stale in-memory action payloads for a closed notification id. */
+export function pruneLinuxNotificationActions(notificationId) {
+  try {
+    if (!Number.isSafeInteger(notificationId) || notificationId <= 0) return false
+    const had = notificationActionMaps.delete(notificationId)
+    pruneNotificationActionMaps(Date.now())
+    return had
+  } catch {
+    return false
+  }
+}
+
+/** Number of notification ids with live in-memory action maps (bounded <= 200). */
+export function pendingLinuxActionCount() {
+  try {
+    pruneNotificationActionMaps(Date.now())
+    return notificationActionMaps.size
+  } catch {
+    return 0
+  }
+}
+
+function clearAllNotificationActions() {
+  notificationActionMaps.clear()
+}
+
 /**
  * Deliver a Freedesktop notification via gdbus (primary) or notify-send (fallback).
  * Never throws; returns structured result so Host can fall back to the `web` channel.
@@ -461,11 +1040,23 @@ export async function deliverLinuxNotification(opts = {}) {
     appName = 'DeepSeek Harness',
     clickUrl = '',
     includeDefaultAction = false,
+    appIcon = '',
+    openLabel = '',
+    category = '',
+    desktopEntry = 'dsh',
+    resident,
+    soundName = '',
+    soundFile = '',
+    ttsPlaying = false,
+    pluginAudio = false,
+    customAudioPlaying,
+    approvalActions = [],
     env = process.env,
     spawnFn,
     whichFn,
     fsExistsFn,
     getuidFn,
+    runnerFn,
     timeoutMs = 8000,
   } = opts && typeof opts === 'object' ? opts : {}
 
@@ -505,6 +1096,7 @@ export async function deliverLinuxNotification(opts = {}) {
   const urgency = urgencyForKind(kind)
   const expireTimeout = sticky ? 0 : -1
   const effectiveAppName = String(appName || 'DeepSeek Harness')
+  const normalizedApproval = normalizeApprovalActions(approvalActions)
 
   const hasTag = typeof tag === 'string' && tag.length > 0
   const key = `${group || 'dsh-notification'}:${tag || ''}`
@@ -518,7 +1110,59 @@ export async function deliverLinuxNotification(opts = {}) {
       includeDefaultAction === true &&
       typeof clickUrl === 'string' &&
       CLICK_URL_RE.test(clickUrl)
-    const actionsGVariant = wantsDefaultAction ? DEFAULT_ACTION_GVARIANT : '[]'
+
+    let caps = null
+    let approvalSupported = false
+    if (normalizedApproval.length > 0) {
+      caps = await probeLinuxCapabilities({
+        env: safeEnv,
+        spawnFn,
+        whichFn,
+        fsExistsFn,
+        getuidFn,
+        runnerFn,
+        timeoutMs: Math.min(limitMs, DEFAULT_GDBUS_CALL_TIMEOUT_MS * 2),
+        includeDnd: false,
+        refresh: opts.refreshCapabilities === true,
+      })
+      approvalSupported = Boolean(caps && caps.supportsActions === true)
+    }
+    const knownCaps = caps || peekCachedLinuxCapabilities(safeEnv)
+    const emittedApproval = approvalSupported ? normalizedApproval : []
+    const effectiveOpenLabel = normalizeActionLabel(openLabel) || 'Open'
+    const actionsGVariant = buildActionsGVariant(
+      wantsDefaultAction,
+      effectiveOpenLabel,
+      emittedApproval,
+    )
+    const appIconValue = resolveLinuxAppIcon(appIcon, fsExistsFn)
+
+    const pluginAudioActive =
+      customAudioPlaying === true ||
+      ttsPlaying === true ||
+      pluginAudio === true ||
+      opts.tts === true ||
+      opts.ttsActive === true ||
+      opts.audioPlaying === true ||
+      opts.pluginAudioPlaying === true ||
+      (customAudioPlaying !== false &&
+        typeof audioFile === 'string' &&
+        audioFile.trim() !== '')
+
+    const hintsGVariant = buildNotifyHints({
+      urgency,
+      kind,
+      sticky,
+      category,
+      desktopEntry,
+      resident,
+      sound,
+      soundName,
+      soundFile,
+      pluginAudioActive,
+      knownCaps,
+    })
+
     const args = [
       'call',
       '--session',
@@ -531,11 +1175,11 @@ export async function deliverLinuxNotification(opts = {}) {
       '--',
       formatGVariantString(effectiveAppName),
       String(replacesId),
-      formatGVariantString('dialog-information'),
+      formatGVariantString(appIconValue),
       formatGVariantString(safeTitle),
       formatGVariantString(safeBody),
       actionsGVariant,
-      `{'urgency': <byte ${urgency.byte}>}`,
+      hintsGVariant,
       String(expireTimeout),
     ]
     const run = await runChild(doSpawn, 'gdbus', args, { env: safeEnv, timeoutMs: limitMs })
@@ -569,6 +1213,10 @@ export async function deliverLinuxNotification(opts = {}) {
     }
     const id = parseNotifyId(run.stdout)
     if (hasTag) lruSet(key, id && id > 0 ? id : 0)
+    if (replacesId > 0 && replacesId !== id) pruneLinuxNotificationActions(replacesId)
+    if (emittedApproval.length > 0 && Number.isSafeInteger(id) && id > 0) {
+      storeNotificationActions(id, emittedApproval)
+    }
     return {
       ok: true,
       backend: 'gdbus',
@@ -578,6 +1226,7 @@ export async function deliverLinuxNotification(opts = {}) {
       error: '',
       timeout: false,
       unsupported: false,
+      ...(normalizedApproval.length > 0 ? { approvalActionsAttached: approvalSupported } : {}),
     }
   }
 
@@ -624,6 +1273,7 @@ export async function deliverLinuxNotification(opts = {}) {
     error: '',
     timeout: false,
     unsupported: false,
+    ...(normalizedApproval.length > 0 ? { approvalActionsAttached: false } : {}),
   }
 }
 
@@ -725,6 +1375,7 @@ export async function speakLinuxText({
   text,
   lang = '',
   rate = 0,
+  ttsRate,
   env = process.env,
   spawnFn,
   whichFn,
@@ -750,16 +1401,38 @@ export async function speakLinuxText({
     const langRaw = typeof lang === 'string' ? lang.trim() : ''
     const safeLang = LANG_RE.test(langRaw) ? langRaw : ''
     const rateNum = Number(rate)
-    const hasRate = Number.isFinite(rateNum) && rateNum !== 0
+    const hasLegacyRate = Number.isFinite(rateNum) && rateNum !== 0
+    const hasTtsRate =
+      ttsRate !== undefined &&
+      ttsRate !== null &&
+      ttsRate !== '' &&
+      Number.isFinite(Number(ttsRate))
+    const normalizedTtsRate = hasTtsRate
+      ? clampNumber(Number(ttsRate), 0.5, 2.0, 1.0)
+      : 1.0
 
     const args = []
     if (backend === 'spd-say') {
       args.push('--wait')
       if (safeLang) args.push('-l', safeLang)
-      if (hasRate) args.push('-r', String(Math.round(clampNumber(rateNum, -100, 100, 0))))
+      if (hasTtsRate) {
+        args.push(
+          '-r',
+          String(clampNumber(Math.round((normalizedTtsRate - 1) * 100), -100, 100, 0)),
+        )
+      } else if (hasLegacyRate) {
+        args.push('-r', String(Math.round(clampNumber(rateNum, -100, 100, 0))))
+      }
     } else {
       if (safeLang) args.push('-v', safeLang)
-      if (hasRate) args.push('-s', String(Math.round(clampNumber(rateNum, 80, 360, 175))))
+      if (hasTtsRate) {
+        args.push(
+          '-s',
+          String(clampNumber(Math.round(normalizedTtsRate * 175), 80, 360, 175)),
+        )
+      } else if (hasLegacyRate) {
+        args.push('-s', String(Math.round(clampNumber(rateNum, 80, 360, 175))))
+      }
     }
     args.push('--', clean)
 
@@ -789,8 +1462,290 @@ export async function speakLinuxText({
   }
 }
 
+function buildPreviewWav({
+  durationMs = 260,
+  sampleRate = 22050,
+  freq = 880,
+  amplitude = 0.32,
+} = {}) {
+  const ms = clampNumber(durationMs, 30, 2000, 260)
+  const rate = Math.round(clampNumber(sampleRate, 8000, 48000, 22050))
+  const hz = clampNumber(freq, 100, 4000, 880)
+  const amp = clampNumber(amplitude, 0.02, 0.8, 0.32)
+  const sampleCount = Math.max(1, Math.round((rate * ms) / 1000))
+  const dataBytes = sampleCount * 2
+  const buf = Buffer.alloc(44 + dataBytes)
+  buf.write('RIFF', 0, 'ascii')
+  buf.writeUInt32LE(36 + dataBytes, 4)
+  buf.write('WAVE', 8, 'ascii')
+  buf.write('fmt ', 12, 'ascii')
+  buf.writeUInt32LE(16, 16)
+  buf.writeUInt16LE(1, 20) // PCM
+  buf.writeUInt16LE(1, 22) // mono
+  buf.writeUInt32LE(rate, 24)
+  buf.writeUInt32LE(rate * 2, 28)
+  buf.writeUInt16LE(2, 32)
+  buf.writeUInt16LE(16, 34)
+  buf.write('data', 36, 'ascii')
+  buf.writeUInt32LE(dataBytes, 40)
+  const fadeSamples = Math.max(1, Math.round(rate * 0.02))
+  for (let i = 0; i < sampleCount; i++) {
+    const t = i / rate
+    const envIn = Math.min(1, i / fadeSamples)
+    const envOut = Math.min(1, (sampleCount - 1 - i) / fadeSamples)
+    const env = Math.max(0, Math.min(envIn, envOut))
+    const sample = Math.round(Math.sin(2 * Math.PI * hz * t) * amp * env * 32767)
+    buf.writeInt16LE(Math.max(-32768, Math.min(32767, sample)), 44 + i * 2)
+  }
+  return buf
+}
+
 /**
- * Pick a local audio file with zenity or kdialog (requires DISPLAY/WAYLAND_DISPLAY).
+ * Preview a Freedesktop sound name: prefer `canberra-gtk-play --id`, otherwise
+ * synthesize a short WAV and play it with pw-play/paplay/aplay/ffplay.
+ * Never throws; always removes the temporary WAV.
+ */
+export async function previewLinuxSound(soundName, opts = {}) {
+  const {
+    env = process.env,
+    spawnFn,
+    whichFn,
+    timeoutMs = 8000,
+    tmpDir = '',
+    volume = 100,
+    soundVolume,
+  } = opts && typeof opts === 'object' ? opts : {}
+  const safeEnv = env && typeof env === 'object' ? env : {}
+  const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
+  const limitMs = positiveTimeout(timeoutMs, 8000)
+
+  const rawName = typeof soundName === 'string' ? sanitizeStrictText(soundName) : ''
+  if (!rawName || !SOUND_NAME_RE.test(rawName)) {
+    return {
+      ok: false,
+      backend: 'none',
+      code: null,
+      error: 'invalid-sound-name',
+      timeout: false,
+    }
+  }
+
+  const has = (name) => safeHas(typeof whichFn === 'function' ? whichFn : defaultWhich(safeEnv), name)
+  if (has('canberra-gtk-play')) {
+    const run = await runChild(doSpawn, 'canberra-gtk-play', ['--id', rawName], {
+      env: safeEnv,
+      timeoutMs: limitMs,
+    })
+    if (run.timeout) {
+      return { ok: false, backend: 'canberra-gtk-play', code: null, error: 'timeout', timeout: true }
+    }
+    if (run.error || run.code !== 0) {
+      return {
+        ok: false,
+        backend: 'canberra-gtk-play',
+        code: run.code,
+        error: run.error || run.stderrTail.trim().slice(0, 240) || `exit-${run.code}`,
+        timeout: false,
+      }
+    }
+    return { ok: true, backend: 'canberra-gtk-play', code: 0, error: '', timeout: false }
+  }
+
+  let player = 'none'
+  for (const candidate of PREVIEW_WAV_PLAYERS) {
+    if (has(candidate)) {
+      player = candidate
+      break
+    }
+  }
+  if (player === 'none') {
+    return { ok: false, backend: 'none', code: null, error: 'no-audio-backend', timeout: false }
+  }
+
+  const baseDir = typeof tmpDir === 'string' && tmpDir ? tmpDir : tmpdir()
+  const safePid = Number.isFinite(Number(process.pid)) ? String(process.pid) : '0'
+  const nonce = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`
+  const wavPath = join(baseDir, `dsh-preview-${safePid}-${nonce}.wav`)
+  let wrote = false
+  try {
+    writeFileSync(wavPath, buildPreviewWav())
+    wrote = true
+    const vol = clampVolume(soundVolume !== undefined ? soundVolume : volume)
+    let args
+    if (player === 'pw-play') args = ['--volume', (vol / 100).toFixed(2), '--', wavPath]
+    else if (player === 'paplay') args = ['--volume', String(Math.round((vol / 100) * 65536)), '--', wavPath]
+    else if (player === 'aplay') args = ['-q', '--', wavPath]
+    else args = ['-nodisp', '-autoexit', '-loglevel', 'error', '-volume', String(Math.round(vol)), wavPath]
+
+    const run = await runChild(doSpawn, player, args, { env: safeEnv, timeoutMs: limitMs })
+    if (run.timeout) {
+      return {
+        ok: false,
+        backend: player,
+        code: null,
+        error: 'timeout',
+        timeout: true,
+        synthesized: true,
+      }
+    }
+    if (run.error || run.code !== 0) {
+      return {
+        ok: false,
+        backend: player,
+        code: run.code,
+        error: run.error || run.stderrTail.trim().slice(0, 240) || `exit-${run.code}`,
+        timeout: false,
+        synthesized: true,
+      }
+    }
+    return {
+      ok: true,
+      backend: player,
+      code: 0,
+      error: '',
+      timeout: false,
+      synthesized: true,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      backend: player,
+      code: null,
+      error: String(err?.message || err || 'preview-sound-failed'),
+      timeout: false,
+      synthesized: false,
+    }
+  } finally {
+    if (wrote) {
+      try {
+        unlinkSync(wavPath)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+function parseSpdVoices(stdout) {
+  const voices = []
+  const seen = new Set()
+  for (const raw of String(stdout || '').split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line) continue
+    if (/^(name|language|voices?|available)\b/i.test(line)) continue
+    if (/^[-=]+$/.test(line)) continue
+    let lang = ''
+    let name = ''
+    const parenMatch = /^(.*?)\s*\(([A-Za-z]{2,3}(?:-[A-Za-z]{2,4})?)\)\s*$/.exec(line)
+    if (parenMatch) {
+      name = parenMatch[1].trim()
+      lang = parenMatch[2]
+      const tokens = name.split(/\s+/)
+      if (tokens.length > 1 && LANG_RE.test(tokens[0]) && name.startsWith(`${tokens[0]} `)) {
+        name = tokens.slice(1).join(' ').trim()
+      }
+    } else {
+      const tokens = line.split(/\s+/)
+      const first = tokens[0] || ''
+      if (LANG_RE.test(first)) {
+        lang = first
+        name = tokens.slice(1).join(' ').trim()
+      } else if (tokens.length > 1 && LANG_RE.test(tokens[tokens.length - 1])) {
+        lang = tokens[tokens.length - 1]
+        name = tokens.slice(0, -1).join(' ').trim()
+      } else {
+        continue
+      }
+    }
+    if (!lang || !name) continue
+    const key = `${lang}\u0000${name}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    voices.push({ name: name.slice(0, 200), lang: lang.slice(0, 16) })
+  }
+  return voices
+}
+
+function parseEspeakVoices(stdout) {
+  const voices = []
+  const seen = new Set()
+  for (const raw of String(stdout || '').split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line) continue
+    // Table rows start with a numeric priority then language, gender/age, voice name...
+    const m = /^\d+\s+(\S+)\s+(\S+)\s+(.+)$/.exec(line)
+    if (!m) continue
+    const lang = m[1]
+    if (!LANG_RE.test(lang)) continue
+    const rest = m[3].trim()
+    const parts = rest.split(/\s{2,}/)
+    let name = (parts[0] || '').trim()
+    if (!name) {
+      const tokens = rest.split(/\s+/)
+      name = tokens[0] || ''
+    }
+    if (!name) continue
+    const key = `${lang}\u0000${name}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    voices.push({ name: name.slice(0, 200), lang: lang.slice(0, 16) })
+  }
+  return voices
+}
+
+/**
+ * List installed TTS voices via spd-say -L / espeak-ng --voices / espeak --voices.
+ * Bounded timeout; never throws; returns structured `{ ok, backend, voices:[{name,lang}], error }`.
+ */
+export async function listLinuxVoices({
+  env = process.env,
+  spawnFn,
+  whichFn,
+  timeoutMs = 5000,
+} = {}) {
+  try {
+    const safeEnv = env && typeof env === 'object' ? env : {}
+    const backend = findBackend(TTS_BACKENDS, whichFn, safeEnv)
+    if (backend === 'none') {
+      return { ok: false, unsupported: true, backend: 'none', voices: [], error: 'linux-tts-unavailable' }
+    }
+    const args = backend === 'spd-say' ? ['-L'] : ['--voices']
+    const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
+    const run = await runChild(doSpawn, backend, args, {
+      env: safeEnv,
+      timeoutMs: positiveTimeout(timeoutMs, 5000),
+    })
+    if (run.timeout) {
+      return { ok: false, backend, voices: [], error: 'timeout' }
+    }
+    if (run.error) {
+      return { ok: false, backend, voices: [], error: run.error }
+    }
+    if (run.code !== 0) {
+      return {
+        ok: false,
+        backend,
+        voices: [],
+        error: run.stderrTail.trim().slice(0, 240) || `exit-${run.code}`,
+      }
+    }
+    const voices =
+      backend === 'spd-say'
+        ? parseSpdVoices(run.stdout)
+        : parseEspeakVoices(run.stdout)
+    return { ok: true, backend, voices, error: '' }
+  } catch (err) {
+    return {
+      ok: false,
+      backend: 'none',
+      voices: [],
+      error: String(err?.message || err || 'linux-voices-failed'),
+    }
+  }
+}
+
+/**
+ * Pick a local audio file with zenity / kdialog / qarma (requires DISPLAY/WAYLAND_DISPLAY).
  * Never throws; headless environments fail fast without spawning anything.
  */
 export async function pickLinuxAudioFile({
@@ -819,7 +1774,7 @@ export async function pickLinuxAudioFile({
 
     const cleanPrompt = sanitizeStrictText(prompt) || 'Select an audio file'
     let args
-    if (backend === 'zenity') {
+    if (backend === 'zenity' || backend === 'qarma') {
       args = [
         '--file-selection',
         '--title',
@@ -837,9 +1792,10 @@ export async function pickLinuxAudioFile({
       args = [
         '--getopenfilename',
         safeHome,
-        `${PICKER_AUDIO_FILTER}|Audio files`,
         '--title',
         cleanPrompt,
+        '--filter',
+        `${PICKER_AUDIO_FILTER}|Audio files`,
       ]
     }
 
@@ -855,7 +1811,8 @@ export async function pickLinuxAudioFile({
       return { ok: false, cancelled: false, path: '', backend, error: run.error }
     }
     const chosen = String(run.stdout || '').trim()
-    const cancelCode = run.code === 1 || (backend === 'zenity' && run.code === 5)
+    const cancelCode =
+      run.code === 1 || ((backend === 'zenity' || backend === 'qarma') && run.code === 5)
     if (cancelCode && chosen === '') {
       return { ok: true, cancelled: true, path: '', backend }
     }
@@ -992,8 +1949,11 @@ export function createLinuxActionMonitor(options = {}) {
     getuidFn,
     ttlMs = 30 * 60 * 1000,
     maxTracked = 200,
-    restartDelayMs = 3000,
-    maxRestarts = 5,
+    restartDelayMs = 1000,
+    maxRestartDelayMs = 60000,
+    maxRestarts,
+    degradeAfterRestarts = 5,
+    killGraceMs = 3000,
     nowFn,
     logger,
   } = opts
@@ -1004,14 +1964,27 @@ export function createLinuxActionMonitor(options = {}) {
     Number.isFinite(Number(maxTracked)) && Number(maxTracked) >= 0
       ? Math.floor(Number(maxTracked))
       : 200
-  const restartDelay =
+  const baseRestartDelay =
     Number.isFinite(Number(restartDelayMs)) && Number(restartDelayMs) >= 0
       ? Number(restartDelayMs)
-      : 3000
+      : 1000
+  const maxRestartDelay =
+    Number.isFinite(Number(maxRestartDelayMs)) && Number(maxRestartDelayMs) >= 0
+      ? Number(maxRestartDelayMs)
+      : 60000
+  // No permanent death cap by default: steady bounded retry (1s -> 2s -> ... -> 60s).
   const restartCap =
-    Number.isFinite(Number(maxRestarts)) && Number(maxRestarts) >= 0
+    maxRestarts !== undefined && Number.isFinite(Number(maxRestarts)) && Number(maxRestarts) >= 0
       ? Math.floor(Number(maxRestarts))
+      : Infinity
+  const degradeAfter =
+    Number.isFinite(Number(degradeAfterRestarts)) && Number(degradeAfterRestarts) >= 0
+      ? Math.floor(Number(degradeAfterRestarts))
       : 5
+  const killGrace =
+    Number.isFinite(Number(killGraceMs)) && Number(killGraceMs) >= 0
+      ? Number(killGraceMs)
+      : 3000
 
   const tracked = new Map()
   let activeChild = null
@@ -1019,6 +1992,7 @@ export function createLinuxActionMonitor(options = {}) {
   let restarts = 0
   let lastError = null
   let restartTimer = null
+  let killTimer = null
 
   const log = (msg) => {
     if (typeof logger !== 'function') return
@@ -1059,16 +2033,25 @@ export function createLinuxActionMonitor(options = {}) {
   const handleAction = (signal) => {
     const at = readNow()
     pruneExpired(at)
+    // Consume structured action payload (if any) even for untracked ids to avoid leaks.
+    const action = takeLinuxNotificationAction(signal.id, signal.actionKey)
     const entry = tracked.get(signal.id)
     if (!entry) return
     if (at - entry.at > ttl) {
       tracked.delete(signal.id)
+      pruneLinuxNotificationActions(signal.id)
       return
     }
     tracked.delete(signal.id)
     invokeCallback(
       onAction,
-      { id: signal.id, actionKey: signal.actionKey, meta: entry.meta },
+      {
+        id: signal.id,
+        notificationId: signal.id,
+        actionKey: signal.actionKey,
+        action: action || null,
+        meta: entry.meta,
+      },
       'onAction',
     )
   }
@@ -1076,6 +2059,8 @@ export function createLinuxActionMonitor(options = {}) {
   const handleClosed = (signal) => {
     const at = readNow()
     pruneExpired(at)
+    // Always prune stale action maps on close (even when the id was not tracked).
+    pruneLinuxNotificationActions(signal.id)
     const entry = tracked.get(signal.id)
     if (!entry) return
     if (at - entry.at > ttl) {
@@ -1085,27 +2070,43 @@ export function createLinuxActionMonitor(options = {}) {
     tracked.delete(signal.id)
     invokeCallback(
       onClose,
-      { id: signal.id, reason: signal.reason, meta: entry.meta },
+      {
+        id: signal.id,
+        notificationId: signal.id,
+        reason: signal.reason,
+        meta: entry.meta,
+      },
       'onClose',
     )
   }
 
   const currentEnv = () => (env && typeof env === 'object' ? env : {})
 
+  const nextBackoffMs = (attempt) => {
+    const exponent = Math.max(0, Math.min(20, attempt - 1))
+    const raw = baseRestartDelay * Math.pow(2, exponent)
+    if (!Number.isFinite(raw)) return maxRestartDelay
+    return Math.min(maxRestartDelay, raw)
+  }
+
   const scheduleRestart = () => {
     if (stopped) return
     if (restarts >= restartCap) return
     restarts += 1
+    if (restarts === degradeAfter) {
+      log(`linux action monitor degraded after ${restarts} restarts; retrying with bounded backoff`)
+    }
     if (restartTimer) {
       clearTimeout(restartTimer)
       restartTimer = null
     }
+    const delay = nextBackoffMs(restarts)
     restartTimer = setTimeout(() => {
       restartTimer = null
       if (stopped) return
       const res = spawnMonitor()
       if (!res.ok) scheduleRestart()
-    }, restartDelay)
+    }, delay)
     try {
       restartTimer.unref?.()
     } catch {
@@ -1273,6 +2274,7 @@ export function createLinuxActionMonitor(options = {}) {
     }
     stopped = false
     restarts = 0
+    lastError = null
     const safeEnv = currentEnv()
     const info = detectLinuxEnv({ env: safeEnv, whichFn, fsExistsFn, getuidFn })
     if (!info.hasSessionBus) return { ok: false, started: false, reason: 'no-session-bus' }
@@ -1290,16 +2292,52 @@ export function createLinuxActionMonitor(options = {}) {
       clearTimeout(restartTimer)
       restartTimer = null
     }
+    if (killTimer) {
+      clearTimeout(killTimer)
+      killTimer = null
+    }
     const child = activeChild
     activeChild = null
     if (child) {
+      let exited = false
+      const markExited = () => {
+        exited = true
+        if (killTimer) {
+          clearTimeout(killTimer)
+          killTimer = null
+        }
+      }
+      try {
+        if (typeof child.once === 'function') {
+          child.once('close', markExited)
+          child.once('exit', markExited)
+        }
+      } catch {
+        /* ignore */
+      }
       try {
         child.kill('SIGTERM')
       } catch {
         /* ignore */
       }
+      // Escalate to SIGKILL after the grace period if the child refuses to die.
+      killTimer = setTimeout(() => {
+        killTimer = null
+        if (exited) return
+        try {
+          if (typeof child.kill === 'function') child.kill('SIGKILL')
+        } catch {
+          /* ignore */
+        }
+      }, killGrace)
+      try {
+        killTimer.unref?.()
+      } catch {
+        /* ignore */
+      }
     }
     tracked.clear()
+    clearAllNotificationActions()
   }
 
   const track = (notificationId, meta) => {
@@ -1322,86 +2360,198 @@ export function createLinuxActionMonitor(options = {}) {
     trackedCount: tracked.size,
     restarts,
     lastError,
+    degraded: Boolean(!stopped && restarts >= degradeAfter),
   })
 
   return { start, stop, track, status }
 }
 
+function parseStrictBool(out) {
+  const v = String(out || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .toLowerCase()
+  if (v === 'true') return true
+  if (v === 'false') return false
+  return null
+}
+
+function parseGsettingsInvertedBool(out) {
+  // show-banners=false / display-notifications=false means DND is active.
+  const v = parseStrictBool(out)
+  if (v === null) return null
+  return !v
+}
+
+function parseGvariantBool(out) {
+  const lower = String(out || '').toLowerCase()
+  if (/\btrue\b/.test(lower)) return true
+  if (/\bfalse\b/.test(lower)) return false
+  return null
+}
+
+function parseMakoMode(out) {
+  const v = String(out || '').toLowerCase()
+  if (/\bdo-not-disturb\b/.test(v)) return true
+  if (/\bdefault\b/.test(v)) return false
+  return null
+}
+
 /**
- * Probe Linux DND state. Strictly fail-open: unknown -> { ok:false, active:null }.
+ * Probe Linux DND state across desktops, in priority order:
+ * freedesktop/KDE Inhibited -> GNOME/Ubuntu gsettings (never Cinnamon) ->
+ * Cinnamon gsettings -> Dunst -> SwayNC -> XFCE -> Mako.
+ * First definitive boolean wins; all errors/timeouts fail open with active:null.
  */
-export async function probeLinuxDnd({ env = process.env, spawnFn, whichFn, timeoutMs = 3000 } = {}) {
+export async function probeLinuxDnd({
+  env = process.env,
+  spawnFn,
+  whichFn,
+  runnerFn,
+  timeoutMs = 3000,
+} = {}) {
   const at = Date.now()
-  const fail = (source, error) => ({ ok: false, active: null, source, error, at })
+  const fail = (source, error) => {
+    lastDndProbe = { active: null, source: source || 'none' }
+    return { ok: false, active: null, source, error, at }
+  }
 
   try {
     const safeEnv = env && typeof env === 'object' ? env : {}
     const info = detectLinuxEnv({ env: safeEnv, whichFn })
-    const source = info.dndSource
-    if (!source || source === 'none') return fail('none', 'no-dnd-source')
+    const desktop = info.desktop || ''
+    const isCinnamon = CINNAMON_DESKTOP_RE.test(desktop)
+    const isGnomeLike = !isCinnamon && GNOME_DESKTOP_RE.test(desktop)
+    const hasBin = typeof whichFn === 'function' ? whichFn : defaultWhich(safeEnv)
+    const binCache = new Map()
+    const has = (name) => {
+      if (!binCache.has(name)) binCache.set(name, safeHas(hasBin, name))
+      return binCache.get(name)
+    }
 
-    const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
     const limitMs = positiveTimeout(timeoutMs, 3000)
+    const probes = []
 
-    let command
-    let args
-    if (source === 'gsettings') {
-      command = 'gsettings'
-      args = ['get', 'org.gnome.desktop.notifications', 'show-banners']
-    } else if (source === 'dunstctl') {
-      command = 'dunstctl'
-      args = ['is-paused']
-    } else if (source === 'kde-gdbus') {
-      command = 'gdbus'
-      args = [
-        'call',
-        '--session',
-        '--dest',
-        'org.freedesktop.Notifications',
-        '--object-path',
-        '/org/freedesktop/Notifications',
-        '--method',
-        'org.freedesktop.DBus.Properties.Get',
-        'org.freedesktop.Notifications',
-        'Inhibited',
-      ]
-    } else {
-      return fail(source, 'unknown-dnd-source')
+    // 1) Freedesktop / KDE org.freedesktop.Notifications.Inhibited (where exposed)
+    if (has('gdbus')) {
+      probes.push({
+        source: 'kde-gdbus',
+        command: 'gdbus',
+        args: [
+          'call',
+          '--session',
+          '--dest',
+          'org.freedesktop.Notifications',
+          '--object-path',
+          '/org/freedesktop/Notifications',
+          '--method',
+          'org.freedesktop.DBus.Properties.Get',
+          'org.freedesktop.Notifications',
+          'Inhibited',
+        ],
+        parse: parseGvariantBool,
+      })
+    }
+    // 2) GNOME / Ubuntu gsettings — strictly NOT when desktop is Cinnamon
+    if (isGnomeLike && has('gsettings')) {
+      probes.push({
+        source: 'gsettings',
+        command: 'gsettings',
+        args: ['get', 'org.gnome.desktop.notifications', 'show-banners'],
+        parse: parseGsettingsInvertedBool,
+      })
+    }
+    // 3) Cinnamon gsettings (never grouped as GNOME)
+    if (isCinnamon && has('gsettings')) {
+      probes.push({
+        source: 'cinnamon-gsettings',
+        command: 'gsettings',
+        args: ['get', 'org.cinnamon.desktop.notifications', 'display-notifications'],
+        parse: parseGsettingsInvertedBool,
+      })
+    }
+    // 4) Dunst
+    if (has('dunstctl')) {
+      probes.push({
+        source: 'dunstctl',
+        command: 'dunstctl',
+        args: ['is-paused'],
+        parse: parseStrictBool,
+      })
+    }
+    // 5) SwayNC
+    if (has('swaync-client')) {
+      probes.push({
+        source: 'swaync',
+        command: 'swaync-client',
+        args: ['-D'],
+        parse: parseStrictBool,
+      })
+    }
+    // 6) XFCE
+    if (has('xfconf-query')) {
+      probes.push({
+        source: 'xfconf',
+        command: 'xfconf-query',
+        args: ['-c', 'xfce4-notifyd', '-p', '/do-not-disturb'],
+        parse: parseStrictBool,
+      })
+    }
+    // 7) Mako
+    if (has('makoctl')) {
+      probes.push({
+        source: 'mako',
+        command: 'makoctl',
+        args: ['mode'],
+        parse: parseMakoMode,
+      })
     }
 
-    const run = await runChild(doSpawn, command, args, { env: safeEnv, timeoutMs: limitMs })
-    if (run.timeout) return fail(source, 'timeout')
-    if (run.error) return fail(source, run.error)
-    if (run.code !== 0) {
-      return fail(source, run.stderrTail.trim().slice(0, 240) || `exit-${run.code}`)
-    }
+    if (probes.length === 0) return fail('none', 'no-dnd-source')
 
-    const out = String(run.stdout || '').trim()
-    if (source === 'gsettings') {
-      const v = out.replace(/^['"]|['"]$/g, '').toLowerCase()
-      if (v === 'false') return { ok: true, active: true, source, error: null, at }
-      if (v === 'true') return { ok: true, active: false, source, error: null, at }
-      return fail(source, 'unparseable-output')
+    let lastSource = probes[0].source
+    let lastError = 'no-dnd-source'
+    for (const probe of probes) {
+      lastSource = probe.source
+      const run = await runInjectedCommand({
+        runnerFn,
+        spawnFn,
+        command: probe.command,
+        args: probe.args,
+        env: safeEnv,
+        timeoutMs: limitMs,
+      })
+      if (run.timeout) {
+        lastError = 'timeout'
+        continue
+      }
+      if (run.error) {
+        lastError = run.error
+        continue
+      }
+      if (run.code !== 0) {
+        lastError = run.stderrTail.trim().slice(0, 240) || `exit-${run.code}`
+        continue
+      }
+      const parsed = probe.parse(String(run.stdout || '').trim())
+      if (parsed === true || parsed === false) {
+        lastDndProbe = { active: parsed, source: probe.source }
+        return { ok: true, active: parsed, source: probe.source, error: null, at }
+      }
+      lastError = 'unparseable-output'
     }
-    if (source === 'dunstctl') {
-      const v = out.toLowerCase()
-      if (v === 'true') return { ok: true, active: true, source, error: null, at }
-      if (v === 'false') return { ok: true, active: false, source, error: null, at }
-      return fail(source, 'unparseable-output')
-    }
-    // kde-gdbus: standard variant output like `(<true>,)` or `(true,)`
-    const lower = out.toLowerCase()
-    if (/\btrue\b/.test(lower)) return { ok: true, active: true, source, error: null, at }
-    if (/\bfalse\b/.test(lower)) return { ok: true, active: false, source, error: null, at }
-    return fail(source, 'unparseable-output')
+    return fail(lastSource, lastError)
   } catch (err) {
     return { ok: false, active: null, source: 'none', error: String(err?.message || err), at }
   }
 }
 
 /**
- * Clear LRU replaces_id cache (and any future caches) for clean unit tests.
+ * Clear LRU replaces_id cache, capability cache, DND cache and action maps for clean unit tests.
  */
 export function resetLinuxNotifyState() {
   replacesIdCache.clear()
+  notificationActionMaps.clear()
+  capabilitiesCache = null
+  lastDndProbe = null
 }

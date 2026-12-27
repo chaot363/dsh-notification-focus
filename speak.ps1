@@ -12,8 +12,12 @@
 # -ListCulture prints "Name|culture" per line (for example Microsoft Huihui|zh-CN) and never speaks.
 # No network, no credential reads, no URL execution, no registry writes, no popups.
 # Text never comes from the command line: environment variables are the only input channel.
+# Optional -Rate sets System.Speech SpeechSynthesizer.Rate, clamped to [-10, 10], default 0.
+# Host mapping contract for the float setting ttsRate (0.5..2.0): the Host maps it to this
+# integer -10..10 range with 1.0 -> 0, 0.5 -> -5, 2.0 -> +5 (values are clamped by this
+# script too, so out-of-range input can never throw or distort playback).
 # Exit codes: 0 = spoken / empty text / listed, 3 = speech engine error.
-param([switch]$List, [switch]$ListCulture)
+param([switch]$List, [switch]$ListCulture, [int]$Rate = 0)
 
 $ErrorActionPreference = 'Stop'
 # Voice names/cultures can be non-ASCII; keep stdout UTF-8 so the Host reads them intact.
@@ -64,6 +68,12 @@ try {
     # Unknown voice: ignore it silently and keep the system default.
     if ($found) { $synth.SelectVoice($voice) }
   }
+
+  # Clamp rate to the System.Speech valid range [-10, 10]; default 0 is normal speed.
+  $effRate = $Rate
+  if ($effRate -lt -10) { $effRate = -10 }
+  if ($effRate -gt 10) { $effRate = 10 }
+  $synth.Rate = $effRate
 
   $synth.Speak($text)
   $synth.Dispose()

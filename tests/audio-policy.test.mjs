@@ -88,20 +88,21 @@ test('TTS 音色门控（P2 i18n）：假 culture 音色列表注入，无匹配
   assert.deepEqual(resolveTtsVoice({ voices: ['Microsoft Huihui', 'Microsoft David'], locale: 'ja' }), { voice: '', speak: true })
   // 接线守卫：宿主确实走了门控（缓存 culture 列表 + 跳过诊断），且仍先过 plan 单点决策
   const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  const deliv = readFileSync(resolve(here, '..', 'delivery.js'), 'utf8').replace(/\r\n/g, '\n')
   assert.ok(src.includes("runSpeakList('-ListCulture')"), '文化列表必须走 -ListCulture')
   assert.ok(src.includes('listInstalledVoicesWithCulture'), '文化列表须缓存复用')
-  assert.ok(src.includes('resolveTtsVoice({ voices: installedVoices, locale: effectiveLanguage })'), '投递路径须按生效语言门控')
-  assert.ok(src.includes('tts gate: skip'), '门控跳过须有诊断留痕')
+  assert.ok(deliv.includes('h.resolveTtsVoice({ voices: installedVoices, locale: h.effectiveLanguage })'), '投递路径须按生效语言门控')
+  assert.ok(deliv.includes('tts gate: skip'), '门控跳过须有诊断留痕')
 })
 
 test('接线守卫: spawnExternalAudio 由 planExternalAudio 单点决策，且 TTS 优先有诊断留痕', () => {
-  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
-  assert.ok(src.includes('const policy = planExternalAudio({'), '策略必须由纯函数决定')
-  assert.ok(src.includes("actionDiag('custom audio suppressed: tts enabled')"), '让位时要写诊断')
+  const src = readFileSync(resolve(here, '..', 'delivery.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes('const policy = h.planExternalAudio({'), '策略必须由纯函数决定')
+  assert.ok(src.includes("h.actionDiag('custom audio suppressed: tts enabled')"), '让位时要写诊断')
   assert.ok(src.includes('if (policy.playFile) {'), 'playFile 必须先进策略分支')
-  assert.ok(src.includes('existsSync(PLAY_FILE_SCRIPT)'), '脚本存在性仍要查（TOCTOU 时走 notifyFail）')
+  assert.ok(src.includes('existsSync(h.PLAY_FILE_SCRIPT)'), '脚本存在性仍要查（TOCTOU 时走 notifyFail）')
   assert.ok(src.includes('if (policy.speak) {'), 'speak 必须先进策略分支')
-  assert.ok(src.includes('existsSync(SPEAK_SCRIPT)'), 'TTS 脚本存在性仍要查')
+  assert.ok(src.includes('existsSync(h.SPEAK_SCRIPT)'), 'TTS 脚本存在性仍要查')
   // 旧行为：两路各自无条件 push（jobs 里两次 push 互不感知）—— 必须已被策略收口
   assert.ok(!src.includes('if (opts.audioFile && typeof opts.audioFile === \'string\''),
     '旧的"有文件就 spawn 文件"分支必须消失')
@@ -140,8 +141,9 @@ test('validatePlayableFile: 真实文件 + 魔数校验（C1 第 2 轮 F2）', (
 })
 
 test('接线守卫: 音频校验门 + 旁路失败用默认音重投（F2 回退）', () => {
-  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
-  assert.ok(src.includes('await validatePlayableFileAsync(effectivePath)'), 'canPlayFile 必须走异步文件校验（死网盘不冻事件循环），旧同步单检必须消失')
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n') + '\n' +
+    readFileSync(resolve(here, '..', 'delivery.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(src.includes('await h.validatePlayableFileAsync(effectivePath)'), 'canPlayFile 必须走异步文件校验（死网盘不冻事件循环），旧同步单检必须消失')
   assert.ok(src.includes('...(canPlayFile ? { audioFile: effectivePath } : {})'), '校验不过不把路径交给播放脚本')
   assert.ok(src.includes('fallbackAudio: selectedSound'), 'toast 静音时必须带默认音回退项')
   assert.ok(src.includes('redelivering toast with default sound'), '旁路失败重投必须有诊断留痕')
@@ -151,7 +153,8 @@ test('接线守卫: 音频校验门 + 旁路失败用默认音重投（F2 回退
 })
 
 test('接线守卫: 旁路音频在 toast 结果之后启动，重投前复核现场且不覆盖 failStreak', () => {
-  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n') + '\n' +
+    readFileSync(resolve(here, '..', 'delivery.js'), 'utf8').replace(/\r\n/g, '\n')
   const iAwaitToast = src.indexOf('const result = await toastLimiter.run(() => runToastScript(TOAST_SCRIPT, env))')
   const iAudio = src.indexOf('spawnExternalAudio(opts, (why)')
   assert.ok(iAwaitToast > 0 && iAudio > iAwaitToast, '必须先等 toast 结果再触发旁路音频（Windows 明确拒发时不外放）')
@@ -213,12 +216,13 @@ test('Tier-1 审计行：formatAuditLine 只记种类/会话/结果结论，空�
   assert.ok(!dirty.includes('\n'), '审计行必须是单行')
   assert.ok(dirty.includes('sid=abc'), dirty)
   assert.ok(formatAuditLine({}).includes('kind=-'), '缺省字段不抛错')
-  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8')
-  assert.ok(src.includes("auditSuppressed(formatted.kind, sid, 'muted-session')"), '按会话免打扰必须留审计行（窗内去重）')
-  assert.ok(src.includes("auditSuppressed(formatted.kind, sid, 'type-filtered')"), '类型过滤必须留审计行（窗内去重）')
-  assert.ok(src.includes("auditSuppressed(formatted.kind, sid, 'cooldown-suppressed'"), '重复出错冷却拦截必须留审计行（窗内去重）')
-  assert.ok(src.includes("auditSuppressed(formatted.kind, sid, 'rate-fused'"), '速率保险丝拦截必须留审计行（窗内去重）')
-  assert.ok(src.includes("auditSuppressed(formatted.kind, sid, 'storm-limited'"), '风暴上限拦截必须留审计行（窗内去重）')
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8') + '\n' +
+    readFileSync(resolve(here, '..', 'delivery.js'), 'utf8')
+  assert.ok(src.includes("h.auditSuppressed(formatted.kind, sid, 'muted-session')"), '按会话免打扰必须留审计行（窗内去重）')
+  assert.ok(src.includes("h.auditSuppressed(formatted.kind, sid, 'type-filtered')"), '类型过滤必须留审计行（窗内去重）')
+  assert.ok(src.includes("h.auditSuppressed(formatted.kind, sid, 'cooldown-suppressed'"), '重复出错冷却拦截必须留审计行（窗内去重）')
+  assert.ok(src.includes("h.auditSuppressed(formatted.kind, sid, 'rate-fused'"), '速率保险丝拦截必须留审计行（窗内去重）')
+  assert.ok(src.includes("h.auditSuppressed(formatted.kind, sid, 'storm-limited'"), '风暴上限拦截必须留审计行（窗内去重）')
   assert.ok(src.includes("'suppressed x' + entry.count + ' in prior 60s window'"), '窗过期汇总行必须带被吞条数')
   assert.ok(src.includes("deliverResult?.ok ? 'delivered'"), '投递结果必须留审计行')
 })

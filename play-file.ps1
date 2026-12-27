@@ -11,6 +11,12 @@
 # Why ASCII-only: PowerShell 5.1 decodes a BOM-less script as GBK, so any non-ASCII byte here
 # would corrupt the lines after it. Keeping this file plain ASCII removes the BOM requirement.
 #
+# 0.7.3: added .ogg/.opus to the whitelist. Windows MediaPlayer needs an installed Ogg/Opus
+# codec for them; when open/decode fails we emit a structured stderr reason containing
+# UNSUPPORTED_CODEC_OR_DECODE_FAILED and exit 3 (never hang, never silent exit 0).
+# Also switched PlaybackState checks to PlaybackSession.PlaybackState: $player.PlaybackState
+# projects as null under PowerShell 5.1 and made every non-wav playback fail.
+#
 # Exit codes: 0 = played, 2 = invalid path, 3 = playback failed.
 param(
   [double]$Volume = 1.0
@@ -20,6 +26,17 @@ $ErrorActionPreference = 'Stop'
 
 $path = $env:DSH_NOTIFICATION_AUDIO_FILE
 $ext = ''
+$isOggExt = $false
+
+function Write-PlayError([string]$code, [string]$detail) {
+  try {
+    if ($isOggExt) {
+      [Console]::Error.WriteLine('play-file: UNSUPPORTED_CODEC_OR_DECODE_FAILED: ' + $code + ': ' + $detail)
+    } else {
+      [Console]::Error.WriteLine('play-file: ' + $code + ': ' + $detail)
+    }
+  } catch { }
+}
 
 try {
   if ([string]::IsNullOrEmpty($path)) { exit 2 }
@@ -31,8 +48,9 @@ try {
   if ($path -match '[\x00-\x1f\x7f\x22\x27]') { exit 2 }
 
   $ext = [System.IO.Path]::GetExtension($path).ToLowerInvariant()
-  $allowed = @('.wav', '.mp3', '.m4a', '.wma', '.aac', '.flac')
+  $allowed = @('.wav', '.mp3', '.m4a', '.wma', '.aac', '.flac', '.ogg', '.opus')
   if ($allowed -notcontains $ext) { exit 2 }
+  $isOggExt = ($ext -eq '.ogg' -or $ext -eq '.opus')
 
   if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { exit 2 }
   $item = Get-Item -LiteralPath $path -ErrorAction Stop
@@ -50,9 +68,21 @@ try {
   if ([double]::IsNaN($vol) -or [double]::IsInfinity($vol)) { $vol = 1.0 }
   $vol = [Math]::Max(0.0, [Math]::Min(1.0, $vol))
   try { $player.Volume = $vol } catch { }
+  $script:PlayMediaFailed = ''
+  $mediaFailedHandler = $null
+  try {
+    # Best-effort WinRT MediaFailed subscription (PS 5.1 cannot Register-ObjectEvent on WinRT
+    # events). The polling loop below still detects open/decode failures via session state.
+    $mediaFailedHandler = [Windows.Foundation.TypedEventHandler[Windows.Media.Playback.MediaPlayer, Windows.Media.Playback.MediaPlayerFailedEventArgs]]{
+      param($sender, $args)
+      $script:PlayMediaFailed = [string]$args.ErrorMessage
+    }
+    $player.add_MediaFailed($mediaFailedHandler)
+  } catch { $mediaFailedHandler = $null }
   # Uri parsing would treat # as fragment and %xx as escapes; escape both first.
   $escaped = $path.Replace('%', '%25').Replace('#', '%23')
   $player.Source = [Windows.Media.Core.MediaSource]::CreateFromUri((New-Object System.Uri($escaped)))
+  $session = $player.PlaybackSession
   $player.Play()
   # Deadcorner fix: never report success without real playback. WinRT open/decode
   # failures do not throw - the state falls back without reaching Playing.
@@ -65,16 +95,23 @@ try {
   $firstSeen = [DateTime]::UtcNow
   $deadline = $firstSeen.AddSeconds(25)
   while ([DateTime]::UtcNow -lt $deadline) {
-    $stateName = $player.PlaybackState.ToString()
+    $stateName = ''
+    try { $stateName = [string]$session.PlaybackState } catch { }
     try { if ($player.PlaybackSession.Position.Ticks -gt 0) { $sawPlaying = $true } } catch { }
     if ($stateName -eq 'Playing') { $sawPlaying = $true }
     elseif ($sawPlaying -and ($stateName -eq 'Paused' -or $stateName -eq 'None')) { break }
+    elseif ($sawPlaying -and $stateName -eq 'Ended') { break }
     elseif (-not $sawPlaying -and $stateName -eq 'None' -and ([DateTime]::UtcNow - $firstSeen).TotalSeconds -gt 2) { break }
+    elseif (-not $sawPlaying -and ([DateTime]::UtcNow - $firstSeen).TotalSeconds -gt 4) { break }
+    if ($script:PlayMediaFailed) { break }
     Start-Sleep -Milliseconds 50
   }
+  try { if ($player -and $mediaFailedHandler) { $player.remove_MediaFailed($mediaFailedHandler) } } catch { }
   try { $player.Dispose() } catch { }
   if ($sawPlaying) { exit 0 }
-  throw 'playback never started'
+  $why = 'playback never started'
+  if ($script:PlayMediaFailed) { $why = 'MediaFailed: ' + [string]$script:PlayMediaFailed }
+  throw $why
 } catch {
   # WinRT projections are missing on some systems; .wav has a managed fallback.
   if ($ext -eq '.wav') {
@@ -84,8 +121,12 @@ try {
       $sound.Dispose()
       exit 0
     } catch {
+      Write-PlayError 'WAV_PLAYBACK_FAILED' ([string]$_.Exception.Message)
       exit 3
     }
   }
+  $msg = [string]$_.Exception.Message
+  if (-not $msg) { $msg = 'playback failed' }
+  Write-PlayError 'PLAYBACK_FAILED' $msg
   exit 3
 }

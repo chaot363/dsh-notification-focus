@@ -47,7 +47,7 @@ jobs:
 
       - name: Install Linux native notification tools
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y dbus libnotify-bin libglib2.0-bin
+        run: sudo apt-get update && sudo apt-get install -y dbus libnotify-bin libglib2.0-bin python3-gi gir1.2-glib-2.0
 
       - name: Run full test suite (Windows)
         if: runner.os == 'Windows'
@@ -125,12 +125,381 @@ jobs:
           process.exit(res.status === null ? 1 : res.status)
           NODE
 
-      - name: Run macOS native module tests (incl. live macOS smoke test)
+      - name: Run headless Linux D-Bus E2E
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 5
+        run: dbus-run-session -- env DSH_LINUX_DBUS_E2E=1 DSH_NOTIFICATION_NO_TOAST=1 node --test tests/linux-dbus-e2e.test.mjs
+
+      - name: Run macOS native module tests and Apple Silicon read-only live smoke
         if: runner.os == 'macOS'
+        shell: bash
         env:
           DSH_NOTIFICATION_NO_TOAST: '1'
-        run: node --test tests/macos-notify.test.mjs
+        run: |
+          node --test tests/macos-notify.test.mjs
+          node <<'NODE'
+          'use strict'
+          ;(async () => {
+            const assert = require('node:assert/strict')
+            const path = require('node:path')
+            const { pathToFileURL } = require('node:url')
+            const mod = await import(pathToFileURL(path.resolve('macos-notify.js')).href)
+
+            // Read-only live probes only: no deliver/play/pick calls -> no TCC prompts.
+            const caps = await mod.probeMacosCapabilities({ timeoutMs: 3000 })
+            assert.ok(caps && typeof caps === 'object', 'probeMacosCapabilities must return a structured object')
+            assert.ok(['terminal-notifier', 'osascript', 'none'].includes(caps.backend), 'unexpected backend: ' + caps.backend)
+            assert.ok(['terminal-notifier', 'osascript-no-click', 'none'].includes(caps.clickCapability), 'unexpected clickCapability: ' + caps.clickCapability)
+            for (const key of ['hasTerminalNotifier', 'hasOsascript', 'hasAfplay', 'hasSay']) {
+              assert.equal(typeof caps[key], 'boolean', key + ' must be boolean')
+            }
+            assert.ok(caps.dndStatus && typeof caps.dndStatus === 'object', 'dndStatus must be an object')
+            assert.ok(caps.dndStatus.active === null || typeof caps.dndStatus.active === 'boolean', 'dndStatus.active must be null or boolean')
+            assert.equal(typeof caps.dndStatus.source, 'string')
+            assert.ok(caps.dndUnknownReason === null || typeof caps.dndUnknownReason === 'string')
+
+            const dnd = await mod.probeMacosDnd({ timeoutMs: 3000 })
+            assert.ok(dnd && typeof dnd === 'object', 'probeMacosDnd must return a structured object')
+            assert.ok(dnd.active === null || typeof dnd.active === 'boolean', 'probeMacosDnd active must be fail-open null or boolean')
+            assert.equal(typeof dnd.ok, 'boolean')
+            assert.equal(typeof dnd.unknown, 'boolean')
+            assert.equal(typeof dnd.source, 'string')
+            assert.ok(dnd.reason === null || typeof dnd.reason === 'string')
+            assert.ok(dnd.dndUnknownReason === null || typeof dnd.dndUnknownReason === 'string')
+            assert.equal(typeof dnd.at, 'number')
+
+            const voices = await mod.listMacosVoices({ timeoutMs: 5000 })
+            assert.ok(voices && typeof voices === 'object', 'listMacosVoices must return a structured object')
+            assert.ok(Array.isArray(voices.voices), 'listMacosVoices.voices must be an array')
+            assert.equal(typeof voices.ok, 'boolean')
+            assert.equal(typeof voices.backend, 'string')
+            assert.equal(typeof voices.error, 'string')
+            if (!voices.ok) throw new Error('listMacosVoices failed: ' + voices.error)
+            assert.ok(voices.voices.length > 0, 'expected at least one installed say voice')
+            for (const voice of voices.voices.slice(0, 3)) {
+              assert.equal(typeof voice.name, 'string')
+              assert.equal(typeof voice.lang, 'string')
+            }
+
+            const front = await mod.probeMacosFrontmost({ timeoutMs: 2000 })
+            assert.ok(front && typeof front === 'object', 'probeMacosFrontmost must return a structured object')
+            assert.ok(front.isDshFront === null || typeof front.isDshFront === 'boolean', 'isDshFront must be null or boolean')
+            if (front.isDshFront !== null) {
+              assert.equal(typeof front.appName, 'string', 'appName must be a string when isDshFront is known')
+            } else {
+              assert.equal(typeof front.reason, 'string', 'reason must be a string when isDshFront is null')
+            }
+
+            console.log('macOS read-only live smoke PASS:', JSON.stringify({
+              arch: process.arch,
+              backend: caps.backend,
+              dndActive: dnd.active,
+              dndReason: dnd.reason,
+              voices: voices.voices.length,
+              frontmost: front.isDshFront,
+              frontmostReason: front.reason || null,
+            }))
+          })().catch((err) => {
+            console.error('macOS read-only live smoke FAIL:', err && err.stack ? err.stack : err)
+            process.exit(1)
+          })
+          NODE
 
       - name: Verify package.json and required files
         run: |
           node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));for(const f of ['package.json','index.js','client.js','channel.js','linux-notify.js','macos-notify.js','cordis.patch.yml','README.md','LICENSE','THIRD_PARTY_NOTICES.md','assets','tests']){if(!fs.existsSync(f))throw new Error('missing required file: '+f)}if(pkg.name!=='dsh-notification-focus')throw new Error('unexpected package name: '+pkg.name);if(!pkg.version)throw new Error('missing version');if(pkg.os)throw new Error('unexpected os restriction: '+JSON.stringify(pkg.os));console.log('package.json ok:',pkg.name+'@'+pkg.version)"
+
+  verify-contract:
+    name: Verify plugin contract (public mirror)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify files manifest, six-language symmetry, CSS redlines and .ps1 BOM policy
+        shell: bash
+        run: |
+          node <<'NODE'
+          'use strict'
+          ;(async () => {
+            const fs = require('node:fs')
+            const path = require('node:path')
+            const { pathToFileURL } = require('node:url')
+
+            const ROOT = process.cwd()
+            const LOCALES = ['zh', 'en', 'zh-Hant', 'ja', 'ru', 'ko']
+            const PACK_LOCALES = ['zh-Hant', 'ja', 'ru', 'ko']
+            const EXPECTED_TOKENS = [
+              '--dsw-alias-bg-base',
+              '--dsw-alias-bg-layer-2',
+              '--dsw-alias-bg-layer-3',
+              '--dsw-alias-bg-skeleton',
+              '--dsw-alias-border-l2',
+              '--dsw-alias-border-l3',
+              '--dsw-alias-border-l4',
+              '--dsw-alias-interactive-bg-hover',
+              '--dsw-alias-label-primary',
+              '--dsw-alias-label-primary-foreground',
+              '--dsw-alias-label-secondary',
+              '--dsw-alias-label-tertiary',
+              '--dsw-alias-state-business-primary',
+              '--dsw-alias-state-error-primary',
+              '--dsw-alias-state-success-primary',
+              '--dsw-alias-state-warn-label',
+              '--dsw-alias-state-warn-primary',
+              '--dsw-elevation-prominent',
+              '--dsw-radius-md',
+            ]
+
+            const failures = []
+            const check = (condition, message) => {
+              if (!condition) failures.push(message)
+            }
+            const readText = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
+            const placeholders = (value) => [...new Set([...String(value).matchAll(/\{(\w+)\}/g)].map((m) => m[1]))].sort()
+            const sameArray = (a, b) => a.length === b.length && a.every((v, i) => v === b[i])
+
+            // 1. Every package.json files entry exists on disk.
+            let pkg = null
+            try {
+              pkg = JSON.parse(readText('package.json'))
+            } catch (err) {
+              failures.push('package.json missing or invalid: ' + err.message)
+            }
+            if (pkg) {
+              check(Array.isArray(pkg.files) && pkg.files.length > 0, 'package.json files must be a non-empty array')
+              for (const entry of Array.isArray(pkg.files) ? pkg.files : []) {
+                if (typeof entry !== 'string' || !entry) {
+                  failures.push('package.json files contains invalid entry: ' + JSON.stringify(entry))
+                  continue
+                }
+                if (entry.endsWith('/**')) {
+                  const dirRel = entry.slice(0, -3)
+                  const full = path.join(ROOT, dirRel)
+                  let okDir = false
+                  try {
+                    okDir = fs.statSync(full).isDirectory()
+                  } catch {
+                    okDir = false
+                  }
+                  check(okDir, 'package.json files entry missing directory: ' + entry)
+                  if (okDir) {
+                    let count = 0
+                    const stack = [full]
+                    while (stack.length > 0) {
+                      const cur = stack.pop()
+                      for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
+                        if (ent.isDirectory()) stack.push(path.join(cur, ent.name))
+                        else count += 1
+                      }
+                    }
+                    check(count > 0, 'package.json files glob is empty: ' + entry)
+                  }
+                } else {
+                  const full = path.join(ROOT, entry)
+                  let exists = false
+                  try {
+                    exists = fs.statSync(full).isFile()
+                  } catch {
+                    exists = false
+                  }
+                  check(exists, 'package.json files entry missing: ' + entry)
+                }
+              }
+            }
+
+            // 2. Six-language symmetry for Host (i18n.js + i18n-packs.js) and Client (STRINGS_UI).
+            let hostStrings = null
+            let hostPacks = null
+            try {
+              const i18n = await import(pathToFileURL(path.join(ROOT, 'i18n.js')).href)
+              const packs = await import(pathToFileURL(path.join(ROOT, 'i18n-packs.js')).href)
+              hostStrings = i18n.STRINGS
+              hostPacks = packs.PACKS
+              for (const loc of LOCALES) {
+                check(Boolean(hostStrings && hostStrings[loc] && typeof hostStrings[loc] === 'object'), 'host STRINGS missing locale: ' + loc)
+              }
+              for (const loc of PACK_LOCALES) {
+                check(Boolean(hostPacks && hostPacks[loc] && typeof hostPacks[loc] === 'object'), 'i18n-packs PACKS missing locale: ' + loc)
+              }
+              const en = hostStrings && hostStrings.en
+              if (en && typeof en === 'object') {
+                const enKeys = Object.keys(en).sort()
+                check(enKeys.length > 0, 'host STRINGS.en must not be empty')
+                const enPlaceholders = Object.fromEntries(enKeys.map((k) => [k, placeholders(en[k])]))
+                for (const loc of LOCALES) {
+                  const dict = hostStrings[loc]
+                  if (!dict || typeof dict !== 'object') continue
+                  const keys = Object.keys(dict).sort()
+                  if (!sameArray(keys, enKeys)) {
+                    const missing = enKeys.filter((k) => !Object.prototype.hasOwnProperty.call(dict, k))
+                    const extra = keys.filter((k) => !Object.prototype.hasOwnProperty.call(en, k))
+                    failures.push('host STRINGS.' + loc + ' key set mismatch with en (missing=' + missing.slice(0, 5).join(',') + ' extra=' + extra.slice(0, 5).join(',') + ')')
+                  }
+                  for (const key of enKeys) {
+                    const value = dict[key]
+                    if (typeof value !== 'string' || value.trim().length === 0) {
+                      failures.push('host STRINGS.' + loc + '.' + key + ' must be a non-empty string')
+                      continue
+                    }
+                    if (!sameArray(placeholders(value), enPlaceholders[key])) {
+                      failures.push('host STRINGS.' + loc + '.' + key + ' placeholder mismatch with en')
+                    }
+                  }
+                }
+                for (const loc of PACK_LOCALES) {
+                  const pack = hostPacks && hostPacks[loc]
+                  if (!pack || typeof pack !== 'object') continue
+                  const keys = Object.keys(pack).sort()
+                  check(sameArray(keys, enKeys), 'i18n-packs PACKS.' + loc + ' key set mismatch with host en')
+                  for (const key of keys) {
+                    if (hostStrings && hostStrings[loc] && hostStrings[loc][key] !== pack[key]) {
+                      failures.push('host STRINGS.' + loc + '.' + key + ' does not match i18n-packs PACKS.' + loc)
+                    }
+                  }
+                }
+              }
+            } catch (err) {
+              failures.push('host i18n import failed: ' + (err && err.stack ? err.stack : err))
+            }
+
+            let clientSrc = ''
+            try {
+              clientSrc = readText('client.js')
+            } catch (err) {
+              failures.push('client.js read failed: ' + err.message)
+            }
+            if (clientSrc) {
+              const begin = '// === I18N STRINGS BEGIN ==='
+              const end = '// === I18N STRINGS END ==='
+              const beginAt = clientSrc.indexOf(begin)
+              const endAt = clientSrc.indexOf(end)
+              if (beginAt < 0 || endAt <= beginAt) {
+                failures.push('client.js i18n STRINGS markers not found')
+              } else {
+                try {
+                  const block = clientSrc.slice(beginAt + begin.length, endAt)
+                  const stringsUi = new Function(block + '\nreturn STRINGS_UI;')()
+                  for (const loc of LOCALES) {
+                    check(Boolean(stringsUi && stringsUi[loc] && typeof stringsUi[loc] === 'object'), 'client STRINGS_UI missing locale: ' + loc)
+                  }
+                  const enUi = stringsUi && stringsUi.en
+                  if (enUi && typeof enUi === 'object') {
+                    const enKeys = Object.keys(enUi).sort()
+                    check(enKeys.length > 0, 'client STRINGS_UI.en must not be empty')
+                    const enPlaceholders = Object.fromEntries(enKeys.map((k) => [k, placeholders(enUi[k])]))
+                    for (const loc of LOCALES) {
+                      const dict = stringsUi[loc]
+                      if (!dict || typeof dict !== 'object') continue
+                      const keys = Object.keys(dict).sort()
+                      if (!sameArray(keys, enKeys)) {
+                        const missing = enKeys.filter((k) => !Object.prototype.hasOwnProperty.call(dict, k))
+                        const extra = keys.filter((k) => !Object.prototype.hasOwnProperty.call(enUi, k))
+                        failures.push('client STRINGS_UI.' + loc + ' key set mismatch with en (missing=' + missing.slice(0, 5).join(',') + ' extra=' + extra.slice(0, 5).join(',') + ')')
+                      }
+                      for (const key of enKeys) {
+                        const value = dict[key]
+                        if (typeof value !== 'string' || value.trim().length === 0) {
+                          failures.push('client STRINGS_UI.' + loc + '.' + key + ' must be a non-empty string')
+                          continue
+                        }
+                        if (!sameArray(placeholders(value), enPlaceholders[key])) {
+                          failures.push('client STRINGS_UI.' + loc + '.' + key + ' placeholder mismatch with en')
+                        }
+                      }
+                    }
+                  }
+                } catch (err) {
+                  failures.push('client STRINGS_UI extraction failed: ' + (err && err.message ? err.message : err))
+                }
+              }
+
+              // 3. client.js CSS redlines: exact 19 --dsw-* tokens, font-weight 400 only, zero native <select>.
+              const tokens = [...new Set(clientSrc.match(/--dsw-[a-z0-9-]+/g) || [])].sort()
+              const expectedTokens = EXPECTED_TOKENS.slice().sort()
+              if (tokens.length !== 19) {
+                failures.push('client.js must use exactly 19 --dsw-* tokens (got ' + tokens.length + ': ' + tokens.join(', ') + ')')
+              }
+              if (!sameArray(tokens, expectedTokens)) {
+                const missing = expectedTokens.filter((t) => !tokens.includes(t))
+                const extra = tokens.filter((t) => !expectedTokens.includes(t))
+                failures.push('client.js --dsw-* token set mismatch (missing=' + missing.join(',') + ' extra=' + extra.join(',') + ')')
+              }
+              const weightMatches = [...clientSrc.matchAll(/font-weight\s*:\s*([^;}"'\n]+)/g)].map((m) => m[1].trim())
+              const weights = [...new Set(weightMatches)]
+              if (weightMatches.length === 0) failures.push('client.js must declare font-weight:400 (none found)')
+              if (!sameArray(weights, ['400'])) {
+                failures.push('client.js font-weight must be 400 only (got: ' + (weights.join(', ') || '(none)') + ')')
+              }
+              if (/<\s*select\b/i.test(clientSrc)) failures.push('client.js must not contain a native <select> element')
+            }
+
+            // 4. All .ps1 files exist and follow this repo's UTF-8 BOM contract:
+            //    scripts containing non-ASCII text MUST carry a UTF-8 BOM (EF BB BF);
+            //    pure ASCII scripts MUST NOT carry a BOM (see tests/scripts-encoding.test.mjs
+            //    and tools/release-check.mjs checkPs1Bom).
+            const ps1Listed = []
+            if (pkg && Array.isArray(pkg.files)) {
+              for (const entry of pkg.files) {
+                if (typeof entry === 'string' && entry.toLowerCase().endsWith('.ps1')) ps1Listed.push(entry)
+              }
+            }
+            check(ps1Listed.length > 0, 'package.json files must list the .ps1 scripts')
+            const ps1OnDisk = []
+            const walk = (dir, relBase = '') => {
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                if (ent.name === '.git' || ent.name === 'node_modules') continue
+                const rel = relBase ? relBase + '/' + ent.name : ent.name
+                const full = path.join(dir, ent.name)
+                if (ent.isDirectory()) walk(full, rel)
+                else if (ent.isFile() && ent.name.toLowerCase().endsWith('.ps1')) ps1OnDisk.push(rel)
+              }
+            }
+            try {
+              walk(ROOT)
+            } catch (err) {
+              failures.push('failed to scan .ps1 files: ' + err.message)
+            }
+            const ps1All = [...new Set([...ps1Listed, ...ps1OnDisk])].sort()
+            for (const rel of ps1All) {
+              const full = path.join(ROOT, rel)
+              let buf = null
+              try {
+                buf = fs.readFileSync(full)
+              } catch (err) {
+                failures.push('.ps1 file missing: ' + rel)
+                continue
+              }
+              const hasBom = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF
+              let nonAscii = -1
+              for (let i = hasBom ? 3 : 0; i < buf.length; i++) {
+                if (buf[i] > 127) {
+                  nonAscii = i
+                  break
+                }
+              }
+              if (nonAscii >= 0) {
+                check(hasBom, '.ps1 contains non-ASCII text but is missing UTF-8 BOM: ' + rel)
+              } else {
+                check(!hasBom, '.ps1 is pure ASCII and must not carry a UTF-8 BOM: ' + rel)
+              }
+            }
+            check(ps1OnDisk.length > 0, 'no .ps1 files found in repository')
+
+            if (failures.length > 0) {
+              console.error('[verify-contract] FAIL (' + failures.length + ' issue' + (failures.length === 1 ? '' : 's') + ')')
+              for (const failure of failures) console.error('  - ' + failure)
+              process.exit(1)
+            }
+            console.log('[verify-contract] PASS: package.json files exist, host+client six-language symmetry, CSS redlines (19 tokens / font-weight 400 only / no <select>), .ps1 existence+BOM policy (' + ps1All.length + ' files)')
+          })().catch((err) => {
+            console.error('[verify-contract] ERROR:', err && err.stack ? err.stack : err)
+            process.exit(1)
+          })
+          NODE

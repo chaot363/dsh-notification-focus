@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url'
 import * as gating from '../gating-policy.js'
 import * as toastText from '../toast-text.js'
 import * as toastScript from '../toast-script.js'
+import * as approvalFlowMod from '../approval-flow.js'
+import * as routesMod from '../routes.js'
+import * as deliveryMod from '../delivery.js'
 
 process.env.DSH_NOTIFICATION_NO_TOAST = '1'
 const index = await import('../index.js')
@@ -253,16 +256,114 @@ test('__test 绑定与三个模块保持引用身份', () => {
   assert.ok(!c.body.includes('**'))
 })
 
-// ── 4. 两份清单均包含三个新模块且保持对齐 ───────────────────────────────────
-test('package.json 与 package.publish.json files 都包含三个新模块', (t) => {
+// ── 4. 两份清单均包含拆分模块且保持对齐 ─────────────────────────────────────
+test('package.json 与 package.publish.json files 都包含全部 Host 模块', (t) => {
   const root = dirname(dirname(fileURLToPath(import.meta.url)))
   const local = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   const pubPath = join(root, 'package.publish.json')
   const pub = existsSync(pubPath) ? JSON.parse(readFileSync(pubPath, 'utf8')) : null
-  for (const f of ['gating-policy.js', 'toast-text.js', 'toast-script.js']) {
+  const requiredModules = ['gating-policy.js', 'toast-text.js', 'toast-script.js', 'webhook-contract.js', 'approval-flow.js', 'routes.js', 'delivery.js']
+  for (const f of requiredModules) {
     assert.ok(local.files.includes(f), 'package.json files missing ' + f)
     if (!pub) continue
     assert.ok(pub.files.includes(f), 'package.publish.json files missing ' + f)
   }
+  if (pub) {
+    const localSet = [...local.files].sort()
+    const pubSet = pub.files.filter((f) => f !== 'LICENSE').sort()
+    assert.equal(pub.files.length, 46, 'package.publish.json files must stay 46 entries')
+    assert.deepEqual(localSet, pubSet, 'package.json and package.publish.json files must stay aligned')
+  }
   if (!pub) t.diagnostic('package.publish.json absent (public mirror) - publish manifest assertions skipped')
+})
+
+// ── 5. Commit 2 拆分模块：直接导入 + 零环依赖 + apply 行数预算 ─────────────
+test('approval-flow.js / routes.js / delivery.js: direct import + stable factory surface', () => {
+  assert.equal(typeof approvalFlowMod.createApprovalFlow, 'function')
+  assert.equal(typeof approvalFlowMod.takeWaiter, 'function')
+  assert.equal(typeof approvalFlowMod.pushWaiter, 'function')
+  assert.equal(typeof approvalFlowMod.dropPoisonedWaiters, 'function')
+  assert.equal(typeof routesMod.registerRoutes, 'function')
+  assert.equal(typeof deliveryMod.createDelivery, 'function')
+  // waiter helpers are pure and usable standalone
+  const m = new Map()
+  const w = approvalFlowMod.pushWaiter(m, 'k', () => {}, 'owner-1')
+  assert.equal(approvalFlowMod.unclaimedWaiters(m, 'k').length, 0)
+  assert.equal(approvalFlowMod.takeWaiter(m, 'k', 'owner-1'), w)
+  assert.equal(approvalFlowMod.takeWaiter(m, 'k', 'owner-1'), null)
+})
+
+test('extracted modules have zero circular imports and never import ./index.js', () => {
+  const root = dirname(dirname(fileURLToPath(import.meta.url)))
+  const graph = new Map()
+  const files = ['index.js', 'approval-flow.js', 'routes.js', 'delivery.js', 'gating-policy.js', 'toast-text.js', 'toast-script.js', 'state-store.js', 'history-store.js', 'channel.js', 'health.js', 'regfix.js', 'selfcheck.js', 'identity.js', 'linux-notify.js', 'macos-notify.js', 'i18n.js', 'pause-actions.js', 'approval-actions.js', 'idle-prompt.js', 'system-dnd.js', 'webhook.js', 'webhook-contract.js', 'bytes-decode.js']
+  for (const f of files) {
+    const src = readFileSync(join(root, f), 'utf8')
+    const imports = []
+    for (const m of src.matchAll(/import\s+[^;]*?from\s+['"]\.\/([^'"]+)['"]/g)) imports.push(m[1])
+    for (const m of src.matchAll(/import\s*\(\s*['"]\.\/([^'"]+)['"]\s*\)/g)) imports.push(m[1])
+    graph.set(f, [...new Set(imports)])
+  }
+  for (const extracted of ['approval-flow.js', 'routes.js', 'delivery.js']) {
+    assert.equal(graph.get(extracted).includes('index.js'), false, extracted + ' must not import ./index.js')
+  }
+  // Extracted modules must not import each other at all (host wiring is injected).
+  for (const [a, deps] of graph) {
+    if (!['approval-flow.js', 'routes.js', 'delivery.js'].includes(a)) continue
+    for (const b of ['approval-flow.js', 'routes.js', 'delivery.js']) {
+      if (a !== b) assert.equal(deps.includes(b), false, a + ' must not import ' + b)
+    }
+  }
+  // Full DFS acyclicity check across local module graph.
+  const visiting = new Set()
+  const visited = new Set()
+  const visit = (node, chain) => {
+    if (visiting.has(node)) assert.fail('circular import: ' + [...chain, node].join(' -> '))
+    if (visited.has(node)) return
+    visiting.add(node)
+    for (const dep of graph.get(node) || []) {
+      if (graph.has(dep)) visit(dep, [...chain, node])
+    }
+    visiting.delete(node)
+    visited.add(node)
+  }
+  for (const f of files) visit(f, [])
+})
+
+test('apply() in index.js stays under the 1000-line budget', () => {
+  const root = dirname(dirname(fileURLToPath(import.meta.url)))
+  const src = readFileSync(join(root, 'index.js'), 'utf8')
+  const start = src.indexOf('export function apply(')
+  assert.ok(start >= 0, 'apply() not found')
+  const startLine = src.slice(0, start).split('\n').length
+  // Token-aware matching-brace scan (strings/comments/templates skipped).
+  let i = src.indexOf('{', src.indexOf(') {', start))
+  let depth = 0
+  let endLine = startLine
+  let line = startLine
+  const n = src.length
+  let prevSig = ''
+  while (i < n) {
+    const c = src[i], c2 = src[i + 1]
+    if (c === '\n') { line++; i++; continue }
+    if (c === '/' && c2 === '/') { const j = src.indexOf('\n', i); if (j < 0) break; i = j; continue }
+    if (c === '/' && c2 === '*') { const j = src.indexOf('*/', i + 2); line += src.slice(i, j).split('\n').length - 1; i = j + 2; continue }
+    if (c === "'" || c === '"' || c === '`') {
+      const q = c; i++
+      while (i < n) {
+        if (src[i] === '\\') { i += 2; continue }
+        if (src[i] === '\n') line++
+        if (src[i] === q) { i++; break }
+        i++
+      }
+      prevSig = 'str'; continue
+    }
+    if (c === '{') depth++
+    else if (c === '}') { depth--; if (depth === 0) { endLine = line; break } }
+    if (!/\s/.test(c)) prevSig = c
+    i++
+  }
+  assert.ok(depth === 0 && endLine >= startLine, 'apply() end not found')
+  const applyLines = endLine - startLine + 1
+  assert.ok(applyLines <= 1000, 'apply() line count ' + applyLines + ' exceeds 1000-line budget')
 })

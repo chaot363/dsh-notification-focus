@@ -213,20 +213,36 @@ function Write-DndSample {
 
 function Test-ParentAlive {
   if ($ParentPid -le 0) { return $true }
+  $proc = $null
   try {
-    $proc = Get-Process -Id $ParentPid -ErrorAction Stop
-    if ($null -eq $proc) { return $false }
-    # Optional start-time check: a recycled PID would otherwise keep this watcher
-    # alive forever. A few seconds of tolerance covers clock/rounding noise.
-    if ($ParentStartTimeUtc -gt 0) {
+    # GetProcessById throws ArgumentException only when the process is definitely gone.
+    $proc = [System.Diagnostics.Process]::GetProcessById($ParentPid)
+  } catch [System.ArgumentException] {
+    return $false
+  } catch {
+    # Transient / access error: fail-open (keep watching) instead of killing the watcher.
+    return $true
+  }
+  if ($null -eq $proc) { return $false }
+  try {
+    if ($proc.HasExited) { return $false }
+  } catch {
+    # HasExited can transiently throw; treat as alive and retry on the next tick.
+  }
+  # Optional start-time check: a recycled PID would otherwise keep this watcher
+  # alive forever. A few seconds of tolerance covers rounding noise; StartTime is a
+  # fixed creation timestamp (not affected by wall-clock jumps).
+  if ($ParentStartTimeUtc -gt 0) {
+    try {
       $actual = $proc.StartTime.ToUniversalTime().Ticks
       $drift = [Math]::Abs($actual - $ParentStartTimeUtc)
       if ($drift -gt ([TimeSpan]::FromMinutes(2)).Ticks) { return $false }
+    } catch {
+      # Access denied / transient Win32 error reading StartTime: do not kill the watcher;
+      # keep the probe running (unknown/fail-open on real probe failures elsewhere).
     }
-    return $true
-  } catch {
-    return $false
   }
+  return $true
 }
 
 $interval = $IntervalMs

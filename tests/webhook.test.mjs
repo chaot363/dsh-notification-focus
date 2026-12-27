@@ -12,10 +12,14 @@ import {
   computeDingtalkSign,
   computeFeishuSign,
   redactWebhookUrl,
+  validateWebhookCustomHeaders,
+  validateWebhookCustomTemplate,
+  renderWebhookCustomTemplate,
   shouldSendWebhook,
   buildWebhookPayload,
   sendWebhookNotification,
   createWebhookSender,
+  createWebhookTelemetry,
 } from '../webhook.js'
 
 const tick = () => new Promise((resolve) => setImmediate(resolve))
@@ -528,6 +532,7 @@ test('sendWebhookNotification returns http-<status> for non-2xx responses', asyn
   for (const status of [400, 403, 404, 429, 500, 503]) {
     const res = await sendWebhookNotification({
       url: 'https://example.com/hook',
+      maxRetries: 0,
       fetchFn: async () => ({ ok: false, status }),
     })
     assert.deepEqual(res, {
@@ -544,6 +549,7 @@ test('sendWebhookNotification network errors never leak URL secrets and never th
   const secretUrl = 'https://hooks.slack.com/services/T000/B000/SuperSecretToken?token=TOPSECRET#frag'
   const res = await sendWebhookNotification({
     url: secretUrl,
+    maxRetries: 0,
     fetchFn: async () => {
       throw new Error(`connect failed for ${secretUrl} password=hunter2`)
     },
@@ -563,6 +569,7 @@ test('sendWebhookNotification network errors never leak URL secrets and never th
   // Synchronous throw from injected fetchFn is also contained.
   const syncThrow = await sendWebhookNotification({
     url: secretUrl,
+    maxRetries: 0,
     fetchFn: () => {
       throw new Error('sync boom ' + secretUrl)
     },
@@ -583,6 +590,7 @@ test('sendWebhookNotification hard timeout aborts signal and resolves timeout re
   const res = await sendWebhookNotification({
     url: 'https://example.com/hook?token=TOPSECRET',
     timeoutMs: 25,
+    maxRetries: 0,
     fetchFn: (url, init) => new Promise(() => {
       // Hold a ref'd handle like a real HTTP socket until aborted; otherwise Node 20/22
       // exits early because sendWebhookNotification unrefs its timeout timer.
@@ -607,6 +615,7 @@ test('sendWebhookNotification hard timeout aborts signal and resolves timeout re
   const rejected = await sendWebhookNotification({
     url: 'https://example.com/hook',
     timeoutMs: 20,
+    maxRetries: 0,
     fetchFn: (url, init) => new Promise((resolve, reject) => {
       const keepalive = setTimeout(() => {}, 5000)
       init.signal.addEventListener('abort', () => {
@@ -628,6 +637,7 @@ test('sendWebhookNotification emits zero unhandledRejection when fetch rejects a
     const res = await sendWebhookNotification({
       url: 'https://example.com/hook',
       timeoutMs: 20,
+      maxRetries: 0,
       fetchFn: () => new Promise((resolve, reject) => {
         // Reject asynchronously ~20ms AFTER the timeout has already won the race.
         setTimeout(() => reject(new Error('late AbortError after timeout')), 40)
@@ -668,7 +678,7 @@ test('sendWebhookNotification uses globalThis.fetch when fetchFn is not provided
   const saved = globalThis.fetch
   globalThis.fetch = undefined
   try {
-    const res = await sendWebhookNotification({ url: 'https://example.com/hook' })
+    const res = await sendWebhookNotification({ url: 'https://example.com/hook', maxRetries: 0 })
     assert.deepEqual(res, {
       ok: false,
       status: 0,
@@ -729,7 +739,9 @@ test('createWebhookSender enforces bounded concurrency and bounded queue', async
   assert.equal(sender.pendingCount(), 4)
 
   const dropped = await sender.send({ url: 'https://example.com/5', fetchFn })
-  assert.deepEqual(dropped, { ok: false, dropped: true, error: 'queue-full' })
+  assert.deepEqual(dropped, {
+    ok: false, dropped: true, dropReason: 'queue-full', status: 0, host: 'example.com', error: 'queue-full', timeout: false,
+  })
   await tick()
   assert.equal(calls.length, 2)
   assert.equal(sender.pendingCount(), 4)
@@ -775,8 +787,12 @@ test('createWebhookSender clear() drops queued tasks but lets active finish', as
   assert.equal(calls, 1)
 
   assert.equal(sender.clear(), 2)
-  assert.deepEqual(await p2, { ok: false, dropped: true, error: 'cleared' })
-  assert.deepEqual(await p3, { ok: false, dropped: true, error: 'cleared' })
+  assert.deepEqual(await p2, {
+    ok: false, dropped: true, dropReason: 'cleared', status: 0, host: 'example.com', error: 'cleared', timeout: false,
+  })
+  assert.deepEqual(await p3, {
+    ok: false, dropped: true, dropReason: 'cleared', status: 0, host: 'example.com', error: 'cleared', timeout: false,
+  })
   assert.equal(sender.pendingCount(), 1)
   assert.equal(calls, 1)
 
@@ -806,7 +822,9 @@ test('createWebhookSender drops burst excess cleanly and drains all accepted wor
   const dropped = await Promise.all(promises.slice(7))
   assert.equal(dropped.length, 13)
   for (const r of dropped) {
-    assert.deepEqual(r, { ok: false, dropped: true, error: 'queue-full' })
+    assert.deepEqual(r, {
+      ok: false, dropped: true, dropReason: 'queue-full', status: 0, host: 'example.com', error: 'queue-full', timeout: false,
+    })
   }
   assert.equal(sender.pendingCount(), 7)
 
@@ -836,7 +854,9 @@ test('createWebhookSender default limits are maxConcurrent=2 and maxQueue=8', as
   assert.equal(calls, 10)
   assert.equal(sender.pendingCount(), 0)
   for (const dropped of results.filter((r) => r.dropped)) {
-    assert.deepEqual(dropped, { ok: false, dropped: true, error: 'queue-full' })
+    assert.deepEqual(dropped, {
+      ok: false, dropped: true, dropReason: 'queue-full', status: 0, host: 'example.com', error: 'queue-full', timeout: false,
+    })
   }
 })
 
@@ -1030,31 +1050,35 @@ test('0.7.2: sendWebhookNotification Feishu signing embeds timestamp/sign in JSO
   }
 })
 
-test('0.7.2: sendWebhookNotification rejects invalid secrets before fetching', async () => {
+test('0.7.2: sendWebhookNotification rejects invalid secrets before fetching (signing templates only)', async () => {
   let called = 0
   const fetchFn = async () => {
     called++
     return { ok: true, status: 200 }
   }
-  for (const secret of [
-    'bad\u0000secret',
-    'bad\nsecret',
-    'bad\u007fsecret',
-    's'.repeat(513),
-    null,
-    42,
-    {},
-  ]) {
-    const res = await sendWebhookNotification({ url: 'https://example.com/hook', secret, fetchFn })
-    assert.deepEqual(res, {
-      ok: false,
-      status: 0,
-      host: 'example.com',
-      error: 'invalid-secret',
-      timeout: false,
-    }, 'secret=' + JSON.stringify(secret))
-    const serialized = JSON.stringify(res)
-    assert.ok(!serialized.includes('bad') && !serialized.includes('ssss'))
+  for (const template of ['dingtalk', 'feishu']) {
+    for (const secret of [
+      'bad\u0000secret',
+      'bad\nsecret',
+      'bad\u007fsecret',
+      's'.repeat(513),
+      null,
+      42,
+      {},
+    ]) {
+      const res = await sendWebhookNotification({
+        url: 'https://example.com/hook', template, secret, fetchFn,
+      })
+      assert.deepEqual(res, {
+        ok: false,
+        status: 0,
+        host: 'example.com',
+        error: 'invalid-secret',
+        timeout: false,
+      }, template + ' secret=' + JSON.stringify(secret))
+      const serialized = JSON.stringify(res)
+      assert.ok(!serialized.includes('bad') && !serialized.includes('ssss'))
+    }
   }
   assert.equal(called, 0)
 
@@ -1202,6 +1226,7 @@ test('0.7.2: HTTP 200 success / non-JSON / missing-or-throwing text() stay ok:tr
   const httpErr = await sendWebhookNotification({
     url: 'https://example.com/hook',
     template: 'dingtalk',
+    maxRetries: 0,
     fetchFn: async () => ({
       ok: false,
       status: 500,
@@ -1229,6 +1254,7 @@ test('0.7.2: hanging resp.text() on HTTP 200 is bounded by timeoutMs (dingtalk/w
         title: 'T',
         secret: template === 'wecom' ? '' : 'SECtest-secret-123',
         timeoutMs: 25,
+        maxRetries: 0,
         fetchFn: (url, init) => {
           // Ref'd keepalive cleared on abort so Node 20/22/24 stay alive long enough
           // for the (unref'd) timeout timer to win the race.
@@ -1270,4 +1296,583 @@ test('0.7.2: hanging resp.text() on HTTP 200 is bounded by timeoutMs (dingtalk/w
   } finally {
     process.removeListener('unhandledRejection', onUnhandled)
   }
+})
+
+// ── 0.8.0 W2: dropped observability / retry v2 / custom headers & template / telemetry ──
+
+async function waitUntil(predicate, timeoutMs = 1000) {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    if (await predicate()) return true
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  return false
+}
+
+test('v2 dropped results carry queue-full/cleared with dropReason, safe host and never URLs', async () => {
+  const d = deferred()
+  const fetchFn = () => d.promise
+  const sender = createWebhookSender({ maxConcurrent: 1, maxQueue: 1 })
+  const secretUrl = 'https://example.com/secret-path?token=TOPSECRET'
+  const p1 = sender.send({ url: secretUrl, fetchFn })
+  const p2 = sender.send({ url: 'https://example.org/queued?key=SECRET', fetchFn })
+  const full = await sender.send({ url: 'https://hooks.slack.com/services/T/B/SECRET_TOKEN', fetchFn })
+  assert.deepEqual(full, {
+    ok: false,
+    dropped: true,
+    dropReason: 'queue-full',
+    status: 0,
+    host: 'hooks.slack.com',
+    error: 'queue-full',
+    timeout: false,
+  })
+  assert.ok(!JSON.stringify(full).includes('SECRET_TOKEN') && !JSON.stringify(full).includes('https://'))
+
+  // Invalid URL is still validated normally when it is not dropped.
+  const invalidResult = await sendWebhookNotification({
+    url: 'http://127.0.0.1/hook?token=SECRET', maxRetries: 0,
+  })
+  assert.deepEqual(invalidResult, { ok: false, status: 0, host: '', error: 'https-required', timeout: false })
+  assert.ok(!JSON.stringify(invalidResult).includes('SECRET'))
+
+  // A queued invalid-URL task dropped by clear() still reports host '' safely.
+  const pending = deferred()
+  const dropSender = createWebhookSender({ maxConcurrent: 1, maxQueue: 1 })
+  const active = dropSender.send({ url: 'https://example.com/active', fetchFn: () => pending.promise })
+  const badQueued = dropSender.send({ url: 'http://127.0.0.1/hook?token=SECRET' })
+  assert.equal(dropSender.clear(), 1)
+  const bad = await badQueued
+  assert.deepEqual(bad, {
+    ok: false,
+    dropped: true,
+    dropReason: 'cleared',
+    status: 0,
+    host: '',
+    error: 'cleared',
+    timeout: false,
+  })
+  pending.resolve({ ok: true, status: 200 })
+  assert.equal((await active).ok, true)
+
+  assert.equal(sender.clear(), 1)
+  const cleared = await p2
+  assert.deepEqual(cleared, {
+    ok: false,
+    dropped: true,
+    dropReason: 'cleared',
+    status: 0,
+    host: 'example.org',
+    error: 'cleared',
+    timeout: false,
+  })
+  assert.ok(!JSON.stringify(cleared).includes('SECRET') && !JSON.stringify(cleared).includes('queued'))
+  d.resolve({ ok: true, status: 200 })
+  const r1 = await p1
+  assert.equal(r1.ok, true)
+  assert.equal(r1.host, 'example.com')
+})
+
+test('v2 retry: 5xx retries with bounded backoff 300/900ms then succeeds; jitter injectable', async () => {
+  const statuses = [500, 502, 200]
+  const calls = []
+  const sleeps = []
+  const jitterArgs = []
+  const res = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    title: 'T',
+    fetchFn: async (url, init) => {
+      calls.push({ url, init })
+      return { ok: statuses[calls.length - 1] === 200, status: statuses[calls.length - 1] }
+    },
+    sleepFn: async (ms) => { sleeps.push(ms) },
+    jitterFn: (delay) => { jitterArgs.push(delay); return 0 },
+  })
+  assert.deepEqual(res, { ok: true, status: 200, host: 'example.com', error: '', timeout: false })
+  assert.equal(calls.length, 3)
+  assert.deepEqual(sleeps, [300, 900])
+  assert.deepEqual(jitterArgs, [300, 900])
+})
+
+test('v2 retry: network error retries then succeeds; maxRetries can disable retries', async () => {
+  let calls = 0
+  const sleeps = []
+  const res = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    maxRetries: 2,
+    retryBaseMs: 5,
+    jitterFn: () => 0,
+    sleepFn: async (ms) => { sleeps.push(ms) },
+    fetchFn: async () => {
+      calls += 1
+      if (calls < 3) throw new Error('network down')
+      return { ok: true, status: 200 }
+    },
+  })
+  assert.equal(res.ok, true)
+  assert.equal(calls, 3)
+  assert.deepEqual(sleeps, [5, 15])
+
+  // maxRetries: 0 performs exactly one attempt.
+  let singleCalls = 0
+  const singleSleeps = []
+  const single = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    maxRetries: 0,
+    sleepFn: async (ms) => { singleSleeps.push(ms) },
+    fetchFn: async () => {
+      singleCalls += 1
+      throw new Error('boom')
+    },
+  })
+  assert.deepEqual(single, { ok: false, status: 0, host: 'example.com', error: 'network-error', timeout: false })
+  assert.equal(singleCalls, 1)
+  assert.deepEqual(singleSleeps, [])
+})
+
+test('v2 retry: timeout retries (within budget) then succeeds', async () => {
+  let calls = 0
+  const sleeps = []
+  const res = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    timeoutMs: 10,
+    maxRetries: 1,
+    retryBaseMs: 1,
+    jitterFn: () => 0,
+    sleepFn: async (ms) => { sleeps.push(ms) },
+    fetchFn: (url, init) => {
+      calls += 1
+      if (calls === 1) {
+        return new Promise(() => {
+          const keepalive = setTimeout(() => {}, 1000)
+          init.signal.addEventListener('abort', () => clearTimeout(keepalive))
+        })
+      }
+      return Promise.resolve({ ok: true, status: 204 })
+    },
+  })
+  assert.deepEqual(res, { ok: true, status: 204, host: 'example.com', error: '', timeout: false })
+  assert.equal(calls, 2)
+  assert.deepEqual(sleeps, [1])
+})
+
+test('v2 retry: Retry-After integer seconds on 429 is honored', async () => {
+  let calls = 0
+  const sleeps = []
+  const res = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    fetchFn: async () => {
+      calls += 1
+      if (calls === 1) {
+        return {
+          ok: false,
+          status: 429,
+          headers: { get: (name) => (String(name).toLowerCase() === 'retry-after' ? '2' : null) },
+        }
+      }
+      return { ok: true, status: 200 }
+    },
+    sleepFn: async (ms) => { sleeps.push(ms) },
+    jitterFn: () => 0,
+  })
+  assert.equal(res.ok, true)
+  assert.equal(calls, 2)
+  assert.deepEqual(sleeps, [2000])
+})
+
+test('v2 retry: Retry-After HTTP-date on 503 is honored with injectable clock', async () => {
+  const t0 = Date.UTC(2026, 0, 1, 0, 0, 0)
+  let fakeNow = t0
+  let calls = 0
+  const sleeps = []
+  const res = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    nowFn: () => fakeNow,
+    fetchFn: async () => {
+      calls += 1
+      if (calls === 1) {
+        return {
+          ok: false,
+          status: 503,
+          headers: { get: (name) => (String(name).toLowerCase() === 'retry-after' ? new Date(t0 + 3000).toUTCString() : null) },
+        }
+      }
+      return { ok: true, status: 200 }
+    },
+    sleepFn: async (ms) => { sleeps.push(ms); fakeNow += ms },
+  })
+  assert.equal(res.ok, true)
+  assert.equal(calls, 2)
+  assert.deepEqual(sleeps, [3000])
+})
+
+test('v2 retry: Retry-After exceeding remaining totalTimeoutMs stops without sleeping', async () => {
+  let calls = 0
+  const sleeps = []
+  const res = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    totalTimeoutMs: 500,
+    maxRetries: 4,
+    fetchFn: async () => {
+      calls += 1
+      return { ok: false, status: 429, headers: { 'retry-after': '10' } }
+    },
+    sleepFn: async (ms) => { sleeps.push(ms) },
+  })
+  assert.deepEqual(res, { ok: false, status: 429, host: 'example.com', error: 'http-429', timeout: false })
+  assert.equal(calls, 1)
+  assert.deepEqual(sleeps, [])
+})
+
+test('v2 retry: overall totalTimeoutMs deadline caps backoff sleeps (no attempt past deadline)', async () => {
+  let fakeNow = 0
+  let calls = 0
+  const sleeps = []
+  const res = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    maxRetries: 5,
+    retryBaseMs: 300,
+    totalTimeoutMs: 1000,
+    nowFn: () => fakeNow,
+    jitterFn: () => 0,
+    sleepFn: async (ms) => { sleeps.push(ms); fakeNow += ms },
+    fetchFn: async () => {
+      calls += 1
+      return { ok: false, status: 500 }
+    },
+  })
+  assert.deepEqual(res, { ok: false, status: 500, host: 'example.com', error: 'http-500', timeout: false })
+  assert.equal(calls, 2, 'attempt 1 at t=0; after 300ms attempt 2; next 900ms would exceed deadline')
+  assert.deepEqual(sleeps, [300])
+})
+
+test('v2 retry: non-429 4xx and app-level errors are never retried', async () => {
+  for (const status of [400, 401, 403, 404, 418]) {
+    let calls = 0
+    const sleeps = []
+    const res = await sendWebhookNotification({
+      url: 'https://example.com/hook',
+      fetchFn: async () => { calls += 1; return { ok: false, status } },
+      sleepFn: async (ms) => { sleeps.push(ms) },
+    })
+    assert.equal(res.ok, false)
+    assert.equal(res.error, 'http-' + status)
+    assert.equal(calls, 1, 'status ' + status)
+    assert.deepEqual(sleeps, [], 'status ' + status)
+  }
+
+  let appCalls = 0
+  const appSleeps = []
+  const appRes = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    template: 'dingtalk',
+    fetchFn: async () => {
+      appCalls += 1
+      return { ok: true, status: 200, text: async () => JSON.stringify({ errcode: 310000, errmsg: 'bad' }) }
+    },
+    sleepFn: async (ms) => { appSleeps.push(ms) },
+  })
+  assert.deepEqual(appRes, { ok: false, status: 200, host: 'example.com', error: 'app-error-310000', timeout: false })
+  assert.equal(appCalls, 1)
+  assert.deepEqual(appSleeps, [])
+})
+
+test('v2 custom headers: validated headers merged without overwriting content-type; invalid fails closed', async () => {
+  let seen = null
+  const res = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    customHeaders: { 'X-Trace-Id': 'abc-123', 'X-Team': 'notify' },
+    fetchFn: async (url, init) => {
+      seen = init
+      return { ok: true, status: 200 }
+    },
+  })
+  assert.equal(res.ok, true)
+  assert.deepEqual(seen.headers, {
+    'content-type': 'application/json',
+    'X-Trace-Id': 'abc-123',
+    'X-Team': 'notify',
+  })
+
+  for (const customHeaders of [
+    { Host: 'evil.example' },
+    { 'Content-Type': 'text/plain' },
+    { 'Proxy-Authorization': 'secret' },
+    { 'X-Bad': 'line1\r\nInjected: yes' },
+    { 'X-Bad': 42 },
+    { 'Bad Name': 'v' },
+    { 'x-dup': 'a', 'X-Dup': 'b' },
+  ]) {
+    let called = 0
+    const bad = await sendWebhookNotification({
+      url: 'https://example.com/hook',
+      customHeaders,
+      fetchFn: async () => { called += 1; return { ok: true, status: 200 } },
+    })
+    assert.deepEqual(bad, {
+      ok: false, status: 0, host: 'example.com', error: 'invalid-headers', timeout: false,
+    }, JSON.stringify(customHeaders))
+    assert.ok(!JSON.stringify(bad).includes('evil.example') && !JSON.stringify(bad).includes('secret'))
+    assert.equal(called, 0)
+  }
+})
+
+test('v2 custom template: generic renders escaped JSON with hostile title/body/session; invalid fails closed', async () => {
+  const safeTemplate = '{"event":"{{event}}","type":"{{type}}","title":"{{title}}","body":"{{body}}","session":"{{session}}","timestamp":"{{timestamp}}","host":"{{host}}"}'
+  assert.equal(validateWebhookCustomTemplate(safeTemplate).ok, true)
+  let seen = null
+  const res = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    template: 'generic',
+    kind: 'error',
+    title: 'Done "x" \\ } {"injected":true}',
+    body: 'Body "quoted"\nline2',
+    session: 'sess-1\n"evil"',
+    timestamp: '2026-01-01T00:00:00.000Z',
+    customTemplate: safeTemplate,
+    customHeaders: { 'X-Trace': 'ok' },
+    fetchFn: async (url, init) => {
+      seen = init
+      return { ok: true, status: 200 }
+    },
+  })
+  assert.equal(res.ok, true)
+  assert.equal(seen.headers['content-type'], 'application/json')
+  assert.equal(seen.headers['X-Trace'], 'ok')
+  const parsed = JSON.parse(seen.body)
+  assert.deepEqual(Object.keys(parsed).sort(), ['body', 'event', 'host', 'session', 'timestamp', 'title', 'type'])
+  assert.equal(parsed.event, 'notification')
+  assert.equal(parsed.type, 'error')
+  assert.equal(parsed.title, 'Done "x" \\ } {"injected":true}')
+  assert.equal(parsed.body, 'Body "quoted"line2')
+  assert.equal(parsed.session, 'sess-1"evil"')
+  assert.equal(parsed.timestamp, '2026-01-01T00:00:00.000Z')
+  assert.equal(parsed.host, 'example.com')
+  assert.equal('injected' in parsed, false)
+  assert.equal(Object.keys(parsed).length, 7)
+
+  // Invalid templates fail closed before fetch with no template echo.
+  for (const customTemplate of [
+    '{"title": "{{unknown}}"}',
+    '{"title": "{{title}}"} trailing',
+    '{"title": {{title}}}',
+    '[{"title":"{{title}}"}]',
+    '{"title": "{{title}}"',
+    'x'.repeat(2049),
+  ]) {
+    let called = 0
+    const bad = await sendWebhookNotification({
+      url: 'https://example.com/hook',
+      customTemplate,
+      fetchFn: async () => { called += 1; return { ok: true, status: 200 } },
+    })
+    assert.deepEqual(bad, {
+      ok: false, status: 0, host: 'example.com', error: 'invalid-custom-template', timeout: false,
+    }, JSON.stringify(customTemplate).slice(0, 80))
+    assert.equal(called, 0)
+  }
+
+  // Non-generic templates ignore customTemplate.
+  let slackBody = ''
+  const slack = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    template: 'slack',
+    title: 'Hello',
+    customTemplate: '{"bad": "{{unknown}}"}',
+    fetchFn: async (url, init) => { slackBody = init.body; return { ok: true, status: 200 } },
+  })
+  assert.equal(slack.ok, true)
+  assert.deepEqual(JSON.parse(slackBody), { text: 'Hello' })
+})
+
+test('v2 non-signing templates ignore stale/invalid secrets and never fail delivery', async () => {
+  for (const template of ['generic', 'bark', 'ntfy', 'wecom', 'discord', 'slack']) {
+    for (const secret of ['bad\nsecret', 'bad\u0000secret', 's'.repeat(513), 42, null, {}]) {
+      let called = 0
+      const res = await sendWebhookNotification({
+        url: 'https://example.com/hook',
+        template,
+        title: 'T',
+        secret,
+        fetchFn: async () => { called += 1; return { ok: true, status: 200 } },
+      })
+      assert.deepEqual(res, { ok: true, status: 200, host: 'example.com', error: '', timeout: false }, `${template} ${JSON.stringify(secret)}`)
+      assert.equal(called, 1, `${template} must still deliver`)
+    }
+  }
+
+  // A valid secret with generic is accepted but unused (never signed).
+  let captured = null
+  const generic = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    template: 'generic',
+    title: 'T',
+    secret: 'valid-secret',
+    fetchFn: async (url, init) => { captured = { url, init }; return { ok: true, status: 200 } },
+  })
+  assert.equal(generic.ok, true)
+  assert.equal(captured.url, 'https://example.com/hook')
+  assert.ok(!captured.init.body.includes('sign'))
+  assert.ok(!captured.init.body.includes('valid-secret'))
+})
+
+test('v2 sender clear()/dispose() abort in-flight retry sleeps promptly and drop queued tasks with dropReason', async () => {
+  let calls = 0
+  const fetchFn = async () => {
+    calls += 1
+    return { ok: false, status: 500 }
+  }
+  const sender = createWebhookSender({ maxConcurrent: 1, maxQueue: 2, maxRetries: 5, retryBaseMs: 5000 })
+  const started = Date.now()
+  const p1 = sender.send({ url: 'https://example.com/slow?token=SECRET1', fetchFn })
+  assert.equal(await waitUntil(() => calls >= 1), true, 'first attempt should start')
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  const p2 = sender.send({ url: 'https://example.org/queued?token=SECRET2', fetchFn })
+  const p3 = sender.send({ url: 'https://example.net/queued?token=SECRET3', fetchFn })
+  assert.equal(sender.pendingCount(), 3)
+
+  assert.equal(sender.dispose(), 2)
+  const [r1, r2, r3] = await Promise.all([p1, p2, p3])
+  assert.ok(Date.now() - started < 1000, 'sleep must abort promptly, not wait 5000ms')
+  assert.deepEqual(r1, { ok: false, status: 500, host: 'example.com', error: 'http-500', timeout: false })
+  assert.deepEqual(r2, {
+    ok: false, dropped: true, dropReason: 'cleared', status: 0, host: 'example.org', error: 'cleared', timeout: false,
+  })
+  assert.deepEqual(r3, {
+    ok: false, dropped: true, dropReason: 'cleared', status: 0, host: 'example.net', error: 'cleared', timeout: false,
+  })
+  assert.equal(calls, 1, 'no retry after dispose')
+  assert.equal(sender.pendingCount(), 0)
+
+  // After dispose new work is dropped with structured cleared result.
+  const after = await sender.send({ url: 'https://example.com/after', fetchFn })
+  assert.equal(after.dropped, true)
+  assert.equal(after.dropReason, 'cleared')
+  assert.equal(after.host, 'example.com')
+  assert.equal(calls, 1)
+
+  // clear() also aborts a sleeping retry without dropping an active first attempt.
+  let clearCalls = 0
+  const clearSender = createWebhookSender({ maxConcurrent: 1, maxQueue: 1, maxRetries: 3, retryBaseMs: 5000 })
+  const t0 = Date.now()
+  const active = clearSender.send({
+    url: 'https://example.com/active',
+    fetchFn: async () => { clearCalls += 1; return { ok: false, status: 503 } },
+  })
+  assert.equal(await waitUntil(() => clearCalls >= 1), true)
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(clearSender.clear(), 0)
+  const clearedResult = await active
+  assert.ok(Date.now() - t0 < 1000, 'clear must abort retry sleep promptly')
+  assert.deepEqual(clearedResult, { ok: false, status: 503, host: 'example.com', error: 'http-503', timeout: false })
+  assert.equal(clearCalls, 1)
+  assert.equal(clearSender.pendingCount(), 0)
+})
+
+test('v2 sender retry defaults apply to queued tasks and task options override them', async () => {
+  const sleeps = []
+  let calls = 0
+  const fetchFn = async () => {
+    calls += 1
+    return { ok: false, status: 500 }
+  }
+  const sender = createWebhookSender({
+    maxConcurrent: 1,
+    maxQueue: 1,
+    maxRetries: 1,
+    retryBaseMs: 10,
+    jitterFn: () => 0,
+    sleepFn: async (ms) => { sleeps.push(ms) },
+  })
+  const res = await sender.send({ url: 'https://example.com/hook', fetchFn })
+  assert.deepEqual(res, { ok: false, status: 500, host: 'example.com', error: 'http-500', timeout: false })
+  assert.equal(calls, 2)
+  assert.deepEqual(sleeps, [10])
+
+  // Task-level maxRetries: 0 overrides sender default.
+  let overrideCalls = 0
+  const override = await sender.send({
+    url: 'https://example.com/hook',
+    maxRetries: 0,
+    fetchFn: async () => { overrideCalls += 1; return { ok: false, status: 500 } },
+  })
+  assert.equal(override.error, 'http-500')
+  assert.equal(overrideCalls, 1)
+})
+
+test('v2 createWebhookTelemetry: normalized counters, sanitized discrete reasons, snapshots and reset', () => {
+  const telemetry = createWebhookTelemetry()
+  const initial = telemetry.snapshot()
+  assert.deepEqual(initial, {
+    counters: {
+      sent: 0,
+      failed: 0,
+      timeout: 0,
+      dropped: 0,
+      skippedDisabled: 0,
+      skippedNoUrl: 0,
+      skippedTrigger: 0,
+      skippedNotAway: 0,
+    },
+    lastDecision: null,
+  })
+
+  assert.deepEqual(telemetry.recordDecision('sent', 'http-200', 1000), { kind: 'sent', at: 1000, reason: 'http-200' })
+  telemetry.recordDecision('failed', 'http-500', 1001)
+  telemetry.recordDecision('timeout', 'deadline', 1002)
+  telemetry.recordDecision('dropped', 'queue-full', 1003)
+  telemetry.recordDecision('skipped-disabled', '', 1004)
+  telemetry.recordDecision('skipped_no_url', '', 1005)
+  telemetry.recordDecision('SKIPPEDTRIGGER', '', 1006)
+  telemetry.recordDecision('skippedNotAway', 'focus_fresh', 1007)
+
+  const snap = telemetry.snapshot()
+  assert.deepEqual(snap.counters, {
+    sent: 1,
+    failed: 1,
+    timeout: 1,
+    dropped: 1,
+    skippedDisabled: 1,
+    skippedNoUrl: 1,
+    skippedTrigger: 1,
+    skippedNotAway: 1,
+  })
+  assert.deepEqual(snap.lastDecision, { kind: 'skippedNotAway', at: 1007, reason: 'focus_fresh' })
+
+  // Unknown kinds are ignored; no arbitrary counter keys or lastDecision overwrite.
+  assert.equal(telemetry.recordDecision('bogus', 'whatever', 2000), null)
+  assert.equal(telemetry.recordDecision('', '', 2000), null)
+  assert.deepEqual(telemetry.snapshot().lastDecision, { kind: 'skippedNotAway', at: 1007, reason: 'focus_fresh' })
+
+  // Reasons are sanitized discrete codes only: URLs/secrets/control text never enter telemetry.
+  const hostile = [
+    'https://evil.example/hook?token=SUPERSECRET',
+    'header Authorization: Bearer SECRET',
+    'payload {"title":"secret"}',
+    'a/b:c',
+    'secret token with spaces',
+  ]
+  for (let i = 0; i < hostile.length; i += 1) {
+    telemetry.recordDecision('failed', hostile[i], 3000 + i)
+    const s = telemetry.snapshot()
+    assert.equal(s.lastDecision.reason, '', 'hostile reason must be dropped: ' + hostile[i])
+    assert.ok(!JSON.stringify(s).includes('SUPERSECRET') && !JSON.stringify(s).includes('SECRET'))
+  }
+  // Overlong alnum code is truncated to 48 chars; valid regex passes.
+  const longCode = 'a'.repeat(80)
+  telemetry.recordDecision('failed', longCode, 4000)
+  assert.equal(telemetry.snapshot().lastDecision.reason.length, 48)
+  assert.equal(telemetry.snapshot().lastDecision.reason, 'a'.repeat(48))
+
+  // Snapshot copies are isolated from later recording / caller mutation.
+  const copy = telemetry.snapshot()
+  copy.counters.sent = 999
+  copy.lastDecision.reason = 'mutated'
+  const fresh = telemetry.snapshot()
+  assert.equal(fresh.counters.sent, 1)
+  assert.notEqual(fresh.lastDecision.reason, 'mutated')
+
+  const reset = telemetry.reset()
+  assert.equal(reset.counters.sent, 0)
+  assert.equal(reset.lastDecision, null)
+  assert.deepEqual(telemetry.snapshot().counters, initial.counters)
 })

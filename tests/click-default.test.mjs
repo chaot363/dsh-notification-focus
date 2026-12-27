@@ -69,7 +69,7 @@ test('client：初始 state clickEnabled=true，GET /config 用 !== false 兼容
 })
 
 test('index：动作通道记录脱敏的 lastClickAction，并在 dispose 清空', () => {
-  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8')
+  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8') + '\n' + readFileSync(resolve(here, '..', 'approval-flow.js'), 'utf8')
   for (const event of ['open-queued', 'open-ignored-off', 'open-dropped-token', 'reject-delivered', 'approve-delivered', 'action-dropped']) {
     assert.ok(src.includes("recordClickAction('" + event + "')"), '缺少事件记录：' + event)
   }

@@ -203,7 +203,7 @@ test('源码扫描：全文件（除逐项豁免块外）无硬编码中文串�
 
 test('合同红线：inject 数组与字体栈', () => {
   assert.ok(src.includes("inject: ['sessions', 'slots', 'locale']"), 'inject 数组只许加已实证在位的 locale（2026-12-16 真机 spike，HANDOFF §0.3.49）')
-  assert.ok(src.includes('font-family:"Microsoft YaHei UI","Microsoft YaHei","Yu Gothic UI","Hiragino Kaku Gothic ProN","Malgun Gothic"'), '字体栈须含日韩回退且在 YaHei 之后')
+  assert.ok(src.includes('font-family:system-ui,-apple-system,"SF Pro Text","Segoe UI Variable Text","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Microsoft YaHei","Hiragino Kaku Gothic ProN","Yu Gothic UI","Apple SD Gothic Neo","Malgun Gothic","Noto Sans CJK SC","Noto Sans",Arial,sans-serif'), '跨平台字体栈须含 macOS / Windows / Linux 与日韩回退')
 })
 
 // ── 5. 无 locale 服务 / 有 locale 服务的假 ctx 真跑（沿用 settings-render 手法）──

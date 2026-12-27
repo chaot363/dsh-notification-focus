@@ -8,7 +8,7 @@
 # URL contract (DATA only; the plugin writes a v=1 action file from it):
 #   dshnotify://act?op=<op>&t=<token>[&k=<key>][&c=<callId>&s=<sessionId>&n=<toolName>&h=<argsHash>][&m=<minutes>]
 #   op  in {snooze, off, on, reject, approve, open}
-#   t   one-time token, [A-Za-z0-9_-]{8,128} (TTL is enforced by the plugin, not here)
+#   t   one-time token, [A-Za-z0-9_-]{16,128} (TTL is enforced by the plugin, not here)
 #   k   reject/approve: askedId; open: sessionId. KEY_RE: [A-Za-z0-9_.:-]{1,200}
 #   c   callId   (approve only) -- KEY_RE, same as k
 #   s   sessionId (approve only) -- KEY_RE, same as k
@@ -53,7 +53,7 @@ function Get-QueryValue {
     if (-not $pair) { continue }
     $idx = $pair.IndexOf('=')
     if ($idx -lt 0) { continue }
-    if ($pair.Substring(0, $idx) -ne $Key) { continue }
+    if ($pair.Substring(0, $idx) -cne $Key) { continue }
     $count++
     if ($count -gt 1) { $script:QueryDuplicate = $true; return $null }
     $raw = $pair.Substring($idx + 1)
@@ -87,7 +87,9 @@ $iidRaw = Get-QueryValue $query 'iid'
 # Any key that appeared more than once is a malformed/forged URL: drop it silently.
 if ($script:QueryDuplicate) { exit 0 }
 
-if (-not ($ValidOps -contains $op)) { exit 0 }
+# Case-sensitive op validation: PowerShell -contains/-eq are case-insensitive by default,
+# so 'REJECT' or 'Open' would otherwise slip through as a known op.
+if (-not ($ValidOps -ccontains $op)) { exit 0 }
 if (-not $token) { exit 0 }
 # Token shape MUST match approval-actions.js TOKEN_RE (16..128).
 # This file is ASCII-only on purpose (PS 5.1 decodes non-BOM scripts as GBK, which once
@@ -97,11 +99,11 @@ if (-not $token) { exit 0 }
 if (-not ($token -match '^[A-Za-z0-9_-]{16,128}$')) { exit 0 }
 
 $key = $null
-if ($op -eq 'reject') {
+if ($op -ceq 'reject') {
   # Reject requires askedId; query values are DATA only, never executed.
   if (-not $kRaw -or $kRaw -notmatch $KeyPattern) { exit 0 }
   $key = $kRaw
-} elseif ($op -eq 'approve') {
+} elseif ($op -ceq 'approve') {
   # 2026-11-27 approve binding: all five fields must be present and well shaped.
   if (-not $kRaw -or $kRaw -notmatch $KeyPattern) { exit 0 }
   if (-not $cRaw -or $cRaw -notmatch $KeyPattern) { exit 0 }
@@ -109,15 +111,15 @@ if ($op -eq 'reject') {
   if (-not $nRaw -or $nRaw -notmatch $ToolNamePattern) { exit 0 }
   if (-not $hRaw -or $hRaw -notmatch $ArgsHashPattern) { exit 0 }
   $key = $kRaw
-} elseif ($op -eq 'open') {
+} elseif ($op -ceq 'open') {
   # Open only focuses DSH; k is the sessionId and must still be well shaped.
   if (-not $kRaw -or $kRaw -notmatch $KeyPattern) { exit 0 }
   $key = $kRaw
 }
 
 $minutes = $null
-if ($op -eq 'snooze') {
-  if (-not ($ValidMinutes -contains $mRaw)) { exit 0 }
+if ($op -ceq 'snooze') {
+  if (-not ($ValidMinutes -ccontains $mRaw)) { exit 0 }
   $minutes = [int]$mRaw
 }
 

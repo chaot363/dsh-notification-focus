@@ -98,10 +98,19 @@ try {
 } catch { KV '系统' ([Environment]::OSVersion.VersionString) }
 KV '用户' ($env:USERNAME + ' @ ' + $env:COMPUTERNAME)
 KV '临时目录' $env:TEMP
-$dshProc = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'deepseek|dsh' } | Select-Object -First 1
+$dshProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'deepseek|dsh' })
+$dshProc = $dshProcs | Select-Object -First 1
+$script:DshPaths = @()
+foreach ($dp in $dshProcs) {
+  try {
+    $dpp = [string]$dp.Path
+    if ($dpp -and ($script:DshPaths -notcontains $dpp)) { $script:DshPaths += $dpp }
+  } catch { }
+}
 if ($dshProc) {
   KV 'DSH 进程' ($dshProc.ProcessName + '  ' + $dshProc.Path)
   try { KV 'DSH 文件版本' ($dshProc.MainModule.FileVersionInfo.FileVersion) } catch { KV 'DSH 文件版本' '(读不到)' }
+  if ($script:DshPaths.Count -gt 0) { KV 'DSH 进程路径' ($script:DshPaths -join '; ') }
 } else {
   KV 'DSH 进程' '(没在运行？请先启动 DSH 再跑本脚本，日志部分才有意义)'
 }
@@ -143,6 +152,21 @@ $startMenus = @(
   (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs')
 )
 $hits = @()
+$execMatches = @()
+$wshShortcut = $null
+try { $wshShortcut = New-Object -ComObject WScript.Shell } catch { }
+function Get-NormalTarget([string]$p) {
+  $t = [string]$p
+  if (-not $t) { return '' }
+  $t = $t.Trim().Trim('"').Trim("'")
+  $t = $t -replace '^\\\\\?\\', '' -replace '^\\\\\.\\', ''
+  return $t.Replace('/', '\').TrimEnd('\').ToLowerInvariant()
+}
+$dshNormTargets = @()
+foreach ($dp in @($script:DshPaths)) {
+  $n = Get-NormalTarget $dp
+  if ($n) { $dshNormTargets += $n }
+}
 try {
   $shell = New-Object -ComObject Shell.Application
   foreach ($dir in $startMenus) {
@@ -153,35 +177,95 @@ try {
     # Get-LnkFiles 安全遍历：不跟随 junction/reparse point。
     foreach ($f in (Get-LnkFiles $dir)) {
       try {
+        $target = ''
+        if ($wshShortcut) {
+          try { $target = [string]$wshShortcut.CreateShortcut($f).TargetPath } catch { $target = '' }
+        }
         $item = $shell.Namespace((Split-Path -Parent $f)).ParseName((Split-Path -Leaf $f))
         $id = $item.ExtendedProperty('System.AppUserModel.ID')
-        if ($id) { $hits += [pscustomobject]@{ File = $f; AppId = $id } }
+        if ($id) {
+          $rec = [pscustomobject]@{ File = $f; AppId = $id; Target = $target }
+          $hits += $rec
+          $tn = Get-NormalTarget $target
+          if ($tn -and ($dshNormTargets -contains $tn)) { $execMatches += $rec }
+        }
       } catch { }
     }
   }
 } catch { Say ('读快捷方式失败: ' + $_.Exception.Message) }
 
-# 身份解析：-Aumid 优先；否则插件安装标记（最可信的"实际身份"）；再否则开始菜单里的
-# DSH 身份线索；全都没有才退回 DshNotification。
+# 身份解析：-Aumid 优先；否则插件安装标记（最可信的"实际身份"）；再否则开始菜单里
+# 目标指向正在运行的 DSH 进程的快捷方式；再否则 DSH 身份线索；全都没有才退回 DshNotification。
+$markerAumid = ''
 if (-not $AUMID) {
   $markerFile = Join-Path (Join-Path $env:LOCALAPPDATA 'dsh-notification') 'aumid-install.json'
   if (Test-Path -LiteralPath $markerFile) {
     try {
       $mk = Get-Content -LiteralPath $markerFile -Raw -Encoding UTF8 | ConvertFrom-Json
-      if ($mk.aumid) { $AUMID = [string]$mk.aumid; $AumidSource = '插件安装标记 ' + $markerFile }
+      if ($mk.aumid) { $AUMID = [string]$mk.aumid; $markerAumid = $AUMID; $AumidSource = '插件安装标记 ' + $markerFile }
     } catch { }
+  }
+  if (-not $AUMID -and @($execMatches).Count -gt 0) {
+    $pick = $execMatches | Where-Object { $_.AppId -and ($_.AppId -match 'dsh|deepseek') } | Select-Object -First 1
+    if ($pick) {
+      $AUMID = [string]$pick.AppId
+      $AumidSource = '开始菜单快捷方式目标匹配运行中的 DSH 进程（' + $pick.File + '）'
+    }
   }
   if (-not $AUMID) {
     foreach ($hint in @('electron.app.DeepSeek Harness', 'com.deepseek.dsh', 'ai.deepseek.dsh.desktop')) {
       $hit = $hits | Where-Object { $_.AppId -eq $hint } | Select-Object -First 1
-      if ($hit) { $AUMID = [string]$hit.AppId; $AumidSource = '开始菜单里的 DSH 快捷方式'; break }
+      if ($hit) { $AUMID = [string]$hit.AppId; $AumidSource = '开始菜单里的 DSH 快捷方式（已知 host AUMID 线索）'; break }
     }
   }
   if (-not $AUMID) { $AUMID = 'DshNotification'; $AumidSource = '默认值（没找到插件标记或 DSH 快捷方式）' }
 } else {
   $AumidSource = '-Aumid 参数'
 }
+
+# 显式身份模式 + 理由（#3/#4 诊断关键字段）：host = 使用 DSH 自带身份；own = 使用插件自己的 DshNotification。
+$identityMode = 'own'
+$identityRationale = ''
+if ($AumidSource -eq '-Aumid 参数') {
+  if ($AUMID -eq 'DshNotification') {
+    $identityMode = 'own'
+    $identityRationale = 'explicit -Aumid is the plugin own identity (DshNotification)'
+  } else {
+    $identityMode = 'host'
+    $identityRationale = 'explicit -Aumid supplied on the command line: ' + $AUMID
+  }
+} elseif ($markerAumid) {
+  if ($AUMID -eq 'DshNotification') {
+    $identityMode = 'own'
+    $identityRationale = 'plugin install marker exists (' + $markerFile + ') -> own identity DshNotification is installed/registered'
+  } else {
+    $identityMode = 'host'
+    $identityRationale = 'plugin install marker specifies ' + $AUMID
+  }
+} elseif (@($execMatches).Count -gt 0) {
+  $identityMode = 'host'
+  $firstMatch = @($execMatches)[0]
+  $identityRationale = 'Start Menu shortcut target matches running DSH process: ' + $firstMatch.File + ' -> ' + $firstMatch.Target + ' (AppUserModelID=' + $firstMatch.AppId + ')'
+} elseif ($AumidSource -like '开始菜单里的 DSH 快捷方式*') {
+  $identityMode = 'host'
+  $identityRationale = 'known host AUMID hint found on a Start Menu shortcut (' + $AUMID + '); no running-process target match required'
+} else {
+  $identityMode = 'own'
+  $identityRationale = 'no host shortcut target match / known host hint found; falling back to plugin own identity DshNotification'
+}
 Say ('要检查的 AUMID: ' + $AUMID + '（来源：' + $AumidSource + '）')
+Say ('identityMode=' + $identityMode)
+Say ('identityAumid=' + $AUMID)
+Say ('identityRationale=' + $identityRationale)
+if ($script:DshPaths.Count -gt 0) {
+  Say ('正在运行的 DSH 进程路径: ' + ($script:DshPaths -join '; '))
+} else {
+  Say '正在运行的 DSH 进程路径: (无)'
+}
+Say ('开始菜单目标匹配运行中 DSH 进程的快捷方式: ' + @($execMatches).Count + ' 个')
+foreach ($em in @($execMatches)) {
+  Say ('  目标匹配: ' + $em.File + ' -> ' + $em.Target + '  [' + $em.AppId + ']')
+}
 Say ('开始菜单共找到 ' + @($hits).Count + ' 个带 AppUserModelID 的快捷方式（递归扫描）')
 
 $match = $hits | Where-Object { $_.AppId -eq $AUMID }

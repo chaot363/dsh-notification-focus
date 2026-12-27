@@ -78,10 +78,19 @@ test('speak.ps1 reads text from env, validates voices and supports -List', () =>
   assert.ok(!/param\([^)]*TTS_TEXT/s.test(s))
 })
 
+test('speak.ps1 supports optional -Rate clamped to [-10, 10]', () => {
+  const s = source('speak')
+  assert.ok(s.includes('[int]$Rate = 0'), 'must accept optional -Rate with default 0')
+  assert.ok(s.includes('$synth.Rate = $effRate'), 'must apply clamped rate to SpeechSynthesizer.Rate')
+  assert.ok(s.includes('$effRate -lt -10') && s.includes('$effRate -gt 10'), 'must clamp to [-10, 10]')
+  // Host mapping contract documented for Wave 1B wiring.
+  assert.ok(s.includes('1.0 -> 0') && s.includes('0.5 -> -5') && s.includes('2.0 -> +5'), 'ttsRate mapping comment missing')
+})
+
 test('play-file.ps1 validates the local path before any playback', () => {
   const s = source('play')
   assert.ok(s.includes('DSH_NOTIFICATION_AUDIO_FILE'))
-  for (const ext of ['.wav', '.mp3', '.m4a', '.wma', '.aac', '.flac']) {
+  for (const ext of ['.wav', '.mp3', '.m4a', '.wma', '.aac', '.flac', '.ogg', '.opus']) {
     assert.ok(s.includes("'" + ext + "'"), 'missing whitelist extension ' + ext)
   }
   assert.ok(s.includes('-LiteralPath'))
@@ -94,7 +103,11 @@ test('play-file.ps1 validates the local path before any playback', () => {
   assert.ok(s.includes('AddSeconds(25)'), 'playback cap is 25s (Host kills at 30s); 5s used to truncate longer custom sounds')
   assert.ok(!s.includes('AddSeconds(5)'), 'the old 5s cap must be gone')
   assert.ok(s.includes('PlaybackState') && s.includes('sawPlaying'), 'success must require actually reaching Playing (deadcorner P2-1: no fake success)')
+  assert.ok(s.includes('PlaybackSession.PlaybackState'), 'must read PlaybackSession.PlaybackState (player.PlaybackState is null in PS 5.1)')
   assert.ok(s.includes('PlaybackSession.Position'), 'very short sounds can finish between polls: position counts as proof of playback')
   assert.ok(s.includes("($stateName -eq 'Paused' -or $stateName -eq 'None')"), 'wait for natural end instead of cutting at 5s')
   assert.ok(s.includes("Replace('%', '%25')") && s.includes("Replace('#', '%23')"), 'path URI escaping for % and #')
+  assert.ok(s.includes('MediaFailed'), 'must observe MediaFailed for decode/open failures')
+  assert.ok(s.includes('UNSUPPORTED_CODEC_OR_DECODE_FAILED'), 'ogg/opus failures need the structured stderr token')
+  assert.ok(s.includes("[Console]::Error.WriteLine"), 'failures must write a clear stderr reason')
 })

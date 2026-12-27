@@ -1,8 +1,8 @@
 // origin: opencode-agent/hy4-flash-free | 2026-11-27T09:08:48+08:00 | 通知历史本地存储
 
 // 设计目标（对齐 state-store.js 的成熟模式）：
-//   1. 绝不 throw：文件损坏 / 权限不足 / 路径不对一律 fail-open 回 {v:1, items:[]}；
-//   2. 只存白名单字段（ts/kind/title/subtitle/sessionId），任何 token/key/secret 等字段一律丢弃；
+//   1. 绝不 throw：文件损坏 / 权限不足 / 路径不对一律 fail-open 回 {v:2, items:[]}；
+//   2. 只存白名单字段（id/ts/kind/title/subtitle/sessionId/result/webhookResult），任何 token/key/secret 等字段一律丢弃；
 //   3. 原子写：临时文件 + rename，写入串行化，失败清理临时文件并返回 false；
 //   4. 严格 schema：kind 必须合法、ts 必须是有限整数且不超过 now+60000；
 //   5. 内部不写日志、不联网、不读凭据。
@@ -11,6 +11,7 @@ import * as nodeFs from 'node:fs'
 import * as nodePath from 'node:path'
 import { homedir } from 'node:os'
 
+export const SCHEMA_VERSION = 2
 export const VALID_KINDS = Object.freeze(['success', 'approval', 'needs-input', 'error', 'idle'])
 export const DEFAULT_MAX_ITEMS = 200
 export const DEFAULT_RETENTION_DAYS = 7
@@ -20,11 +21,12 @@ const TITLE_LIMIT = 200
 const SUBTITLE_LIMIT = 300
 const TS_FUTURE_SLACK = 60 * 1000
 const SESSION_RE = /^[A-Za-z0-9_.:-]{1,200}$/
+export const ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/
 // 投递结果（可选字段，向后兼容）：旧文件没有它，读出来就是 undefined。
 export const VALID_RESULTS = Object.freeze(['delivered', 'suppressed', 'failed', 'timeout'])
 // Webhook 投递结果（0.7.2+，可选字段，向后兼容）：只存离散状态，绝不存 URL/主机/错误体/密钥。
-export const VALID_WEBHOOK_RESULTS = Object.freeze(['sent', 'failed', 'timeout'])
-const ALLOWED_KEYS = Object.freeze(['ts', 'kind', 'title', 'subtitle', 'sessionId', 'result', 'webhookResult'])
+export const VALID_WEBHOOK_RESULTS = Object.freeze(['sent', 'failed', 'timeout', 'dropped'])
+export const ALLOWED_KEYS = Object.freeze(['id', 'ts', 'kind', 'title', 'subtitle', 'sessionId', 'result', 'webhookResult'])
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -66,17 +68,18 @@ const REAL_FS = {
 
 // 校验 + 白名单裁剪：返回全新对象或 null（表示整项非法）。
 // upperTs 由调用方决定：add 用 now+60s，load 用 MAX_SAFE_INTEGER（不因时钟漂移丢旧项）。
+// 合法 id 原样保留；缺失/非法 id 由调用方在去重上下文里生成（保证唯一且确定）。
 function sanitizeItem(item, upperTs) {
   if (!isPlainObject(item)) return null
   if (!VALID_KINDS.includes(item.kind)) return null
   if (!Number.isInteger(item.ts) || item.ts < 0 || item.ts > upperTs) return null
 
-  const out = {
-    ts: item.ts,
-    kind: item.kind,
-    title: typeof item.title === 'string' ? item.title.slice(0, TITLE_LIMIT) : '',
-    subtitle: typeof item.subtitle === 'string' ? item.subtitle.slice(0, SUBTITLE_LIMIT) : '',
-  }
+  const out = {}
+  if (typeof item.id === 'string' && ID_RE.test(item.id)) out.id = item.id
+  out.ts = item.ts
+  out.kind = item.kind
+  out.title = typeof item.title === 'string' ? item.title.slice(0, TITLE_LIMIT) : ''
+  out.subtitle = typeof item.subtitle === 'string' ? item.subtitle.slice(0, SUBTITLE_LIMIT) : ''
   if (typeof item.sessionId === 'string' && SESSION_RE.test(item.sessionId)) {
     out.sessionId = item.sessionId
   }
@@ -89,6 +92,39 @@ function sanitizeItem(item, upperTs) {
   // 只输出白名单键，天然挡掉 token / apiKey / password / __proto__ 等。
   for (const k of Object.keys(out)) {
     if (!ALLOWED_KEYS.includes(k)) delete out[k]
+  }
+  return out
+}
+
+// 旧文件迁移：给缺失/重复/非法 id 的条目分配确定性稳定 id（同文件重读结果一致且唯一）。
+// 以原始文件下标与 ts 构造候选，并避开文件里所有已声明的合法 id。
+function assignLegacyIds(rawItems) {
+  const staged = []
+  const reserved = new Set()
+  for (let i = 0; i < rawItems.length; i += 1) {
+    const it = sanitizeItem(rawItems[i], Number.MAX_SAFE_INTEGER)
+    if (!it) continue
+    staged.push({ it, index: i })
+    if (it.id) reserved.add(it.id)
+  }
+  const used = new Set()
+  const out = []
+  for (const { it, index } of staged) {
+    if (it.id && !used.has(it.id)) {
+      used.add(it.id)
+      out.push(it)
+      continue
+    }
+    const base = `h_${it.ts}_${index}`
+    let candidate = base
+    let n = 0
+    while (used.has(candidate) || reserved.has(candidate)) {
+      n += 1
+      candidate = `${base}_${n}`
+    }
+    it.id = candidate
+    used.add(candidate)
+    out.push(it)
   }
   return out
 }
@@ -137,8 +173,9 @@ export function createHistoryStore(options = {}) {
   }
 
   let seq = 0
+  let idCounter = 0
   let items = []
-  let queue = Promise.resolve() // 写入串行化：并发 add/clear 不会互相踩踏
+  let queue = Promise.resolve() // 写入串行化：并发 add/remove/clear 不会互相踩踏
   let loadInFlight = null
   let everLoaded = false // 磁盘历史是否至少读过一次（防止启动早期 add 用空基线覆盖）
   let readFailed = false // 非 ENOENT 的读失败（权限/被锁）：拒绝写入，避免覆盖磁盘历史
@@ -165,7 +202,7 @@ export function createHistoryStore(options = {}) {
   // 原子写：临时文件 + rename；失败清理临时文件，返回 false（不抛）。
   async function writeItems(listItems) {
     if (!writeFn || !renameFn) return false
-    const json = JSON.stringify({ v: 1, items: listItems })
+    const json = JSON.stringify({ v: SCHEMA_VERSION, items: listItems })
     const tmp = tempPath()
     try {
       await ensureDir()
@@ -178,9 +215,33 @@ export function createHistoryStore(options = {}) {
     }
   }
 
-  const empty = () => ({ v: 1, items: [] })
+  const empty = () => ({ v: SCHEMA_VERSION, items: [] })
 
-  // 实际读盘（不排队）：load 与 add 的失败恢复共用。调用方必须保证已在写队列内串行执行，
+  function activeItems() {
+    const cutoff = currentTime() - retention * DAY_MS
+    return items.filter((it) => it.ts >= cutoff)
+  }
+
+  function activeCount() {
+    return activeItems().length
+  }
+
+  // 为新增条目生成唯一 id：调用方提供且未占用则保留，否则单调生成并避开现有全部 id。
+  function assignNewId(clean) {
+    const used = new Set()
+    for (const it of items) {
+      if (it && typeof it.id === 'string') used.add(it.id)
+    }
+    if (typeof clean.id === 'string' && ID_RE.test(clean.id) && !used.has(clean.id)) return clean.id
+    let candidate = ''
+    do {
+      idCounter += 1
+      candidate = `h_${clean.ts}_${idCounter}`
+    } while (used.has(candidate) || !ID_RE.test(candidate))
+    return candidate
+  }
+
+  // 实际读盘（不排队）：load 与 add/update/remove 的失败恢复共用。调用方必须保证已在写队列内串行执行，
   // 这样 add 失败重试时直接调本函数，不会触发 load() 的自等待（load 会排到当前 job 后面）。
   async function readFromDisk() {
     try {
@@ -196,18 +257,16 @@ export function createHistoryStore(options = {}) {
         // 仍损坏就放弃写入、保住原文件；显式 clear 仍可覆盖（用户意图明确）。
         items = []; readFailed = true; return empty()
       }
+      // 兼容 v1 / v2 / 未带版本的 { items: [...] }；null / [] / 字符串 / { foo: 1 } 仍视为损坏。
       if (!isPlainObject(parsed) || !Array.isArray(parsed.items)) {
         items = []; readFailed = true; return empty() // null / [] / 字符串 / 非数组 items
       }
       readFailed = false // 读到合法结构 = 恢复，允许后续写入
       const cutoff = currentTime() - retention * DAY_MS
-      const cleaned = []
-      for (const rawItem of parsed.items) {
-        const it = sanitizeItem(rawItem, Number.MAX_SAFE_INTEGER)
-        if (it && it.ts >= cutoff) cleaned.push(it)
-      }
+      const withIds = assignLegacyIds(parsed.items)
+      const cleaned = withIds.filter((it) => it.ts >= cutoff)
       items = sortTruncate(cleaned, limit)
-      return { v: 1, items: items.slice() }
+      return { v: SCHEMA_VERSION, items: items.slice() }
     } catch (e) {
       // 只有“文件不存在”才能当成空历史；权限/被锁等失败若也清空，
       // 下一次 add 会用空基线把整份历史覆盖掉（C1 第 2 轮 R3）。
@@ -244,10 +303,14 @@ export function createHistoryStore(options = {}) {
         await readFromDisk()
         if (readFailed) return false
       }
+      const finalId = assignNewId(clean)
+      const base = { ...clean }
+      delete base.id
+      const withId = { id: finalId, ...base }
       // 死角审查 P3-5：保留期过滤过去只在 load 做，长运行进程里 add 落盘的
       // 旧条目永不过期、界面承诺的"7 天"在显示与落盘两侧都要成立。
       const cutoff = currentTime() - retention * DAY_MS
-      const next = sortTruncate([...items, clean].filter((it) => it.ts >= cutoff), limit)
+      const next = sortTruncate([...items, withId].filter((it) => it.ts >= cutoff), limit)
       const ok = await writeItems(next)
       if (ok) items = next
       return ok
@@ -267,20 +330,64 @@ export function createHistoryStore(options = {}) {
     return job
   }
 
-  // 补录投递结果（可选字段，向后兼容）：add 时还不知道真实结果，投递结束后再回填。
-  // 用 ts+kind(+sessionId) 定位条目；找不到（被截断/已清空/损坏保护）返回 false，绝不 throw。
-  function updateResult(match, result) {
+  // 删除单条：按 id 精确定位；串行化、原子写、遵守 readFailed 保护，永不 throw。
+  // 返回 { removed, count }，count 为剩余未过期条目数。
+  function remove(id) {
+    if (typeof id !== 'string' || !ID_RE.test(id)) {
+      return Promise.resolve({ removed: false, count: activeCount() })
+    }
+    const job = queue.then(async () => {
+      try {
+        if (readFailed) {
+          await readFromDisk()
+          if (readFailed) return { removed: false, count: items.length }
+        }
+        const idx = items.findIndex((it) => it.id === id)
+        if (idx < 0) return { removed: false, count: activeCount() }
+        const next = items.slice()
+        next.splice(idx, 1)
+        const ok = await writeItems(next)
+        if (!ok) return { removed: false, count: activeCount() }
+        items = next
+        return { removed: true, count: activeCount() }
+      } catch {
+        return { removed: false, count: activeCount() }
+      }
+    })
+    queue = job.catch(() => true)
+    return job
+  }
+
+  // 解析更新定位条件：有非空 id 时按 id 精确匹配（即使 ts/kind 缺失）；
+  // 否则维持旧版 { ts, kind, sessionId } 回退匹配。
+  function buildMatcher(match) {
     const ref = match && typeof match === 'object' ? match : {}
-    if (!Number.isInteger(ref.ts) || !VALID_KINDS.includes(ref.kind)) return Promise.resolve(false)
+    if (typeof ref.id === 'string' && ref.id.length > 0) {
+      return { byId: true, id: ref.id }
+    }
+    if (!Number.isInteger(ref.ts) || !VALID_KINDS.includes(ref.kind)) return null
+    const matchSid = typeof ref.sessionId === 'string' && SESSION_RE.test(ref.sessionId) ? ref.sessionId : undefined
+    return { byId: false, ts: ref.ts, kind: ref.kind, sessionId: matchSid }
+  }
+
+  function findMatchIndex(m) {
+    if (m.byId) return items.findIndex((it) => it.id === m.id)
+    return items.findIndex((it) => it.ts === m.ts && it.kind === m.kind
+      && (m.sessionId === undefined || it.sessionId === m.sessionId))
+  }
+
+  // 补录投递结果（可选字段，向后兼容）：add 时还不知道真实结果，投递结束后再回填。
+  // 优先按 id 定位；无 id 时回退 ts+kind(+sessionId)。找不到（被截断/已清空/损坏保护）返回 false，绝不 throw。
+  function updateResult(match, result) {
     if (!VALID_RESULTS.includes(String(result))) return Promise.resolve(false)
+    const m = buildMatcher(match)
+    if (!m) return Promise.resolve(false)
     const job = queue.then(async () => {
       if (readFailed) {
         await readFromDisk() // 与 add 同口径：读失败时绝不用空基线覆盖磁盘历史
         if (readFailed) return false
       }
-      const matchSid = typeof ref.sessionId === 'string' && SESSION_RE.test(ref.sessionId) ? ref.sessionId : undefined
-      const idx = items.findIndex((it) => it.ts === ref.ts && it.kind === ref.kind
-        && (matchSid === undefined || it.sessionId === matchSid))
+      const idx = findMatchIndex(m)
       if (idx < 0) return false
       const next = items.slice()
       next[idx] = { ...next[idx], result }
@@ -295,17 +402,15 @@ export function createHistoryStore(options = {}) {
   // 补录 Webhook 投递结果（可选字段，向后兼容）：只记录离散状态，
   // 定位/落盘/readFailed 保护语义与 updateResult 完全一致，绝不 throw。
   function updateWebhookResult(match, webhookResult) {
-    const ref = match && typeof match === 'object' ? match : {}
-    if (!Number.isInteger(ref.ts) || !VALID_KINDS.includes(ref.kind)) return Promise.resolve(false)
     if (!VALID_WEBHOOK_RESULTS.includes(String(webhookResult))) return Promise.resolve(false)
+    const m = buildMatcher(match)
+    if (!m) return Promise.resolve(false)
     const job = queue.then(async () => {
       if (readFailed) {
         await readFromDisk()
         if (readFailed) return false
       }
-      const matchSid = typeof ref.sessionId === 'string' && SESSION_RE.test(ref.sessionId) ? ref.sessionId : undefined
-      const idx = items.findIndex((it) => it.ts === ref.ts && it.kind === ref.kind
-        && (matchSid === undefined || it.sessionId === matchSid))
+      const idx = findMatchIndex(m)
       if (idx < 0) return false
       const next = items.slice()
       next[idx] = { ...next[idx], webhookResult }
@@ -320,13 +425,57 @@ export function createHistoryStore(options = {}) {
   // 当前内存项的降序副本；外部修改返回值不会影响存储内部。
   // 展示侧同样过滤过期项（内存基线可能来自数天前的 load）。
   // 条目本身也浅拷贝：调用方改 it.title 之类的字段不能污染内部账本。
-  function list() {
-    const cutoff = currentTime() - retention * DAY_MS
-    return items.filter((it) => it.ts >= cutoff).map((it) => ({ ...it }))
+  // opts 可选过滤：limit / before / kind / sessionId / webhookResult / q（不区分大小写子串）。
+  function list(opts) {
+    let out = activeItems().slice().sort((a, b) => b.ts - a.ts)
+    if (isPlainObject(opts)) {
+      if (typeof opts.before === 'number' && Number.isFinite(opts.before)) {
+        const before = opts.before
+        out = out.filter((it) => it.ts < before)
+      }
+      if (typeof opts.kind === 'string' && opts.kind.length > 0) {
+        out = out.filter((it) => VALID_KINDS.includes(opts.kind) && it.kind === opts.kind)
+      }
+      if (typeof opts.sessionId === 'string' && opts.sessionId.length > 0) {
+        out = out.filter((it) => it.sessionId === opts.sessionId)
+      }
+      if (typeof opts.webhookResult === 'string' && opts.webhookResult.length > 0) {
+        out = out.filter((it) => VALID_WEBHOOK_RESULTS.includes(opts.webhookResult) && it.webhookResult === opts.webhookResult)
+      }
+      if (typeof opts.q === 'string' && opts.q.length > 0) {
+        const q = opts.q.toLowerCase()
+        out = out.filter((it) => {
+          const fields = [it.title, it.subtitle, it.sessionId, it.body]
+          return fields.some((f) => typeof f === 'string' && f.toLowerCase().includes(q))
+        })
+      }
+      if (Number.isInteger(opts.limit) && opts.limit > 0) {
+        out = out.slice(0, opts.limit)
+      }
+    }
+    return out.map((it) => ({ ...it }))
+  }
+
+  // 导出：内部走 list(opts)，只输出白名单字段的新副本，并包成稳定 JSON 信封。
+  // 绝不含 URL / 密钥 / 请求头 / 原始错误 / 用户路径。
+  function exportEntries(opts) {
+    const exported = list(opts).map((it) => {
+      const out = {}
+      for (const k of ALLOWED_KEYS) {
+        if (it[k] !== undefined) out[k] = it[k]
+      }
+      return out
+    })
+    return {
+      v: SCHEMA_VERSION,
+      exportedAt: new Date(currentTime()).toISOString(),
+      count: exported.length,
+      items: exported,
+    }
   }
 
   return {
-    filePath: target, load, add, clear, list, updateResult, updateWebhookResult,
+    filePath: target, load, add, clear, list, remove, exportEntries, updateResult, updateWebhookResult,
     // 诊断用：最近一次读盘是否失败（损坏/被锁）。调用方据此把"空历史"与"读失败"分开显示。
     get readFailed() { return readFailed },
   }

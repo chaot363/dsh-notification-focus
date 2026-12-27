@@ -48,8 +48,9 @@ export function securityElementEscape(value) {
     .replace(/'/g, '&apos;')
 }
 
+// Token shape MUST match approval-actions.js TOKEN_RE and notify-action-handler.ps1 (16..128).
 function isTokenShape(token) {
-  return typeof token === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(token)
+  return typeof token === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(token)
 }
 
 // 数字分钟归一化：只接受白名单里的整数（字符串 '010' 会被归一为 10，仍属白名单值）。
@@ -177,7 +178,12 @@ export function createTokenVerifier({
       const t = Number(at)
       prune(t)
       const generated = String(random()).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 128)
-      const token = isTokenShape(generated) ? generated : 'tok' + t.toString(36) + Math.random().toString(36).slice(2)
+      let token = isTokenShape(generated) ? generated : ''
+      if (!token) {
+        const seed = ('tok' + t.toString(36) + Math.random().toString(36).slice(2)).replace(/[^A-Za-z0-9_-]/g, '')
+        token = seed.slice(0, 128)
+        while (token.length < 16) token += '0'
+      }
       issued.set(token, t + ttlMs)
       return token
     },

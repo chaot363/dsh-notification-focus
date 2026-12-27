@@ -16,7 +16,7 @@ import { EventEmitter } from 'node:events'
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
 const clientSrc = readFileSync(join(root, 'client.js'), 'utf8').replace(/\r\n/g, '\n')
-const hostSrc = readFileSync(join(root, 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+const hostSrc = ['index.js', 'routes.js', 'approval-flow.js'].map((f) => readFileSync(join(root, f), 'utf8').replace(/\r\n/g, '\n')).join('\n')
 
 // 隔离持久化目录，绝不碰用户真实 settings.json（与 types-mode 同法）
 const stateDir = mkdtempSync(join(tmpdir(), 'dshnotify-b7-'))
@@ -242,7 +242,7 @@ test('④ Host 源码接线：/focus 记录 atMono，门控调用都传单调时
   assert.ok(hostSrc.includes('atMono: 0'), '初值必须无有效单调时间（fail-open）')
   assert.ok(hostSrc.includes('shouldNotifyNow(now, focusState, quietActive, snoozeUntil, ALWAYS_NOTIFY, sid, monotonicNow())'),
     'shouldDeliver 必须传单调时基')
-  assert.ok(hostSrc.includes('isFocusSuppressed(now, focusState, quietActive, snoozeUntil, ALWAYS_NOTIFY, sid, monotonicNow())'),
+  assert.ok(hostSrc.includes('isFocusSuppressed(now, h.focusState, quietActive, h.snoozeUntil, h.ALWAYS_NOTIFY, sid, monotonicNow())'),
     '审批挂起判定必须传单调时基')
   assert.ok(!hostSrc.includes('const fresh = Number(now) - Number(focus?.at || 0) < FOCUS_FRESH_MS'),
     '旧的墙钟新鲜度判定必须删除（半改会留下第二真相）')

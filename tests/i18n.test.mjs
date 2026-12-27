@@ -354,3 +354,39 @@ test('describeIdentity/describeRegFix/identityFailureReason：en 无 CJK、zh �
   )
   assert.ok(!CJK_RE.test(reason({ shortcut: 'C:\\x\\DSH.lnk', setting: 'DisabledByFancyNewPolicy' }, 'en')))
 })
+
+// ── 0.8.0 Wave 1: 32 new host keys in all 6 languages + placeholder parity ──
+test('0.8.0: new host keys exist in all 6 languages with placeholder parity; Linux action labels match approval labels', () => {
+  const newKeys = [
+    'host.linux.actionOpen', 'host.linux.actionReject', 'host.linux.actionApprove',
+    'host.health.linuxNoBus.title', 'host.health.linuxNoBus.hint',
+    'host.health.linuxDaemonDegraded.title', 'host.health.linuxDaemonDegraded.hint',
+    'host.health.macosUnavailable.title', 'host.health.macosUnavailable.hint',
+    'host.health.macosDndTccHint', 'host.health.winSettingCacheLagHint',
+    'host.health.report.channel', 'host.health.report.macosSection', 'host.health.report.linuxSection',
+    'host.health.report.webSection', 'host.health.report.backend', 'host.health.report.clickCapability',
+    'host.health.report.dndState', 'host.health.report.dndUnknownReason', 'host.health.report.dbusServer',
+    'host.health.report.dbusCapabilities', 'host.health.report.actionDaemon', 'host.health.report.picker',
+    'host.health.report.audio', 'host.health.report.tts', 'host.health.report.fallbackReason',
+    'host.webhook.invalidHeaders', 'host.webhook.invalidCustomTemplate',
+    'host.webhook.statusDropped', 'host.webhook.statusSent', 'host.webhook.statusFailed', 'host.webhook.statusTimeout',
+  ]
+  const placeholders = (s) => [...new Set([...String(s).matchAll(/\{(\w+)\}/g)].map((m) => m[1]))].sort()
+  assert.deepEqual(placeholders(STRINGS.en['host.health.macosDndTccHint']), ['reason'])
+  for (const key of newKeys) {
+    assert.equal(typeof STRINGS.en[key], 'string', 'en missing ' + key)
+    assert.deepEqual(placeholders(STRINGS.en[key]), key === 'host.health.macosDndTccHint' ? ['reason'] : [], key + ' unexpected placeholder')
+    for (const loc of LOCALES) {
+      const v = STRINGS[loc][key]
+      assert.equal(typeof v, 'string', loc + ' missing ' + key)
+      assert.ok(v.trim().length > 0, loc + ' empty ' + key)
+      assert.deepEqual(placeholders(v), placeholders(STRINGS.en[key]), loc + ' placeholder mismatch ' + key)
+      if (loc !== 'en') assert.notEqual(v, STRINGS.en[key], loc + ' must not be English copy for ' + key)
+    }
+  }
+  for (const loc of LOCALES) {
+    assert.equal(STRINGS[loc]['host.linux.actionReject'], STRINGS[loc]['host.approval.reject'], loc + ' reject label must match')
+    assert.equal(STRINGS[loc]['host.linux.actionApprove'], STRINGS[loc]['host.approval.approveOnce'], loc + ' approve label must match')
+    assert.ok(STRINGS[loc]['host.linux.actionOpen'].trim().length > 0, loc + ' actionOpen empty')
+  }
+})

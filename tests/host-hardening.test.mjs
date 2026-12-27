@@ -167,9 +167,10 @@ test('commandPreview: 常见密钥形态脱敏', () => {
 })
 
 test('9 条 POST 路由统一用 readJsonBody，不再手写字符串拼接', () => {
-  const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8') + '\n' +
+    readFileSync(new URL('../routes.js', import.meta.url), 'utf8')
   const code = src.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
-  const uses = code.match(/readJsonBody\(req, /g) || []
+  const uses = code.match(/(?:h\.)?readJsonBody\(req, /g) || []
   assert.ok(uses.length >= 9, '至少 9 条 POST 路由使用公共读取器，实际 ' + uses.length)
   assert.ok(!/raw \+= (chunk|c)/.test(code), '不得再 raw += chunk（按 UTF-16 计长且会劈多字节字符）')
   assert.ok(!/buf \+= c/.test(code), 'repair 路由也不得手写读取器')
@@ -189,7 +190,9 @@ test('rememberToolArgs: 同键新参数超 64KB 时删旧记录并置 tombstone'
 })
 
 test('Host 加固接线守卫：生命周期 epoch / 历史结果补录 / 动作临时文件清理 / 懒签发令牌', () => {
-  const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8') + '\n' +
+    readFileSync(new URL('../delivery.js', import.meta.url), 'utf8') + '\n' +
+    readFileSync(new URL('../approval-flow.js', import.meta.url), 'utf8')
   assert.ok(src.includes('function lifecycleStale(epoch)'), 'epoch 守卫必须存在')
   const staleChecks = src.match(/lifecycleStale\(epoch\)/g) || []
   assert.ok(staleChecks.length >= 6, '自检/首装的关键 await 后都要检查，实际 ' + staleChecks.length)

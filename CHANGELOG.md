@@ -6,6 +6,29 @@ Requires **DSH Desktop `>=0.3.0-rc.1`** from `0.6.2` onwards (compatible with **
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-27
+
+### Added
+- **Tri-platform native depth:** Windows delivery hardening (`preview-sound.ps1`, `play-file.ps1`, `notify-action-handler.ps1`, `speak.ps1 -Rate`, `diagnose.ps1` host-vs-own AUMID parsing, `system-dnd.js` real parent `StartTime` with clock-jump fail-open); macOS capability probing (`probeMacosCapabilities`), TCC-aware DND probing, `terminal-notifier -activate`, read-only frontmost probe, picker TCC error classification and `say -r`; Linux D-Bus capability probing (`probeLinuxCapabilities`), rich hints/icon/localized `openLabel`, unlimited daemon self-heal (`degraded`, `SIGKILL`), multi-DE DND chain, `qarma`, `previewLinuxSound`, `listLinuxVoices`, `ttsRate` and **opt-in L8 D-Bus approval actions** (off by default, never calls `ctx.approval.decide/request`).
+- **Extended Webhook v2 and unified `webhook-contract.js`:** single-source SSRF contract shared by settings, sender and tests; bounded retries (`maxRetries=2`, `300ms`/`900ms` backoff, `Retry-After` cap, `dispose()`); `dropped` observability; non-signing secret decoupling; up to 8 safe custom request headers with a forbidden/hop-by-hop blacklist; JSON-escaped custom template for `generic`; non-sensitive telemetry (`createWebhookTelemetry`); strict stripping of all 5 Webhook sensitive keys.
+- **History v2:** `SCHEMA_VERSION=2` with v1 migration, stable unique `id`, `dropped` status, single-item `remove`, filtered `list` and sanitized `exportEntries`.
+- **Speech rate `ttsRate` (`0.5`–`2.0`) and 8 audio formats:** `.wav`, `.mp3`, `.m4a`, `.wma`, `.aac`, `.flac`, `.ogg`, `.opus` across platforms.
+- **OS-adaptive 4-tab settings and platform capability strip:** Linux L8 approval gating, Extended Webhook v2 collapsible panel, History v2 pills and sanitized export, guided `#3`/`#4` troubleshooting cards with one-click copy scrubbed diagnostic report, ARIA `tablist`, `:focus-visible` and `prefers-reduced-motion`.
+- **Cross-platform health and scrubbed diagnostics:** `health.js` degradation across platforms, `errorTail` and POSIX path scrubbing, 6-language keys (288 host + 458 client) with full symmetry.
+- **Permanent anti-regression release gates and CI:** 4 gates in `release-check.mjs` and `verify-tarball.mjs` (6-language parity, CSS redline, privacy contract, docs truthfulness); self-contained `tests/linux-dbus-e2e.test.mjs` and headless Ubuntu `dbus-run-session` E2E CI plus expanded macOS read-only smoke.
+
+### Changed
+- **Host modularization:** `approval-flow.js` (818 lines), `routes.js` (1,607 lines, 24 HTTP routes uniformly guarded) and `delivery.js` (617 lines) extracted from `index.js` (`apply()` reduced from 3,130 to 817 lines) with identical exports/`__test` surface; both manifests align at 46 `files` entries and 50 tarball files.
+- **Six-language public READMEs synced for `0.7.3`:** updated install pins to `0.7.3`, added localized hero showcase links (`01-hero-overview-zh.png`, `-zh-TW.png`, `-ja.png`, `-ko.png`, `-ru.png`) and grounded tri-platform, Webhook v2, History v2 and UI highlights in all six languages.
+- **Published manifest (`package.publish.json`) description refreshed for `0.7.3`:** OS-adaptive 4-tab settings, Extended Webhook v2, History v2, `ttsRate`, 8 audio formats, opt-in Windows/macOS/Linux approval actions and guided diagnostics.
+- **Refreshed showcase screenshots:** five Showcase PNGs updated for the `0.7.3` tri-platform feature set.
+
+### Fixed
+- **Privacy hardening:** `errorTail` and POSIX paths are scrubbed from health diagnostics and copied diagnostic reports; all 5 Webhook sensitive/custom keys are strictly stripped from config backups/exports/imports and diagnostic reports.
+- **Windows:** audio preview failures return exit code 3; PS 5.1 playback state and `.ogg`/`.opus` codec errors are handled; action handler tokens enforce case-insensitive matching and length `16..128`; DND probe uses the real parent `StartTime` and fails open on clock jumps.
+- **Muted-approval leak:** fixed `pendingApprovals` leakage when approval notifications are muted.
+- **macOS/Linux:** macOS picker TCC errors are classified and 8 audio suffixes supported; Linux daemon self-heal is unbounded with `degraded`/`SIGKILL` state instead of giving up permanently.
+
 ## [0.7.2] - 2026-12-27
 
 ### Added

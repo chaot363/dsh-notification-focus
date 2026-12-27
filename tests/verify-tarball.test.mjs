@@ -6,7 +6,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, cpSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -14,16 +14,30 @@ import { spawnSync } from 'node:child_process'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const TOOL_PATH = path.resolve(HERE, '../../../tools/verify-tarball.mjs')
+const RELEASE_CHECK_PATH = path.resolve(HERE, '../../../tools/release-check.mjs')
 const hasTool = existsSync(TOOL_PATH)
+const hasReleaseCheck = existsSync(RELEASE_CHECK_PATH)
 const SKIP = hasTool ? false : 'tools/verify-tarball.mjs 不存在（公开镜像环境），跳过'
+const SKIP_GATES = hasTool && hasReleaseCheck
+  ? false
+  : (!hasTool ? SKIP : 'tools/release-check.mjs 不存在（公开镜像环境），跳过')
 
 const { verifyTarball } = hasTool ? await import(pathToFileURL(TOOL_PATH).href) : {}
+const {
+  checkI18nSymmetry,
+  checkClientCssRedlines,
+  checkPrivacyContracts,
+  checkDocsTruthfulness,
+  VALID_DSW_TOKENS,
+} = hasReleaseCheck ? await import(pathToFileURL(RELEASE_CHECK_PATH).href) : {}
 
 const CHECK_NAMES = [
   'tarball-exists-and-extract',
   'manifest-contract',
   'files-completeness',
   'package-name-rewrite',
+  'i18n-symmetry',
+  'client-css-redlines',
   'privacy-secret-scan',
   'ps1-bom-contract',
   'esm-syntax-and-import-smoke',
@@ -33,6 +47,67 @@ const RELEASE_NAME = 'dsh-notification-focus'
 const LOCAL_ID = '@local/dsh-notification'
 const CHINESE_PS1 = '\uFEFF' + '写-输出 "你好，世界"\n'
 const ASCII_PS1 = 'Write-Output "hello"\n'
+
+// 测试夹具：所有 --dsw-* token 合法用满 19 个（避免僵尸白名单），字重仅 400，无原生 select
+const DSW_TOKENS_FIXTURE = [
+  '--dsw-alias-bg-base',
+  '--dsw-alias-bg-layer-2',
+  '--dsw-alias-bg-layer-3',
+  '--dsw-alias-bg-skeleton',
+  '--dsw-alias-border-l2',
+  '--dsw-alias-border-l3',
+  '--dsw-alias-border-l4',
+  '--dsw-alias-label-primary',
+  '--dsw-alias-label-primary-foreground',
+  '--dsw-alias-label-secondary',
+  '--dsw-alias-label-tertiary',
+  '--dsw-alias-state-business-primary',
+  '--dsw-alias-state-error-primary',
+  '--dsw-alias-state-success-primary',
+  '--dsw-alias-state-warn-label',
+  '--dsw-alias-state-warn-primary',
+  '--dsw-alias-interactive-bg-hover',
+  '--dsw-elevation-prominent',
+  '--dsw-radius-md',
+]
+const DSW_CSS_FIXTURE = DSW_TOKENS_FIXTURE.map((t, i) => `.t${i}{color:var(${t},#000)}`).join('\n')
+
+const CLIENT_VALID_SOURCE = [
+  "export const id = 'dsh-notification-focus'",
+  'const STYLE = `',
+  DSW_CSS_FIXTURE,
+  '.dshnotify-x{font-weight:400}',
+  '`',
+  '// === I18N STRINGS BEGIN ===',
+  'const STRINGS_UI = {',
+  "  zh: { 'ui.kind.success': '任务完成', 'ui.count': '{n} 条' },",
+  "  en: { 'ui.kind.success': 'Task completed', 'ui.count': '{n} items' },",
+  "  'zh-Hant': { 'ui.kind.success': '任務完成', 'ui.count': '{n} 條' },",
+  "  ja: { 'ui.kind.success': 'タスク完了', 'ui.count': '{n} 件' },",
+  "  ru: { 'ui.kind.success': 'Задача выполнена', 'ui.count': '{n} шт.' },",
+  "  ko: { 'ui.kind.success': '작업 완료', 'ui.count': '{n}개' },",
+  '}',
+  '// === I18N STRINGS END ===',
+  'style.textContent = STYLE',
+].join('\n')
+
+const HOST_I18N_FIXTURE = [
+  "import { PACKS } from './i18n-packs.js'",
+  "export const LOCALES = Object.freeze(['zh', 'en', 'zh-Hant', 'ja', 'ru', 'ko'])",
+  "const ZH = Object.freeze({ 'host.hi': '你好', 'host.count': '{n} 条' })",
+  "const EN = Object.freeze({ 'host.hi': 'Hello', 'host.count': '{n} items' })",
+  'const STRINGS_BASE = { zh: ZH, en: EN }',
+  'Object.assign(STRINGS_BASE, PACKS)',
+  'export const STRINGS = Object.freeze(STRINGS_BASE)',
+].join('\n')
+const HOST_PACKS_FIXTURE = [
+  'export const PACKS = {',
+  "  'zh-Hant': { 'host.hi': '你好', 'host.count': '{n} 條' },",
+  "  ja: { 'host.hi': 'こんにちは', 'host.count': '{n} 件' },",
+  "  ru: { 'host.hi': 'Привет', 'host.count': '{n} шт.' },",
+  "  ko: { 'host.hi': '안녕하세요', 'host.count': '{n}개' },",
+  '}',
+].join('\n')
 
 function validFiles(overrides = {}) {
   const pkg = {
@@ -47,7 +122,9 @@ function validFiles(overrides = {}) {
     'package.json': JSON.stringify(pkg, null, 2) + '\n',
     'index.js': "export const name = 'dsh-notification'\nexport function apply() { return { ok: true } }\nexport const inject = ['webServer', 'connection']\n",
     'helper.js': 'export function helper() { return 42 }\n',
-    'client.js': "export const id = 'dsh-notification-focus'\nconsole.log(id)\n",
+    'client.js': CLIENT_VALID_SOURCE,
+    'i18n.js': HOST_I18N_FIXTURE,
+    'i18n-packs.js': HOST_PACKS_FIXTURE,
     'cordis.patch.yml': 'insert:\n  - id: dsh-notification\n    name: dsh-notification-focus\n',
     'README.md': '# dsh-notification-focus\n\nHello.\n',
     'LICENSE': 'MIT\n',
@@ -123,10 +200,10 @@ function listVerifyTemps() {
   return readdirSync(tmpdir()).filter((n) => n.startsWith('dsh-verify-tarball-') || n.startsWith('dsh-verify-state-')).sort()
 }
 
-test('有效合成 tarball 通过全部 7 项检查（清单/改写/隐私/BOM/语法/导入冒烟）', { skip: SKIP }, async () => {
+test('有效合成 tarball 通过全部 9 项检查（清单/改写/6语/CSS红线/隐私/BOM/语法/导入冒烟）', { skip: SKIP }, async () => {
   const files = validFiles()
   const filesList = [
-    'package.json', 'index.js', 'helper.js', 'client.js', 'cordis.patch.yml', 'README.md', 'LICENSE',
+    'package.json', 'index.js', 'helper.js', 'client.js', 'i18n.js', 'i18n-packs.js', 'cordis.patch.yml', 'README.md', 'LICENSE',
     'assets/**', 'ascii.ps1', 'chinese.ps1',
   ]
   const result = await verifyFiles(files, { filesList })
@@ -334,7 +411,7 @@ test('CLI: --help 退出 0，--tgz --json 输出可解析 JSON，坏包退出 1'
     writeFileSync(manifestPath, JSON.stringify({
       name: RELEASE_NAME,
       version: '0.7.1',
-      files: ['package.json', 'index.js', 'helper.js', 'client.js', 'cordis.patch.yml', 'README.md', 'LICENSE', 'assets/**', 'ascii.ps1', 'chinese.ps1'],
+      files: ['package.json', 'index.js', 'helper.js', 'client.js', 'i18n.js', 'i18n-packs.js', 'cordis.patch.yml', 'README.md', 'LICENSE', 'assets/**', 'ascii.ps1', 'chinese.ps1'],
     }))
     const good = spawnSync(process.execPath, [TOOL_PATH, '--tgz', tgzPath, '--manifest', manifestPath, '--json', '--skip-import-smoke'], { encoding: 'utf8' })
     assert.equal(good.status, 0, good.stderr)
@@ -353,4 +430,240 @@ test('CLI: --help 退出 0，--tgz --json 输出可解析 JSON，坏包退出 1'
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+// ════════════════════════════════════════════════════════════════════════
+// 0.7.3 Wave 3 永久反回归门禁：正/负 fixture 动态故障注入
+// ════════════════════════════════════════════════════════════════════════
+
+const PLUGIN_SRC = path.resolve(HERE, '..')
+
+function mutateFile(dir, name, mutate) {
+  const p = path.join(dir, name)
+  const before = readFileSync(p, 'utf8')
+  const after = mutate(before)
+  assert.notEqual(after, before, `故障注入未命中 ${name}`)
+  writeFileSync(p, after)
+}
+
+function makePrivacyFixture(mutator) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'dsh-gate-privacy-'))
+  for (const name of ['i18n.js', 'i18n-packs.js', 'webhook-contract.js', 'channel.js', 'state-store.js', 'health.js']) {
+    cpSync(path.join(PLUGIN_SRC, name), path.join(dir, name))
+  }
+  if (mutator) mutator(dir)
+  return dir
+}
+
+function cleanDocsFixture() {
+  return {
+    expectedVersion: '0.7.2',
+    securitySource: [
+      '# Security Policy',
+      '- **Zero external network calls by default.** No outbound HTTP requests unless you opt in to the optional Webhook.',
+      '- **默认零外部联网。** 仅在用户手动启用 Webhook 时才会向外发送（默认关闭）。',
+    ].join('\n'),
+    templateSources: {
+      'bug_report.yml': [
+        'name: Bug report',
+        'body:',
+        '  - type: input',
+        '    id: os-version',
+        '    attributes:',
+        '      label: OS / Platform and version',
+        '      description: Windows 11 build 22631, macOS 14, or Ubuntu 24.04 (cross-platform operating system).',
+        '    validations:',
+        '      required: true',
+      ].join('\n'),
+      'feature_request.yml': [
+        'name: Feature request',
+        'body:',
+        '  - type: markdown',
+        '    attributes:',
+        '      value: |',
+        '        This plugin is cross-platform (Windows, macOS, Linux) and makes zero external network calls by default unless you opt in to the Webhook.',
+      ].join('\n'),
+    },
+    readmes: {
+      'README.public.md': ['# README', 'dsh-notification-focus@0.7.2', ''].join(String.fromCharCode(10)),
+      'docs-public/README.ja.md': 'dsh-notification-focus@0.7.2\n',
+      'docs-public/README.ko.md': 'dsh-notification-focus@0.7.2\n',
+      'docs-public/README.ru.md': 'dsh-notification-focus@0.7.2\n',
+      'docs-public/README.zh-TW.md': 'dsh-notification-focus@0.7.2\n',
+    },
+  }
+}
+
+test('verify-tarball 集成：i18n 缺键 -> i18n-symmetry 失败；20 个 token -> client-css-redlines 失败', { skip: SKIP }, async (t) => {
+  await t.test('i18n-symmetry', async () => {
+    const brokenClient = CLIENT_VALID_SOURCE.replace(", 'ui.count': '{n} 条'", '')
+    const result = await verifyFiles(validFiles({ 'client.js': brokenClient }))
+    assert.equal(result.ok, false)
+    const check = checkByName(result, 'i18n-symmetry')
+    assert.equal(check.ok, false)
+    assert.match(check.detail, /ui\.count|缺少键/)
+  })
+  await t.test('client-css-redlines', async () => {
+    const brokenClient = CLIENT_VALID_SOURCE + "\nconst rogue = 'var(--dsw-alias-rogue-extra)'\n"
+    const result = await verifyFiles(validFiles({ 'client.js': brokenClient }))
+    assert.equal(result.ok, false)
+    const check = checkByName(result, 'client-css-redlines')
+    assert.equal(check.ok, false)
+    assert.match(check.detail, /--dsw-alias-rogue-extra/)
+  })
+})
+
+test('Gate 1 checkI18nSymmetry：干净 fixture PASS；缺键/缺语言/占位符不一致 FAIL', { skip: SKIP_GATES }, async (t) => {
+  const clean = checkI18nSymmetry({
+    clientSource: CLIENT_VALID_SOURCE,
+    i18nSource: HOST_I18N_FIXTURE,
+    packsSource: HOST_PACKS_FIXTURE,
+  })
+  assert.equal(clean.ok, true, clean.errors.join('\n'))
+  assert.equal(clean.stats.clientLocales, 6)
+  assert.equal(clean.stats.hostLocales, 6)
+  assert.ok(Array.isArray(VALID_DSW_TOKENS) && VALID_DSW_TOKENS.length === 19)
+
+  await t.test('client 缺键', () => {
+    const missingKey = CLIENT_VALID_SOURCE.replace(", 'ui.count': '{n} 条'", '')
+    const res = checkI18nSymmetry({ clientSource: missingKey, i18nSource: HOST_I18N_FIXTURE, packsSource: HOST_PACKS_FIXTURE })
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /缺少键.*ui\.count/.test(e)), res.errors.join('\n'))
+  })
+  await t.test('client 缺语言 ko', () => {
+    const missingLocale = CLIENT_VALID_SOURCE.replace(/^\s*ko:.*\r?\n/m, '')
+    const res = checkI18nSymmetry({ clientSource: missingLocale, i18nSource: HOST_I18N_FIXTURE, packsSource: HOST_PACKS_FIXTURE })
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /缺少语言\s+ko/.test(e)), res.errors.join('\n'))
+  })
+  await t.test('client 占位符不一致', () => {
+    const badPlaceholder = CLIENT_VALID_SOURCE.replace("'ui.count': '{n} 条'", "'ui.count': '{m} 条'")
+    const res = checkI18nSymmetry({ clientSource: badPlaceholder, i18nSource: HOST_I18N_FIXTURE, packsSource: HOST_PACKS_FIXTURE })
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /占位符不一致/.test(e)), res.errors.join('\n'))
+  })
+  await t.test('Host 词包缺键', () => {
+    const badPacks = HOST_PACKS_FIXTURE.replace(", 'host.count': '{n} 件'", '')
+    const res = checkI18nSymmetry({ clientSource: CLIENT_VALID_SOURCE, i18nSource: HOST_I18N_FIXTURE, packsSource: badPacks })
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /Host STRINGS\[ja\] 缺少键 host\.count/.test(e)), res.errors.join('\n'))
+  })
+})
+
+test('Gate 2 checkClientCssRedlines：干净 fixture PASS；未知 token/字重 600/内联 fontWeight/h(select) FAIL', { skip: SKIP_GATES }, async (t) => {
+  const clean = checkClientCssRedlines({ clientSource: CLIENT_VALID_SOURCE })
+  assert.equal(clean.ok, true, clean.errors.join('\n'))
+  assert.equal(clean.usedTokens.length, 19)
+
+  await t.test('第 20 个 --dsw-* token', () => {
+    const src = CLIENT_VALID_SOURCE + "\nconst bad = 'var(--dsw-alias-rogue-extra)'\n"
+    const res = checkClientCssRedlines({ clientSource: src })
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /未知.*--dsw-alias-rogue-extra/.test(e)), res.errors.join('\n'))
+  })
+  await t.test('白名单僵尸 token（radius-md 未使用）', () => {
+    const src = CLIENT_VALID_SOURCE.replaceAll('--dsw-radius-md', '--dsw-alias-bg-base')
+    const res = checkClientCssRedlines({ clientSource: src })
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /僵尸 token: --dsw-radius-md/.test(e)), res.errors.join('\n'))
+  })
+  await t.test('font-weight: 600', () => {
+    const src = CLIENT_VALID_SOURCE.replace('.dshnotify-x{font-weight:400}', '.dshnotify-x{font-weight:600}')
+    const res = checkClientCssRedlines({ clientSource: src })
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /非法 font-weight: 600/.test(e)), res.errors.join('\n'))
+  })
+  await t.test("内联 fontWeight: '700'", () => {
+    const src = CLIENT_VALID_SOURCE + "\nconst badStyle = { fontWeight: '700' }\n"
+    const res = checkClientCssRedlines({ clientSource: src })
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /非法内联 fontWeight: 700/.test(e)), res.errors.join('\n'))
+  })
+  await t.test("原生 h('select', ...)", () => {
+    const src = CLIENT_VALID_SOURCE + "\nconst badSelect = h('select', {})\n"
+    const res = checkClientCssRedlines({ clientSource: src })
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /原生/.test(e) && /select/.test(e)), res.errors.join('\n'))
+  })
+})
+
+test('Gate 3 checkPrivacyContracts：干净仓库 PASS；dummy secret/header/template/POSIX 路径泄漏 FAIL', { skip: SKIP_GATES }, async (t) => {
+  const cleanRepo = await checkPrivacyContracts({ pluginDir: PLUGIN_SRC })
+  assert.equal(cleanRepo.ok, true, cleanRepo.errors.join('\n'))
+
+  const leakCases = [
+    ['exportConfigSnapshot 泄露 webhookSecret', (dir) => mutateFile(dir, 'state-store.js', (s) => s.replace(/^[ \t]*delete settings\.webhookSecret\r?\n/m, ''))],
+    ['exportConfigSnapshot 泄露 webhookCustomHeaders', (dir) => mutateFile(dir, 'state-store.js', (s) => s.replace(/^[ \t]*delete settings\.webhookCustomHeaders\r?\n/m, ''))],
+    ['exportConfigSnapshot 泄露 webhookCustomTemplate', (dir) => mutateFile(dir, 'state-store.js', (s) => s.replace(/^[ \t]*delete settings\.webhookCustomTemplate\r?\n/m, ''))],
+    ['parseImportedConfig 泄露 webhookSecret', (dir) => mutateFile(dir, 'state-store.js', (s) => s.replace(/^[ \t]*delete clean\.webhookSecret\r?\n/m, ''))],
+    ['health.js errorTail 未脱敏（POSIX/Windows 路径泄漏）', (dir) => mutateFile(dir, 'health.js', (s) => s.replace("scrubDiagnosticText(tailParts.join(' ')).slice(0, 400)", "tailParts.join(' ').slice(0, 400)"))],
+  ]
+  for (const [label, mutator] of leakCases) {
+    await t.test(label, async () => {
+      const dir = makePrivacyFixture(mutator)
+      try {
+        const res = await checkPrivacyContracts({ pluginDir: dir })
+        assert.equal(res.ok, false, `${label} 应被门禁拦下`)
+        const joined = res.errors.join('\n')
+        if (/webhookSecret|webhookCustomHeaders|webhookCustomTemplate/.test(label)) {
+          assert.match(joined, /webhookSecret|webhookCustomHeaders|webhookCustomTemplate/)
+        } else {
+          assert.match(joined, /errorTail|Alice|alice/)
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    })
+  }
+})
+
+test('Gate 4 checkDocsTruthfulness：干净 fixture PASS；无资格联网声明/Windows-only/版本钉回归 FAIL', { skip: SKIP_GATES }, async (t) => {
+  const clean = await checkDocsTruthfulness(cleanDocsFixture())
+  assert.equal(clean.ok, true, clean.errors.join('\n'))
+
+  await t.test('SECURITY.md 无资格 "Zero network calls"', async () => {
+    const fixture = cleanDocsFixture()
+    fixture.securitySource = '# Security\n- **Zero network calls.** There are no outbound HTTP requests.\n'
+    const res = await checkDocsTruthfulness(fixture)
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /SECURITY\.md.*zero network calls/.test(e)), res.errors.join('\n'))
+  })
+  await t.test('SECURITY.md 无资格「零外网请求」', async () => {
+    const fixture = cleanDocsFixture()
+    fixture.securitySource = '# 安全\n- **零外网请求。** 本地插件不发请求。\n'
+    const res = await checkDocsTruthfulness(fixture)
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /SECURITY\.md.*零外网请求/.test(e)), res.errors.join('\n'))
+  })
+  await t.test('ISSUE_TEMPLATE intentionally Windows-only', async () => {
+    const fixture = cleanDocsFixture()
+    fixture.templateSources['feature_request.yml'] += '\nThis plugin is intentionally Windows-only.\n'
+    const res = await checkDocsTruthfulness(fixture)
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /feature_request\.yml.*Windows-only/.test(e)), res.errors.join('\n'))
+  })
+  await t.test('ISSUE_TEMPLATE 必填 Windows 构建号且无跨平台 OS 说明', async () => {
+    const fixture = cleanDocsFixture()
+    fixture.templateSources['bug_report.yml'] = [
+      'name: Bug report',
+      'body:',
+      '  - type: input',
+      '    id: windows-build',
+      '    attributes:',
+      '      label: Windows version and build',
+      '      description: Windows 10 or 11 plus build number from winver',
+      '    validations:',
+      '      required: true',
+    ].join('\n')
+    const res = await checkDocsTruthfulness(fixture)
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /bug_report\.yml.*Windows-only/.test(e)), res.errors.join('\n'))
+  })
+  await t.test('README 版本钉回归 0.7.1', async () => {
+    const fixture = cleanDocsFixture()
+    fixture.readmes['docs-public/README.ja.md'] = 'dsh-notification-focus@0.7.1\n'
+    const res = await checkDocsTruthfulness(fixture)
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /README\.ja\.md.*0\.7\.1.*不一致/.test(e)), res.errors.join('\n'))
+  })
 })

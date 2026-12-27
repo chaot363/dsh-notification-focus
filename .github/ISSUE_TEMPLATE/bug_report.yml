@@ -6,15 +6,15 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting! Please **remove personal paths, email addresses, session IDs and tokens** before pasting any diagnostic output.
-        感谢反馈！粘贴诊断内容前请先**删除个人路径、邮箱地址、会话 id 与令牌**。
+        Thanks for reporting! Before pasting any diagnostic output, please **remove personal paths, email addresses, session IDs and tokens** — or better, use the one-click **copy scrubbed diagnostic report** button in Settings (guided `#3`/`#4` troubleshooting card / Export diagnostics). It automatically strips Windows and POSIX personal paths, `errorTail`, and all Webhook credentials, custom headers and custom templates (`webhookUrl`, `webhookEnabled`, `webhookSecret`, `webhookCustomHeaders`, `webhookCustomTemplate`).
+        感谢反馈！粘贴诊断内容前请先**删除个人路径、邮箱地址、会话 id 与令牌** —— 更推荐直接使用设置页（`#3`/`#4` 引导式排查卡片 / 导出诊断）的一键**复制脱敏诊断报告**，它会自动移除 Windows/POSIX 个人路径、`errorTail` 以及全部 Webhook 凭据、自定义请求头与自定义模板（`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`）。
 
   - type: input
     id: plugin-version
     attributes:
       label: Plugin version / 插件版本
-      description: Exact `dsh-notification-focus@x.y.z` version installed (see the plugin page in DSH).
-      placeholder: "dsh-notification-focus@0.6.4"
+      description: Exact `dsh-notification-focus@x.y.z` version installed (see the plugin page in DSH). Current release pin is `0.7.2`.
+      placeholder: "dsh-notification-focus@0.7.2"
     validations:
       required: true
 
@@ -22,17 +22,17 @@ body:
     id: dsh-version
     attributes:
       label: DSH Desktop version / DSH Desktop 版本
-      description: For example `0.3.0-rc.4` or `0.3.0`. Versions below `0.3.0-rc.1` are unsupported on 0.6.x.
-      placeholder: "0.3.0-rc.4"
+      description: For example `0.3.0-rc.4`, `0.3.0` or `0.4.x`. Versions below `0.3.0-rc.1` are unsupported.
+      placeholder: "0.4.0"
     validations:
       required: true
 
   - type: input
-    id: windows-build
+    id: os-version
     attributes:
-      label: Windows version and build / Windows 版本与构建号
-      description: Windows 10 or 11 plus build number (from `winver`), e.g. `Windows 11 22631`.
-      placeholder: "Windows 11 22631"
+      label: OS and version / 操作系统与版本
+      description: Windows (e.g. Windows 11 22631), macOS (e.g. macOS 15.2) or Linux (distro + version, desktop environment and notification daemon, e.g. Ubuntu 24.04 GNOME).
+      placeholder: "Windows 11 22631 / macOS 15.2 / Ubuntu 24.04 GNOME"
     validations:
       required: true
 
@@ -46,6 +46,7 @@ body:
         - Click-to-focus or approval buttons do not work / 点击回跳或按钮无效
         - Settings page or dark mode display issue / 设置页或深色模式显示异常
         - History, mute or quiet hours issue / 历史、静音或静音时段异常
+        - Webhook or config backup issue / Webhook 或配置备份异常
         - Other / 其他
     validations:
       required: true
@@ -65,8 +66,8 @@ body:
   - type: textarea
     id: diagnostics
     attributes:
-      label: Sanitized Export Diagnostics output / 脱敏后的「导出诊断」输出
-      description: From Settings → Notifications → Export diagnostics. Remove personal paths, emails, session IDs and tokens before pasting. You may also attach scrubbed `diagnose.ps1 -NoToast` output.
+      label: Sanitized scrubbed diagnostic report / 脱敏后的诊断报告
+      description: Use the one-click "copy scrubbed diagnostic report" button in the guided #3/#4 troubleshooting card (or Export diagnostics). It auto-strips personal paths, errorTail and all Webhook credentials/headers/templates. On Windows you may also attach scrubbed `diagnose.ps1 -NoToast` output.
       render: text
     validations:
       required: false
@@ -74,10 +75,13 @@ body:
   - type: dropdown
     id: dnd
     attributes:
-      label: Is Windows Focus Assist / Do Not Disturb on? / 系统专注助手或勿扰是否开启？
+      label: Is system Do Not Disturb / Focus active? / 系统免打扰、专注模式或勿扰是否开启？
+      description: Includes Windows Focus Assist / Do Not Disturb, macOS Focus / DND (or TCC automation permission denial), and Linux desktop environment DND (GNOME / dunst / KDE / D-Bus).
       options:
-        - "No"
-        - "Yes"
-        - "Not sure"
+        - "No / 否"
+        - "Windows Focus Assist / Do Not Disturb is on / Windows 专注助手或勿扰开启"
+        - "macOS Focus / DND is on, or TCC automation permission was denied / macOS 专注模式或勿扰开启，或 TCC 自动化权限被拒"
+        - "Linux D-Bus / desktop environment DND is on / Linux D-Bus 或桌面环境免打扰开启"
+        - "Not sure / 不确定"
     validations:
       required: false

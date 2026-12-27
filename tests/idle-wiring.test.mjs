@@ -9,7 +9,7 @@ import { __test } from '../index.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
-const host = readFileSync(resolve(root, 'index.js'), 'utf8').replace(/\r\n/g, '\n')
+const host = ['index.js', 'routes.js'].map((f) => readFileSync(resolve(root, f), 'utf8').replace(/\r\n/g, '\n')).join('\n')
 const client = readFileSync(resolve(root, 'client.js'), 'utf8').replace(/\r\n/g, '\n')
 
 test('idle toast copy is fixed human text, no internal jargon', () => {
@@ -31,22 +31,26 @@ test('host imports and uses the idle decision core', () => {
   assert.ok(host.includes('idleTracker.evaluate('))
   assert.ok(host.includes('idleTracker.markActivity('))
   // gate 必须来自专用门控（绕过焦点但保留静音），不强依赖 sid
-  assert.ok(host.includes('const gate = idleEnabled && shouldDeliverIdle()'))
+  assert.ok(host.includes('const gate = h.idleEnabled && h.shouldDeliverIdle()'))
   assert.ok(host.includes('const shouldDeliverIdle = () => {'))
 })
 
 test('idle route has the standard auth fence', () => {
-  const i = host.indexOf("path: IDLE_PATH")
+  const gi = host.indexOf('const guarded = (spec, label)')
+  assert.ok(gi >= 0, 'single guarded wrapper missing')
+  assert.ok(host.slice(gi, gi + 400).includes('gateRequest(req)'), 'wrapper must enforce gateRequest')
+  const i = host.indexOf("path: h.IDLE_PATH")
+  assert.ok(i > 0, 'idle route missing')
+  assert.ok(host.slice(Math.max(0, i - 120), i).includes('guarded({'), 'idle route must register through guarded wrapper')
   const seg = host.slice(i, i + 500)
-  assert.ok(seg.includes('gateRequest(req)'))
   assert.ok(seg.includes("req.method !== 'POST'"))
 })
 
 test('host config exposes and accepts idle settings', () => {
-  assert.ok(host.includes('idleMs, idleEnabled,'))
+  assert.ok(host.includes('idleMs: h.idleMs, idleEnabled: h.idleEnabled'))
   assert.ok(host.includes("typeof body.idleEnabled === 'boolean'"))
-  assert.ok(host.includes('clampIdleMs(body.idleMs)'))
-  assert.ok(host.includes('rebuildIdleTracker()'))
+  assert.ok(host.includes('h.clampIdleMs(body.idleMs)'))
+  assert.ok(host.includes('h.rebuildIdleTracker()'))
 })
 
 test('client reports activity and idleness, gated by host config', () => {
