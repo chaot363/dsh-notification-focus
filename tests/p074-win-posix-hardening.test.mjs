@@ -48,7 +48,14 @@ test('F-08 behavior: no-arg getParentStartTimeUtcTicks never blocks; warm-up res
   assert.ok(elapsed < 1500, 'no-arg call must return immediately, not block on PowerShell: ' + elapsed + 'ms')
   const second = getParentStartTimeUtcTicks()
   assert.equal(first, second, 'no-arg ticks must stay stable across calls')
-  const warmed = await warmParentStartTimeUtcTicks()
+  // Keep the Node 20/22 test-runner event loop alive while awaiting the unref'd warm-up probe.
+  const keepAlive = setInterval(() => {}, 50)
+  let warmed = ''
+  try {
+    warmed = await warmParentStartTimeUtcTicks()
+  } finally {
+    clearInterval(keepAlive)
+  }
   assert.match(warmed, /^[1-9]\d{17}$/, 'warm-up must return valid ticks: ' + warmed)
 })
 

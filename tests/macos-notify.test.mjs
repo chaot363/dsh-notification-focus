@@ -1359,7 +1359,7 @@ test('probeMacosFrontmost: DSH front vs other app front via injectable runner (r
     if (args[0] === 'info') return { code: 0, stdout: '"LSDisplayName"="DeepSeek Harness"\n' }
     return { code: 1, stderr: 'unexpected' }
   }
-  const dsh = await probeMacosFrontmost({ env: {}, runner })
+  const dsh = await probeMacosFrontmost({ env: {}, runner, fsExistsFn: () => false })
   assert.deepEqual(dsh, { isDshFront: true, appName: 'DeepSeek Harness' })
   assert.deepEqual(calls, [
     { cmd: 'lsappinfo', args: ['front'] },
@@ -1447,7 +1447,7 @@ test('probeMacosFrontmost: timeout, error, malformed output and unsupported fail
   const { spawnFn, calls } = makeSpawn((call) => (call.args[0] === 'front'
     ? { code: 0, stdout: '"ASN:0x0-0xabc:"\n' }
     : { code: 0, stdout: '"LSDisplayName"="Terminal"\n' }))
-  const viaSpawn = await probeMacosFrontmost({ env: {}, spawnFn, timeoutMs: 100 })
+  const viaSpawn = await probeMacosFrontmost({ env: {}, spawnFn, fsExistsFn: () => false, timeoutMs: 100 })
   assert.deepEqual(viaSpawn, { isDshFront: false, appName: 'Terminal' })
   assert.equal(calls.length, 2)
   assert.equal(calls[0].cmd, 'lsappinfo')

@@ -425,6 +425,7 @@ test('deliverLinuxNotification: gdbus argv shape, body combine, id extraction', 
     env,
     spawnFn,
     whichFn: whichSet(['gdbus']),
+    fsExistsFn: (p) => p === '/run/user/1000/bus' || existsSync(p),
   })
   assert.equal(res.ok, true)
   assert.equal(res.backend, 'gdbus')
