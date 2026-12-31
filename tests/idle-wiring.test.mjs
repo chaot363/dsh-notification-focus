@@ -9,7 +9,7 @@ import { __test } from '../index.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
-const host = ['index.js', 'routes.js'].map((f) => readFileSync(resolve(root, f), 'utf8').replace(/\r\n/g, '\n')).join('\n')
+const host = ['index.js', 'routes.js', 'routes/presence.js', 'routes/config.js', 'routes/health.js', 'routes/media.js', 'routes/history.js'].map((f) => readFileSync(resolve(root, f), 'utf8').replace(/\r\n/g, '\n')).join('\n')
 const client = readFileSync(resolve(root, 'client.js'), 'utf8').replace(/\r\n/g, '\n')
 
 test('idle toast copy is fixed human text, no internal jargon', () => {

@@ -16,7 +16,10 @@ import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve, join } from 'node:path'
 
-import { parseDndLine, isDndGated, createDndWatcher, DND_UNKNOWN_STATE, getParentStartTimeUtcTicks } from '../system-dnd.js'
+import {
+  parseDndLine, isDndGated, createDndWatcher, DND_UNKNOWN_STATE,
+  getParentStartTimeUtcTicks, warmParentStartTimeUtcTicks, readOwnProcessStartTicksFromOs,
+} from '../system-dnd.js'
 import { validateState, mergeDefaults, DEFAULT_STATE } from '../state-store.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -450,15 +453,85 @@ test('watcher: 时钟倒退（sleep/NTP 回调）重置基线、fail-open 为 un
   assert.equal(ctx.timers.pending(), 0)
 })
 
-test('getParentStartTimeUtcTicks: no-arg result is cached and stays stable across calls (real OS StartTime)', () => {
+test('getParentStartTimeUtcTicks: no-arg call is non-blocking, cached/stable; async warm-up resolves OS StartTime', async () => {
+  const t0 = Date.now()
   const a = getParentStartTimeUtcTicks()
   const b = getParentStartTimeUtcTicks()
+  const elapsed = Date.now() - t0
   assert.match(a, /^[1-9]\d{17}$/, 'no-arg ticks must be a .NET UTC ticks string: ' + a)
   assert.equal(a, b, 'cached start ticks must not drift between calls')
+  assert.ok(elapsed < 2000, 'no-arg call must not block the event loop on PowerShell: ' + elapsed + 'ms')
+
+  const warmed = await warmParentStartTimeUtcTicks()
+  assert.match(warmed, /^[1-9]\d{17}$/, 'async warm-up must produce a valid ticks string: ' + warmed)
+  if (process.platform === 'win32') {
+    const r = spawnSync(powershellExe, [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+      '(Get-Process -Id ' + process.pid + ' -ErrorAction Stop).StartTime.ToUniversalTime().Ticks',
+    ], { encoding: 'utf8', timeout: 20000, windowsHide: true })
+    if (r && r.status === 0 && /^[1-9]\d{0,19}$/.test(String(r.stdout || '').trim())) {
+      const actual = BigInt(String(r.stdout).trim())
+      const got = BigInt(warmed)
+      const diff = actual > got ? actual - got : got - actual
+      assert.ok(diff <= 50_000_000n, 'warmed OS StartTime must match real process StartTime (<=5s drift): ' + warmed + ' vs ' + actual)
+    }
+  }
   // Explicit args still use the deterministic formula (existing test contract).
   const nowMs = Date.UTC(2026, 11, 24, 6, 0, 0)
   assert.equal(getParentStartTimeUtcTicks(nowMs, 10), (621355968000000000n + BigInt(nowMs - 10_000) * 10000n).toString())
   assert.equal(getParentStartTimeUtcTicks(NaN, 1), '')
+})
+
+test('readOwnProcessStartTicksFromOs (F-08): async cached lookup + timeout fail-open', async () => {
+  let spawned = 0
+  const fakeSpawn = (exe, args, opts) => {
+    spawned += 1
+    assert.equal(exe, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+    assert.ok(String(args.join(' ')).includes('StartTime.ToUniversalTime().Ticks'))
+    assert.equal(opts.windowsHide, true)
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.stdout.setEncoding = () => {}
+    child.stdout.unref = () => {}
+    child.stderr.unref = () => {}
+    child.unref = () => {}
+    child.killed = false
+    child.kill = () => { child.killed = true }
+    setTimeout(() => {
+      child.stdout.emit('data', '639337200000000000\n')
+      child.emit('close', 0)
+    }, 25)
+    return child
+  }
+  const t0 = Date.now()
+  const pending = readOwnProcessStartTicksFromOs({
+    cache: false, platform: 'win32', pid: 1234, env: { WINDIR: 'C:\\Windows' },
+    spawnFn: fakeSpawn, timeoutMs: 1000,
+  })
+  const immediate = Date.now() - t0
+  assert.ok(immediate < 200, 'async OS lookup must return immediately: ' + immediate + 'ms')
+  assert.equal(spawned, 1)
+  assert.equal(await pending, '639337200000000000')
+
+  // Timeout must resolve fail-open to '' (caller keeps its fallback ticks).
+  const hangSpawn = () => {
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.killed = false
+    child.kill = () => { child.killed = true }
+    return child
+  }
+  assert.equal(await readOwnProcessStartTicksFromOs({
+    cache: false, platform: 'win32', pid: 1234, env: {}, spawnFn: hangSpawn, timeoutMs: 30,
+  }), '')
+  // Non-Windows returns '' without spawning anything.
+  let nonWinSpawned = 0
+  assert.equal(await readOwnProcessStartTicksFromOs({
+    cache: false, platform: 'linux', pid: 1, env: {}, spawnFn: () => { nonWinSpawned += 1 },
+  }), '')
+  assert.equal(nonWinSpawned, 0)
 })
 
 function dndStateSource() {
@@ -490,6 +563,37 @@ test('watcher: 首行到达前至少 30s 启动宽限，不会把慢启动判成
   ctx.timers.runDue()
   assert.equal(ctx.children[0].killed, false)
   assert.equal(ctx.timers.list()[0].ms, 3000, '首行之后回到 staleAfterMs=3000 排期')
+  ctx.watcher.stop()
+})
+
+test('watcher (F-16): 首行有效输出到达后立即把 30s 启动宽限重置为正常 stale 窗口（默认 15s）', () => {
+  let now = 0
+  // intervalMs=5000 => staleAfterMs=15000 (=3x interval), startup grace=30000
+  const ctx = makeWatcher({ nowMs: () => now })
+  ctx.watcher.start()
+  assert.equal(ctx.timers.list()[0].ms, 30000, '首行前看门狗按 30s 启动宽限排期')
+
+  now = 1000
+  ctx.children[0].stdout.emit('data', VALID_LINE + '\n')
+  assert.equal(ctx.timers.list().length, 1, '首行到达后应只保留一个看门狗定时器')
+  assert.equal(ctx.timers.list()[0].ms, 15000, '首行到达后立即切回正常 stale 窗口 15s')
+
+  // 距首行 15s 无新行即判 stale，无需等到 30s 启动宽限结束。
+  now = 16001
+  ctx.timers.runDue()
+  assert.equal(ctx.children[0].killed, true, '首行后 15s 无新行就必须判 stale')
+  assert.equal(ctx.watcher.getState().active, null, 'stale 后 fail-open 为 unknown')
+
+  // 后续有效行同样按最新采样时间重置 stale 截止点。
+  ctx.timers.runDue() // 走退避重启
+  assert.equal(ctx.calls.length, 2)
+  now = 30000
+  ctx.children[1].stdout.emit('data', VALID_LINE + '\n')
+  assert.equal(ctx.timers.list()[0].ms, 15000, '重启后首行也立即回到 15s 窗口')
+  now = 44999
+  ctx.timers.runDue()
+  assert.equal(ctx.children[1].killed, false, '未满 15s 不得误杀')
+  assert.equal(ctx.timers.list()[0].ms, 15000, '继续按正常窗口排期')
   ctx.watcher.stop()
 })
 
@@ -651,9 +755,9 @@ test('state-store: respectSystemDnd 默认 false，只接受 boolean，坏值丢
 })
 
 test('Host 接线：设置字段/生命周期/门控调用/status 形状都在', () => {
-  const host = readFileSync(resolve(root, 'index.js'), 'utf8') + '\n' +
-    readFileSync(resolve(root, 'routes.js'), 'utf8') + '\n' +
-    readFileSync(resolve(root, 'delivery.js'), 'utf8')
+  const host = ['index.js', 'routes.js', 'routes/presence.js', 'routes/config.js', 'routes/health.js', 'routes/media.js', 'routes/history.js', 'delivery.js']
+    .map((f) => readFileSync(resolve(root, f), 'utf8'))
+    .join('\n')
   assert.ok(host.includes("from './system-dnd.js'"), '必须接入 system-dnd.js')
   assert.ok(host.includes("const DND_SCRIPT = fileURLToPath(new URL('./dnd-state.ps1'"), '必须指向 dnd-state.ps1')
   assert.ok(host.includes('let RESPECT_SYSTEM_DND = false'), '设置默认关')

@@ -353,7 +353,7 @@ test('CSS invariants: exact 19 --dsw tokens, font-weight 400 only, Helium urlrow
   assert.ok(urlrowInput.includes('width:auto'), '.dshnotify-urlrow input 必须 width:auto')
 
   const history = cssRule(css, '.dshnotify-history')
-  assert.ok(history.includes('max-height:264px'), '.dshnotify-history 必须 max-height:264px：' + history)
+  assert.ok(history.includes('max-height:360px'), '.dshnotify-history 必须 max-height:360px：' + history)
   const hitem = cssRule(css, '.dshnotify-hitem')
   assert.ok(hitem.includes('border-radius:8px'), '.dshnotify-hitem 必须 border-radius:8px：' + hitem)
   assert.ok(hitem.includes('border:.5px solid var(--dsw-alias-border-l3,rgba(0,0,0,.08))'),
@@ -391,41 +391,41 @@ test('CSS invariants: exact 19 --dsw tokens, font-weight 400 only, Helium urlrow
 // ── 2. Six-language key parity for all 0.7.2 UI copy keys ────────────────────
 const EXPECTED_COPY = {
   'ui.field.webhookSecret': {
-    zh: 'Webhook 加签密钥',
+    zh: 'Webhook 安全校验密钥',
     en: 'Webhook signing secret',
-    'zh-Hant': 'Webhook 加簽金鑰',
+    'zh-Hant': 'Webhook 安全校驗金鑰',
     ja: 'Webhook 署名シークレット',
     ru: 'Секрет подписи Webhook',
     ko: 'Webhook 서명 시크릿',
   },
   'ui.webhook.secretTitle': {
-    zh: '加签密钥（可选）',
+    zh: '安全校验密钥（可选）',
     en: 'Signing secret (optional)',
-    'zh-Hant': '加簽金鑰（可選）',
+    'zh-Hant': '安全校驗金鑰（可選）',
     ja: '署名シークレット（任意）',
     ru: 'Секрет подписи (необязательно)',
     ko: '서명 시크릿 (선택)',
   },
   'ui.webhook.secretDesc': {
-    zh: '用于 {provider} HMAC-SHA256 加签；不会写入配置备份或诊断报告。',
-    en: 'Adds HMAC-SHA256 signing for {provider}; never included in JSON backups or diagnostics.',
-    'zh-Hant': '用於 {provider} HMAC-SHA256 加簽；不會寫入設定備份或診斷報告。',
-    ja: '{provider} の HMAC-SHA256 署名に使用します。設定バックアップや診断レポートには含まれません。',
-    ru: 'Добавляет подпись HMAC-SHA256 для {provider}; не включается в резервные копии и диагностику.',
-    ko: '{provider} HMAC-SHA256 서명에 사용됩니다. 설정 백업과 진단 보고서에는 포함되지 않아요.',
+    zh: '若{provider}机器人开启了签名校验，请填写此处密钥；不会写入配置导出或诊断报告。',
+    en: 'If your {provider} bot uses signature verification, enter the signing secret here; never included in Config Export or diagnostic reports.',
+    'zh-Hant': '若{provider}機器人開啟了簽名校驗，請填寫此處金鑰；不會寫入設定匯出或診斷報告。',
+    ja: '{provider} のボットで署名検証を有効にしている場合は、ここに署名シークレットを入力します。設定のエクスポートや診断レポートには含まれません。',
+    ru: 'Если у бота {provider} включена проверка подписи, укажите здесь секрет; он не попадает в экспорт настроек и диагностические отчёты.',
+    ko: '{provider} 봇에서 서명 검증을 사용하는 경우 여기에 서명 시크릿을 입력하세요. 설정 내보내기와 진단 보고서에는 포함되지 않아요.',
   },
   'ui.webhook.secretPlaceholder': {
-    zh: '填写加签密钥（留空不签名）',
-    en: 'SEC… / signing secret (optional)',
-    'zh-Hant': '填寫加簽金鑰（留空不簽名）',
-    ja: '署名シークレットを入力（空欄で署名なし）',
-    ru: 'Секрет подписи (пусто — без подписи)',
-    ko: '서명 시크릿 입력 (비워 두면 서명 안 함)',
+    zh: '留空表示不启用签名校验',
+    en: 'Optional signing secret',
+    'zh-Hant': '留空表示不啟用簽名校驗',
+    ja: '空欄で署名なし',
+    ru: 'Пусто — без подписи',
+    ko: '비워 두면 서명 없음',
   },
   'ui.webhook.secretAria': {
-    zh: 'Webhook 加签密钥',
+    zh: 'Webhook 安全校验密钥',
     en: 'Webhook signing secret',
-    'zh-Hant': 'Webhook 加簽金鑰',
+    'zh-Hant': 'Webhook 安全校驗金鑰',
     ja: 'Webhook 署名シークレット',
     ru: 'Секрет подписи Webhook',
     ko: 'Webhook 서명 시크릿',
@@ -503,11 +503,11 @@ test('i18n: 0.7.2 keys exist with exact copy in all 6 locales and matching place
 })
 
 // ── 3. Contextual webhook signing secret in Tab 3 (rules) ───────────────────
-const secretInputOf = (tree) => findOne(tree, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 加签密钥')
+const secretInputOf = (tree) => findOne(tree, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 安全校验密钥')
 const secretRowOf = (tree) => findOne(tree, (h) => isClass(h, 'dshnotify-webhook-secret-row'))
 const secretToggleOf = (row) => findOne(row, (h) => h.type === 'button' && isClass(h, 'dshnotify-mini'))
 const templateButtonOf = (tree) => findOne(tree, (h) => h.type === 'button' && h.props &&
-  h.props['aria-haspopup'] === 'listbox' && h.props['aria-label'] === '推送模板')
+  h.props['aria-haspopup'] === 'listbox' && h.props['aria-label'] === '推送平台')
 const openTemplateOption = async (root, title) => {
   let tree = await root.settle()
   templateButtonOf(tree).props.onClick({ currentTarget: {} })
@@ -536,7 +536,7 @@ test('webhookSecret UI: hidden for all non-DingTalk/Feishu templates, shown with
     }
   }
 
-  for (const [tpl, provider] of [['dingtalk', 'DingTalk'], ['feishu', 'Feishu']]) {
+  for (const [tpl, provider] of [['dingtalk', '钉钉'], ['feishu', '飞书']]) {
     const m = await mountSettings('panel', {
       config: { rev: 0, webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: tpl, webhookSecret: 'SEC_existing' },
     })
@@ -546,8 +546,8 @@ test('webhookSecret UI: hidden for all non-DingTalk/Feishu templates, shown with
       assert.ok(isClass(row, 'dshnotify-row'), '密钥行必须带 dshnotify-row')
       assert.ok(isClass(row, 'dshnotify-webhook-field-row'), '密钥行必须带 dshnotify-webhook-field-row')
       const rowText = collectText(row).join('\n')
-      assert.ok(rowText.includes('加签密钥（可选）'), tpl + ': 缺 secretTitle')
-      assert.ok(rowText.includes('用于 ' + provider + ' HMAC-SHA256 加签；不会写入配置备份或诊断报告。'),
+      assert.ok(rowText.includes('安全校验密钥（可选）'), tpl + ': 缺 secretTitle')
+      assert.ok(rowText.includes('若' + provider + '机器人开启了签名校验，请填写此处密钥；不会写入配置导出或诊断报告。'),
         tpl + ': 缺本地化 provider 描述：' + rowText)
       let input = secretInputOf(m.tree)
       assert.ok(input, tpl + ': 缺密钥输入框')
@@ -556,8 +556,8 @@ test('webhookSecret UI: hidden for all non-DingTalk/Feishu templates, shown with
       assert.equal(input.props.autoComplete, 'off')
       assert.equal(input.props.spellCheck, false)
       assert.equal(input.props.maxLength, 512)
-      assert.equal(input.props['aria-label'], 'Webhook 加签密钥')
-      assert.equal(input.props.placeholder, '填写加签密钥（留空不签名）')
+      assert.equal(input.props['aria-label'], 'Webhook 安全校验密钥')
+      assert.equal(input.props.placeholder, '留空表示不启用签名校验')
       assert.equal(input.props.value, 'SEC_existing', tpl + ': GET 回填 webhookSecret')
       let toggle = secretToggleOf(row)
       assert.ok(toggle, tpl + ': 缺显示/隐藏按钮')
@@ -604,7 +604,7 @@ test('webhookSecret template switch: hides secret row on other templates and res
     assert.equal(findOne(tree, (h) => h.props && h.props.role === 'status' && isClass(h, 'dshnotify-inline-ok')), null,
       '切模板必须清空 webhookTestStatus')
 
-    tree = await openTemplateOption(m.root, 'DingTalk')
+    tree = await openTemplateOption(m.root, '钉钉')
     assert.ok(secretRowOf(tree), '切回 DingTalk 后密钥行必须回来')
     assert.equal(secretInputOf(tree).props.type, 'password', '切模板后可见性必须重置为 password')
     assert.equal(secretToggleOf(secretRowOf(tree)).props['aria-pressed'], 'false', 'aria-pressed 必须重置 false')
@@ -612,9 +612,9 @@ test('webhookSecret template switch: hides secret row on other templates and res
     secretToggleOf(secretRowOf(tree)).props.onClick()
     tree = await m.root.settle()
     assert.equal(secretInputOf(tree).props.type, 'text')
-    tree = await openTemplateOption(m.root, 'Feishu')
+    tree = await openTemplateOption(m.root, '飞书')
     assert.equal(secretInputOf(tree).props.type, 'password', 'DingTalk→Feishu 也必须重置可见性')
-    assert.ok(collectText(secretRowOf(tree)).join('\n').includes('Feishu'), '切到 Feishu 后描述 provider 必须是 Feishu')
+    assert.ok(collectText(secretRowOf(tree)).join('\n').includes('飞书'), '切到飞书后描述 provider 必须是飞书')
   } finally {
     m.root.unmount()
   }
@@ -687,7 +687,7 @@ test('Test webhook: POST body always carries { url, template, secret }; dingtalk
       const call = fetchCalls.find((c) => c.method === 'POST' && c.url.includes('/api/dsh-notify/webhook/test'))
       assert.ok(call, tpl + ': 必须 POST /api/dsh-notify/webhook/test')
       assert.deepEqual(JSON.parse(call.body), {
-        url: 'https://example.com/hook', template: tpl, secret: expectedSecret,
+        url: 'https://example.com/hook', template: tpl, secret: expectedSecret, payloadFormat: 'text',
       })
     } finally {
       m.root.unmount()
@@ -707,7 +707,7 @@ test('Test webhook: POST body always carries { url, template, secret }; dingtalk
       const call = fetchCalls.find((c) => c.method === 'POST' && c.url.includes('/api/dsh-notify/webhook/test'))
       assert.ok(call, tpl + ': 必须 POST /api/dsh-notify/webhook/test')
       const body = JSON.parse(call.body)
-      assert.deepEqual(body, { url: 'https://example.com/hook', template: tpl, secret: '' },
+      assert.deepEqual(body, { url: 'https://example.com/hook', template: tpl, secret: '', payloadFormat: 'text' },
         tpl + ': 非加签模板必须发送空 secret')
     } finally {
       m.root.unmount()
@@ -810,7 +810,7 @@ test('history webhook badges: English locale shows Webhook timeout + English too
 })
 
 // ── 5. Zero native <select>, preserved checkbox count ───────────────────────
-test('no native select/option; checkbox count preserved (13) with and without secret row', async () => {
+test('no native select/option; checkbox count preserved (14) with and without secret row', async () => {
   for (const tpl of ['generic', 'dingtalk']) {
     const m = await mountSettings('panel', {
       config: { rev: 0, webhookTemplate: tpl, webhookUrl: 'https://example.com/hook', webhookEnabled: true },
@@ -820,7 +820,7 @@ test('no native select/option; checkbox count preserved (13) with and without se
       assert.equal(findAll(tree, (h) => h.type === 'select' || h.type === 'option').length, 0,
         tpl + ': 不得渲染原生 select/option')
       const checkboxes = findAll(tree, (h) => h.type === 'input' && h.props && h.props.type === 'checkbox')
-      assert.equal(checkboxes.length, 13, tpl + ': checkbox 数量必须保持 13（实际 ' + checkboxes.length + '）')
+      assert.equal(checkboxes.length, 14, tpl + ': checkbox 数量必须保持 14（实际 ' + checkboxes.length + '）')
     } finally {
       m.root.unmount()
     }

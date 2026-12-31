@@ -167,8 +167,9 @@ test('commandPreview: 常见密钥形态脱敏', () => {
 })
 
 test('9 条 POST 路由统一用 readJsonBody，不再手写字符串拼接', () => {
-  const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8') + '\n' +
-    readFileSync(new URL('../routes.js', import.meta.url), 'utf8')
+  const src = ['../index.js', '../routes.js', '../routes/presence.js', '../routes/config.js', '../routes/health.js', '../routes/media.js', '../routes/history.js']
+    .map((p) => readFileSync(new URL(p, import.meta.url), 'utf8'))
+    .join('\n')
   const code = src.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
   const uses = code.match(/(?:h\.)?readJsonBody\(req, /g) || []
   assert.ok(uses.length >= 9, '至少 9 条 POST 路由使用公共读取器，实际 ' + uses.length)

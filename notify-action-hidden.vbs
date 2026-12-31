@@ -16,8 +16,23 @@ If Len(url) = 0 Then WScript.Quit 0
 ' The handler lives next to this script; derive the directory from our own path.
 psPath = Left(WScript.ScriptFullName, InStrRev(WScript.ScriptFullName, "\")) & "notify-action-handler.ps1"
 
+' Reject ASCII control characters (0..31 and 127) before building command line.
+Dim i, chCode
+For i = 1 To Len(url)
+  chCode = AscW(Mid(url, i, 1))
+  If chCode >= 0 And chCode < 32 Or chCode = 127 Then WScript.Quit 0
+Next
+
 ' Quotes are stripped so the value can never break out of the argument we build.
 url = Replace(url, """", "")
+
+' Double trailing backslashes so a trailing "\" cannot escape the closing quote.
+Dim bsCount
+bsCount = 0
+Do While Len(url) - bsCount > 0 And Mid(url, Len(url) - bsCount, 1) = "\"
+  bsCount = bsCount + 1
+Loop
+If bsCount > 0 Then url = url & String(bsCount, "\")
 
 ' Absolute powershell.exe path (deadcorner P3-11): bare names resolve via cwd/PATH,
 ' which a writable activation cwd could use to plant a fake executable.

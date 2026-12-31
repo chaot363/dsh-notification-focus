@@ -249,9 +249,12 @@ test('persisted=false 不推进保存基线（失败字段下次重试）', () =
   assert.ok(client.includes('if (persisted) {'), '基线推进必须在 persisted 判断之后')
   assert.ok(client.includes('baselineRef.current = mergedBase'), '基线推进必须是叶子合并后的 mergedBase')
 })
-test('保存反馈条：wrap 顶层 sticky top，旧的页底 sticky 必须消失', () => {
+test('保存反馈条：吸顶提示且空闲静默折叠不占位', () => {
   assert.ok(client.includes("className: 'dshnotify-savebar'"), '反馈条节点必须存在')
-  assert.ok(client.includes('position:sticky;top:0'), 'CSS 必须是 sticky top（不是 bottom）')
+  assert.ok(client.includes('role: \'status\''), '反馈条要可被读屏识别')
+  assert.ok(client.includes('.dshnotify-header-card{'), '紧凑头部卡片必须存在')
+  assert.ok(client.includes('position:sticky;top:0'), '非空闲反馈条必须吸顶可见')
+  assert.ok(client.includes('.dshnotify-savebar[data-idle="true"]'), '空闲态保存条必须静默折叠隐藏')
   assert.ok(client.includes("role: 'status'"), '反馈条要可被读屏识别')
   // i18n（2026-12-16）：缺省文案走词表 key（zh 值 '设置改动会自动保存' 在 STRINGS_UI）
   assert.ok(client.includes("state.saveError || state.stickyNote || state.autoStatus || tUi('ui.savebar.default')"), '三态文案（+stickyNote 常驻态，体验官 P3-4）')
@@ -266,7 +269,7 @@ test('自定义音非法路径：错误就近显示在输入框下（红字）�
 })
 
 test('审批秒数：内联提示用 clampGrace，输入框 max 仍为 60', () => {
-  assert.ok(client.includes('clampGrace(e.target.value, 60)'), '输入必须过 clampGrace')
+  assert.ok(/clampGrace\([^,]+,\s*60\)/.test(client), '输入必须过 clampGrace')
   assert.ok(client.includes("className: 'dshnotify-inline-warn'"), '超界提示必须可见')
   assert.ok(client.includes('max: 60'), '上限 60 不得放宽')
 })
@@ -288,11 +291,12 @@ test('免打扰：过滤框 + 收起全部对话，默认折叠语义与既有�
   assert.ok(client.includes('writeMuteExpanded({})'), '全部收起要清空展开记忆')
 })
 
-test('语音与自定义音：同时开启时只播语音的规则文案 + 语音关闭时下拉禁用', () => {
+test('语音与自定义音：严格渐进披露（TTS 关闭隐藏控件）+ 统一说明保留语音优先规则', () => {
   assert.ok(client.includes('只播放语音播报，自定义音被忽略'), '同时开启规则说明')
-  assert.ok(client.includes('disabled: !state.ttsEnabled'), '语音播报关闭时朗读语音下拉禁用')
-  assert.ok(client.includes('先开启「语音播报」'), '禁用时说明原因')
-  assert.ok(client.includes('开启语音播报时此项不生效'), '自定义音行也要说明优先级')
+  assert.ok(client.includes("ttsEffectiveAvailable && state.ttsEnabled && h('div', { className: 'dshnotify-row' }"), 'TTS 关闭隐藏朗读语音与语速控件')
+  assert.ok(!client.includes('disabled: !state.ttsEnabled'), '不再渲染被禁用的下拉/滑杆')
+  assert.ok(!client.includes("tUi('ui.voice.disabledHint')"), '不再重复渲染禁用提示')
+  assert.ok(client.includes("tUi('ui.audio.customNote')"), '统一自定义音频说明必须在 customAudio 分组顶部渲染')
 })
 
 test('忙碌禁用：五个控件统一走 ctlDisabled，90 秒兜底保留', () => {

@@ -14,6 +14,7 @@ import { VALID_CHANNELS, resolveStateDir, resolveChannel, createWebEventQueue } 
 import { resolveDefaultPath, validAudioPath, validateState } from '../state-store.js'
 import { evaluateHealth, ACTIONS } from '../health.js'
 import { STRINGS as HOST_STRINGS, LOCALES } from '../i18n.js'
+import { registerRoutes } from '../routes.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_DIR = path.resolve(here, '..')
@@ -290,7 +291,121 @@ function makeSpawnTracker() {
   return { calls, spawnFn }
 }
 
+// 直接装配 routes.js（不经过 index.js 的真实平台探测），用于覆盖无 hook 的原生选择器路由。
+const DIRECT_PATHS = {
+  FOCUS_PATH: '/api/dsh-notify/focus',
+  STATE_PATH: '/api/dsh-notify/state',
+  SNOOZE_PATH: '/api/dsh-notify/snooze',
+  IDLE_PATH: '/api/dsh-notify/idle',
+  CONFIG_PATH: '/api/dsh-notify/config',
+  CONFIG_EXPORT_PATH: '/api/dsh-notify/config/export',
+  CONFIG_IMPORT_PATH: '/api/dsh-notify/config/import',
+  WEBHOOK_TEST_PATH: '/api/dsh-notify/webhook-test',
+  TEST_PATH: '/api/dsh-notify/test',
+  STATUS_PATH: '/api/dsh-notify/status',
+  REPAIR_PATH: '/api/dsh-notify/repair',
+  OPEN_SETTINGS_PATH: '/api/dsh-notify/open-settings',
+  REPORT_PATH: '/api/dsh-notify/report',
+  EXPORT_PATH: '/api/dsh-notify/export',
+  PREVIEW_PATH: '/api/dsh-notify/preview',
+  PICK_AUDIO_PATH: '/api/dsh-notify/pick-audio',
+  WEB_EVENTS_PATH: '/api/dsh-notify/web-events',
+  HISTORY_PATH: '/api/dsh-notify/history',
+  HISTORY_DELETE_PATH: '/api/dsh-notify/history/delete',
+  HISTORY_EXPORT_PATH: '/api/dsh-notify/history/export',
+  NAVIGATE_PATH: '/api/dsh-notify/navigate',
+  VOICES_PATH: '/api/dsh-notify/voices',
+  RENDER_ERROR_PATH: '/api/dsh-notify/render-error',
+  DIAG_PATH: '/api/dsh-notify/diag',
+}
+
+function registerDirectRoutes(overrides = {}) {
+  const routes = new Map()
+  const host = {
+    ...DIRECT_PATHS,
+    DIAGNOSTICS: false,
+    runtimePlatform: 'darwin',
+    activeChannel: 'macos-native',
+    macosNotifyHook: null,
+    macosEnv: {
+      available: true, backend: 'terminal-notifier', hasTerminalNotifier: true, hasOsascript: true,
+      hasAfplay: true, hasSay: true, audioBackend: 'afplay', ttsBackend: 'say',
+      pickerBackend: 'osascript', dndSource: 'focus-db', headless: false,
+    },
+    linuxNotifyHook: null,
+    linuxEnv: null,
+    pickAudioInflight: null,
+    PICK_AUDIO_SCRIPT: '',
+    POWERSHELL_EXE: 'powershell.exe',
+    PLUGIN_DIR,
+    psEnv: () => ({}),
+    spawn: () => { throw new Error('no-hook picker test must not spawn via host') },
+    ...overrides,
+  }
+  registerRoutes({
+    host,
+    ctx: { effect(fn) { fn(); return () => {} } },
+    routeRegister: (spec) => {
+      routes.set(spec.path, spec.handler)
+      return () => {}
+    },
+    gateRequest: () => undefined,
+    configPost: (fn) => Promise.resolve().then(fn),
+    hasLiveBackground: async () => false,
+    syncActionWatcher: () => {},
+  })
+  return { host, routes }
+}
+
 const mod = await import('../index.js')
+
+test('routes: 无 hook 的 macOS/Linux /pick-audio 路由不 500（F-01 回归，不弹窗）', async () => {
+  const routesSrc = readFileSync(join(PLUGIN_DIR, 'routes.js'), 'utf8')
+  assert.match(routesSrc, /import \* as defaultLinuxNotify from '\.\/linux-notify\.js'/, 'routes.js 必须导入 defaultLinuxNotify')
+  assert.match(routesSrc, /import \* as defaultMacosNotify from '\.\/macos-notify\.js'/, 'routes.js 必须导入 defaultMacosNotify')
+
+  const prevNoToast = process.env.DSH_NOTIFICATION_NO_TOAST
+  process.env.DSH_NOTIFICATION_NO_TOAST = '1'
+  try {
+    // Linux 分支在进入 NO_TOAST 守卫前会直接读取 defaultLinuxNotify.pickLinuxAudioFile，
+    // 旧代码缺导入会在这里抛 ReferenceError → 500。
+    const linux = registerDirectRoutes({
+      runtimePlatform: 'linux',
+      activeChannel: 'linux-freedesktop',
+      macosEnv: null,
+      linuxEnv: { pickerBackend: 'zenity', hasDisplay: true },
+    })
+    const linuxRes = await callRoute(linux.routes, DIRECT_PATHS.PICK_AUDIO_PATH, 'POST', {})
+    assert.equal(linuxRes.status, 200, 'Linux 无 hook /pick-audio 不得 500: ' + linuxRes.body)
+    assert.deepEqual(JSON.parse(linuxRes.body), { ok: true, cancelled: true })
+
+    // macOS 无 hook（NO_TOAST=1 守卫保证不弹系统选择器）
+    const mac = registerDirectRoutes()
+    const macRes = await callRoute(mac.routes, DIRECT_PATHS.PICK_AUDIO_PATH, 'POST', {})
+    assert.equal(macRes.status, 200, 'macOS 无 hook /pick-audio 不得 500: ' + macRes.body)
+    assert.deepEqual(JSON.parse(macRes.body), { ok: true, cancelled: true })
+  } finally {
+    if (prevNoToast === undefined) delete process.env.DSH_NOTIFICATION_NO_TOAST
+    else process.env.DSH_NOTIFICATION_NO_TOAST = prevNoToast
+  }
+
+  // macOS 生产路径（关闭 NO_TOAST）会真正进入 defaultMacosNotify.pickMacosAudioFile。
+  // 在非 darwin 主机上 osascript 必然不存在，函数立即返回 unsupported（不 spawn、不弹窗），
+  // 足以验证闭包里引用的 defaultMacosNotify 已导入（旧代码 ReferenceError → 500）。
+  if (process.platform !== 'darwin') {
+    const prev = process.env.DSH_NOTIFICATION_NO_TOAST
+    delete process.env.DSH_NOTIFICATION_NO_TOAST
+    try {
+      const mac = registerDirectRoutes()
+      const res = await callRoute(mac.routes, DIRECT_PATHS.PICK_AUDIO_PATH, 'POST', {})
+      assert.notEqual(res.status, 500, 'macOS 无 hook 生产路径不得 500: ' + res.body)
+      assert.equal(res.status, 200)
+    } finally {
+      if (prev === undefined) delete process.env.DSH_NOTIFICATION_NO_TOAST
+      else process.env.DSH_NOTIFICATION_NO_TOAST = prev
+    }
+  }
+})
 
 test('index: web/darwin 通道零 PowerShell spawn；/web-events 鉴权 + /test 入队 + 游标增量', async () => {
   const prevNoToast = process.env.DSH_NOTIFICATION_NO_TOAST
@@ -562,7 +677,7 @@ test('index: macos-native 注入 hooks.macosNotify —— /status macos_ready、
     assert.equal(calls.deliver.length, 1)
     assert.equal(calls.deliver[0].kind, 'success')
     assert.equal(calls.deliver[0].soundName, 'Pop')
-    assert.equal(calls.deliver[0].clickUrl, '')
+    assert.equal(calls.deliver[0].clickUrl, 'dsh://open')
     const evAfterOk = JSON.parse((await callRoute(fx.routes, '/api/dsh-notify/web-events', 'GET', undefined, '/api/dsh-notify/web-events?since=0')).body)
     assert.equal(evAfterOk.events.length, 0, 'macos-native 成功投递不得写 web 队列')
     const stAfter = JSON.parse((await callRoute(fx.routes, '/api/dsh-notify/status', 'GET')).body)

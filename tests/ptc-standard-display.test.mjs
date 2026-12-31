@@ -257,32 +257,32 @@ test('standard preview shows sanitized source as-is (no badges for variable/scri
     [{ command: 'echo $HOME/bin' }, {}],
     [{ command: './run.sh' }, {}],
     [{ command: '-EncodedCommand QQ==' }, {}],
-    [{ command: 'password=abc123' }, {}],
+    [{ command: 'password=abc123' }, {}, 'password=***'],
     [{ command: 'echo a\necho b' }, {}],
     [{ command: 'echo hi', timeout: 5 }, {}],
     [{ command: 'echo hi' }, { origin: 'direct', toolName: 'run_code' }],
   ]
   const badgeWords = ['变量实际值未显示', '脚本内容未显示', '编码内容未显示', '含凭据已遮蔽', '含换行', '另有字段未显示', '内层未枚举', '未显示', '已显示']
-  for (const [obj, extra] of cases) {
+  for (const [obj, extra, expected] of cases) {
     const { preview } = previewFor(obj, extra)
-    assert.equal(preview, t.sanitizeForToast(obj.command).slice(0, 80), 'standard caliber for ' + obj.command)
+    assert.equal(preview, expected ?? t.sanitizeForToast(obj.command).slice(0, 80), 'standard caliber for ' + obj.command)
     for (const w of badgeWords) assert.ok(!preview.includes(w), 'no badge/total wording: ' + w)
   }
 })
 
-test('secret-like text shown as-is under standard caliber (no masking, locked current behavior)', () => {
+test('secret-like text redacted under standard caliber (0.7.4 privacy hardening)', () => {
   const src = 'token=supersecretvalue sk-abcdefgh12345678'
   const { preview } = previewFor({ command: src })
-  assert.equal(preview, t.sanitizeForToast(src).slice(0, 80))
-  assert.ok(preview.includes('supersecretvalue') && preview.includes('sk-abcdefgh12345678'), 'standard caliber shows plaintext: ' + preview)
-  assert.ok(!preview.includes('***'), 'no masking markers in standard preview')
+  assert.equal(preview, 'token=*** ***')
+  assert.ok(!preview.includes('supersecretvalue') && !preview.includes('sk-abcdefgh12345678'), 'secrets must be masked: ' + preview)
+  assert.ok(preview.includes('***'), 'masking markers in standard preview')
 })
 
-test('secret-like command shows plaintext in standard preview and default approve label', () => {
+test('secret-like command shows masked preview and default approve label', () => {
   fire('sessSec1', 'tool/ptc-dispatch-start', { subCallId: 'callSec1', name: 'Bash', arguments: { command: 'password=abc123xyz' } })
   fire('sessSec1', 'approval/asked', { id: 'askedSec1', callId: 'callSec1', toolName: 'Bash', reason: 'x' })
   const toast = t.buildApprovalToast('callSec1')
-  assert.equal(toast.preview, 'password=abc123xyz')
+  assert.equal(toast.preview, 'password=***')
   assert.equal(toast.previewPrefix, '将执行：')
   assert.ok(toast.actionsXml.includes('⚠ 批准一次'), 'default approve label, no warning suffix')
   assert.ok(!toast.actionsXml.includes('未看全'))
@@ -353,19 +353,19 @@ test('no full-text button: builder emits only reject/focus/approve (middle hook 
   assert.ok(withApprove.indexOf('op=reject') < withApprove.indexOf('dsh://open') && withApprove.indexOf('dsh://open') < withApprove.indexOf('op=approve'), 'order reject->focus->approve')
 })
 
-test('D1 historical: Authorization Bearer text now shown as-is under standard caliber', () => {
+test('D1 historical: Authorization Bearer text masked under standard caliber (0.7.4 privacy hardening)', () => {
   const src = 'Authorization: Bearer abcdefgh12345678'
   const { preview } = previewFor({ command: src })
-  assert.equal(preview, t.sanitizeForToast(src).slice(0, 80))
-  assert.ok(preview.includes('abcdefgh12345678'), 'standard caliber shows plaintext (locked current behavior)')
+  assert.equal(preview, 'Authorization: Bearer ***')
+  assert.ok(!preview.includes('abcdefgh12345678'), 'Bearer token must be masked: ' + preview)
 })
 
-test('D1 historical: escaped-quote text shown as-is under standard caliber', () => {
+test('D1 historical: escaped-quote secret fully masked under standard caliber', () => {
   const bs = String.fromCharCode(92)
   const src = 'password="a' + bs + '"bSecret99"'
   const { preview } = previewFor({ command: src })
-  assert.equal(preview, t.sanitizeForToast(src).slice(0, 80))
-  assert.ok(preview.includes('bSecret99'), 'standard caliber keeps suffix (no masking anymore)')
+  assert.equal(preview, 'password=***')
+  assert.ok(!preview.includes('bSecret99'), 'escaped-quote secret must be fully masked: ' + preview)
 })
 
 test('D2: sentinel toolName backfill updates to Bash and binding uses Bash', () => {

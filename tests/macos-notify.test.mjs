@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -374,7 +374,7 @@ test('listMacosVoices: parses say -v ? output via argv-only spawn', async () => 
     unsupported: false,
   })
   assert.equal(calls.length, 1)
-  assert.equal(calls[0].cmd, 'say')
+  assert.equal(calls[0].cmd, '/usr/bin/say')
   assert.deepEqual(calls[0].args, ['-v', '?'])
   assert.equal(calls[0].options.shell, false)
 })
@@ -461,7 +461,7 @@ test('previewMacosSound: maps Windows sound and native sound, includes canonical
   assert.equal(win.skipped, false)
   assert.equal(win.name, 'Pop')
   assert.equal(win.backend, 'afplay')
-  assert.equal(calls[0].cmd, 'afplay')
+  assert.equal(calls[0].cmd, '/usr/bin/afplay')
   assert.deepEqual(calls[0].args, ['-v', '0.50', '--', '/System/Library/Sounds/Pop.aiff'])
   assert.equal(calls[0].options.shell, false)
 
@@ -564,7 +564,7 @@ test('deliverMacosNotification: terminal-notifier primary args, argv only, shell
     spawnFn,
   })
   assert.equal(calls.length, 1)
-  assert.equal(calls[0].cmd, 'terminal-notifier')
+  assert.equal(calls[0].cmd, '/usr/bin/terminal-notifier')
   assert.deepEqual(calls[0].args, [
     '-title', 'Title "quoted"', '-message', 'Body text', '-group', 'grp',
     '-subtitle', 'Sub', '-sound', 'Glass', '-open', 'dshnotify://act?op=open&k=sess-1',
@@ -587,14 +587,22 @@ test('deliverMacosNotification: -activate bundle id default/custom/env and argv 
     assert.equal(isValidBundleId(bad), false, 'bundle id must reject ' + String(bad))
   }
 
-  // Caller-provided valid bundle id
+  // Caller-provided valid bundle id: dsh://open omits conflicting -activate; without dsh://open, -activate is passed
   const custom = makeSpawn({ code: 0 })
   await deliverMacosNotification({
     title: 'T', body: 'B', clickUrl: 'dsh://open', activateBundleId: 'ai.deepseek.dsh.desktop',
     env: {}, whichFn: whichSet(['terminal-notifier']), spawnFn: custom.spawnFn,
   })
-  assert.deepEqual(custom.calls[0].args.slice(-4), ['-open', 'dsh://open', '-activate', 'ai.deepseek.dsh.desktop'])
+  assert.deepEqual(custom.calls[0].args.slice(-2), ['-open', 'dsh://open'])
+  assert.equal(custom.calls[0].args.includes('-activate'), false)
   assert.equal(custom.calls[0].options.shell, false)
+
+  const customActivate = makeSpawn({ code: 0 })
+  await deliverMacosNotification({
+    title: 'T', body: 'B', activateBundleId: 'ai.deepseek.dsh.desktop',
+    env: {}, whichFn: whichSet(['terminal-notifier']), spawnFn: customActivate.spawnFn,
+  })
+  assert.deepEqual(customActivate.calls[0].args.slice(-2), ['-activate', 'ai.deepseek.dsh.desktop'])
 
   // Invalid caller bundle id is omitted, never falling back to an attacker string
   const badBundle = makeSpawn({ code: 0 })
@@ -606,22 +614,31 @@ test('deliverMacosNotification: -activate bundle id default/custom/env and argv 
   assert.equal(badBundle.calls[0].args.some((a) => a.includes('touch')), false)
   assert.equal(badBundle.calls[0].args.includes('-open'), true)
 
-  // Environment override is validated too
+  // Environment override is validated too (dsh://open suppresses conflicting -activate; non-dsh://open uses env bundle id)
   const envOk = makeSpawn({ code: 0 })
   await deliverMacosNotification({
     title: 'T', body: 'B', clickUrl: 'dsh://open',
     env: { DSH_NOTIFICATION_MACOS_BUNDLE_ID: 'com.deepseek.dsh' },
     whichFn: whichSet(['terminal-notifier']), spawnFn: envOk.spawnFn,
   })
-  assert.deepEqual(envOk.calls[0].args.slice(-4), ['-open', 'dsh://open', '-activate', 'com.deepseek.dsh'])
+  assert.deepEqual(envOk.calls[0].args.slice(-2), ['-open', 'dsh://open'])
+  assert.equal(envOk.calls[0].args.includes('-activate'), false)
+
+  const envOkNoOpen = makeSpawn({ code: 0 })
+  await deliverMacosNotification({
+    title: 'T', body: 'B', activate: true,
+    env: { DSH_NOTIFICATION_MACOS_BUNDLE_ID: 'com.deepseek.dsh' },
+    whichFn: whichSet(['terminal-notifier']), spawnFn: envOkNoOpen.spawnFn,
+  })
+  assert.deepEqual(envOkNoOpen.calls[0].args.slice(-2), ['-activate', 'com.deepseek.dsh'])
 
   const envBad = makeSpawn({ code: 0 })
   await deliverMacosNotification({
-    title: 'T', body: 'B', clickUrl: 'dsh://open',
+    title: 'T', body: 'B', activate: true,
     env: { DSH_NOTIFICATION_MACOS_BUNDLE_ID: 'com.evil --activate' },
     whichFn: whichSet(['terminal-notifier']), spawnFn: envBad.spawnFn,
   })
-  assert.deepEqual(envBad.calls[0].args.slice(-4), ['-open', 'dsh://open', '-activate', 'com.deepseek.dsh'])
+  assert.deepEqual(envBad.calls[0].args.slice(-2), ['-activate', 'com.deepseek.dsh'])
 
   // Invalid click URLs are omitted and never passed to -open
   assert.equal(isValidMacosClickUrl('dsh://open'), true)
@@ -668,6 +685,69 @@ test('deliverMacosNotification: optional fields are allowlist-validated and omit
   assert.deepEqual(calls[1].args, ['-title', 'T', '-message', 'B', '-group', 'dsh-notification'])
 })
 
+test('deliverMacosNotification: tag is sanitized and appended to -group (with MAX_GROUP_LEN truncation)', async () => {
+  const groupArg = (args) => args[args.indexOf('-group') + 1]
+
+  // tag 正常拼接：避免同 group 下跨会话通知互相顶掉
+  const normal = makeSpawn({ code: 0 })
+  await deliverMacosNotification({
+    title: 'T', body: 'B', group: 'dsh-notification', tag: 'success-abcdef0123456789',
+    env: {}, whichFn: whichSet(['terminal-notifier']), spawnFn: normal.spawnFn,
+  })
+  assert.equal(groupArg(normal.calls[0].args), 'dsh-notification:success-abcdef0123456789')
+
+  // group / tag 都只保留 [A-Za-z0-9_.-]，控制字符与空白/符号被剥离
+  const unsafe = makeSpawn({ code: 0 })
+  await deliverMacosNotification({
+    title: 'T', body: 'B', group: 'dsh notification; rm -rf /', tag: 'ev:il/ tag\n$(x)--',
+    env: {}, whichFn: whichSet(['terminal-notifier']), spawnFn: unsafe.spawnFn,
+  })
+  assert.equal(groupArg(unsafe.calls[0].args), 'dshnotificationrm-rf:eviltagx--')
+
+  // 空 tag 或全部非法字符 → 退回基础 group
+  const emptyTag = makeSpawn({ code: 0 })
+  await deliverMacosNotification({
+    title: 'T', body: 'B', group: 'grp', tag: '  \n "`;$( )',
+    env: {}, whichFn: whichSet(['terminal-notifier']), spawnFn: emptyTag.spawnFn,
+  })
+  assert.equal(groupArg(emptyTag.calls[0].args), 'grp')
+
+  // 总长度上限 MAX_GROUP_LEN=120（保留 :tag 后缀，截断 tag）
+  const long = makeSpawn({ code: 0 })
+  await deliverMacosNotification({
+    title: 'T', body: 'B', group: 'grp', tag: 't'.repeat(500),
+    env: {}, whichFn: whichSet(['terminal-notifier']), spawnFn: long.spawnFn,
+  })
+  const combined = groupArg(long.calls[0].args)
+  assert.equal(combined.length, 120)
+  assert.equal(combined, 'grp:' + 't'.repeat(116))
+
+  // 拼接后的 group 与 dsh://open 一起传给 terminal-notifier，绝不出现 dshnotify://
+  const click = makeSpawn({ code: 0 })
+  await deliverMacosNotification({
+    title: 'T', body: 'B', group: 'dsh-notification', tag: 'success-abc123',
+    clickUrl: 'dsh://open', env: {}, whichFn: whichSet(['terminal-notifier']), spawnFn: click.spawnFn,
+  })
+  const args = click.calls[0].args
+  assert.equal(groupArg(args), 'dsh-notification:success-abc123')
+  assert.deepEqual(args.slice(args.indexOf('-open'), args.indexOf('-open') + 2), ['-open', 'dsh://open'])
+  assert.equal(args.includes('-activate'), false)
+  assert.ok(!args.some((a) => String(a).includes('dshnotify://')))
+})
+
+test('delivery macOS branch: no dshnotify:// navToken issuance; only dsh://open / -activate focus', () => {
+  const src = readFileSync(new URL('../delivery.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+  const start = src.indexOf('async function deliverMacosNative(')
+  const end = src.indexOf('async function deliverCrossPlatform(')
+  assert.ok(start > 0 && end > start, 'deliverMacosNative block must exist')
+  const block = src.slice(start, end)
+  // 去掉注释行后检查真实代码（注释里允许说明"为什么不再签发"）
+  const code = block.split('\n').filter((line) => !/^\s*\/\//.test(line)).join('\n')
+  assert.ok(!code.includes('dshnotify://'), 'macOS delivery must not build dshnotify:// URLs')
+  assert.ok(!code.includes('navVerifier'), 'macOS delivery must not issue navTokens')
+  assert.ok(code.includes("'dsh://open'"), 'macOS click focus must use dsh://open')
+})
+
 test('deliverMacosNotification: osascript fallback passes all user content via argv (no injection)', async () => {
   const { spawnFn, calls } = makeSpawn({ code: 0 })
   const payload = 'x"; do shell script "id"; --'
@@ -682,7 +762,7 @@ test('deliverMacosNotification: osascript fallback passes all user content via a
     spawnFn,
   })
   assert.equal(calls.length, 1)
-  assert.equal(calls[0].cmd, 'osascript')
+  assert.equal(calls[0].cmd, '/usr/bin/osascript')
   const { args } = calls[0]
   assert.equal(args[0], '-e')
   const script = args[1]
@@ -779,7 +859,7 @@ test('playMacosAudio: valid file plays via afplay with mapped volume', async () 
   })
   assert.equal(res.ok, true)
   assert.equal(res.backend, 'afplay')
-  assert.equal(calls[0].cmd, 'afplay')
+  assert.equal(calls[0].cmd, '/usr/bin/afplay')
   assert.deepEqual(calls[0].args, ['-v', '0.42', '--', '/Users/tester/Music/sound.wav'])
   assert.equal(calls[0].options.shell, false)
 })
@@ -852,7 +932,7 @@ test('speakMacosText: strips controls, passes text after -- with no shell', asyn
   })
   assert.equal(res.ok, true)
   assert.equal(res.backend, 'say')
-  assert.equal(calls[0].cmd, 'say')
+  assert.equal(calls[0].cmd, '/usr/bin/say')
   assert.deepEqual(calls[0].args, ['--', 'hello world-flag'])
   assert.equal(calls[0].options.shell, false)
 })
@@ -1101,11 +1181,11 @@ test('probeMacosDnd: Focus DB active/inactive readings without spawning', async 
   assert.equal(empty.source, 'focus-db')
 })
 
-test('probeMacosDnd: falls back to defaults when Focus DB unreadable or malformed', async () => {
-  const readThrows = () => { const e = new Error('EPERM'); e.code = 'EPERM'; throw e }
+test('probeMacosDnd: falls back to defaults when Focus DB missing or malformed, and stops immediately on EPERM', async () => {
+  const readMissing = () => { const e = new Error('ENOENT'); e.code = 'ENOENT'; throw e }
   for (const argv of ['1\n', '"1"\n']) {
     const { spawnFn, calls } = makeSpawn({ code: 0, stdout: argv })
-    const res = await probeMacosDnd({ env: { HOME: '/Users/tester' }, fsReadFn: readThrows, spawnFn })
+    const res = await probeMacosDnd({ env: { HOME: '/Users/tester' }, fsReadFn: readMissing, spawnFn })
     assert.equal(res.ok, true)
     assert.equal(res.active, true)
     assert.equal(res.unknown, false)
@@ -1116,10 +1196,21 @@ test('probeMacosDnd: falls back to defaults when Focus DB unreadable or malforme
   }
 
   const off = makeSpawn({ code: 0, stdout: '0\n' })
-  const resOff = await probeMacosDnd({ env: { HOME: '/Users/tester' }, fsReadFn: readThrows, spawnFn: off.spawnFn })
+  const resOff = await probeMacosDnd({ env: { HOME: '/Users/tester' }, fsReadFn: readMissing, spawnFn: off.spawnFn })
   assert.equal(resOff.ok, true)
   assert.equal(resOff.active, false)
   assert.equal(resOff.source, 'defaults')
+
+  // TCC denial (EPERM) returns tcc-denied immediately without spawning obsolete defaults
+  const epermSpawn = makeSpawn({ code: 0, stdout: '1\n' })
+  const readEperm = () => { const e = new Error('EPERM'); e.code = 'EPERM'; throw e }
+  const resEperm = await probeMacosDnd({ env: { HOME: '/Users/tester' }, fsReadFn: readEperm, spawnFn: epermSpawn.spawnFn })
+  assert.equal(resEperm.ok, false)
+  assert.equal(resEperm.active, null)
+  assert.equal(resEperm.unknown, true)
+  assert.equal(resEperm.source, 'none')
+  assert.equal(resEperm.reason, 'tcc-denied')
+  assert.equal(epermSpawn.calls.length, 0)
 
   const malformed = makeSpawn({ code: 0, stdout: '1\n' })
   const resMalformed = await probeMacosDnd({
@@ -1190,8 +1281,8 @@ test('probeMacosDnd: distinguishes EACCES, EPERM, ENOENT and malformed JSON; Mod
     assert.equal(res.active, null)
     assert.equal(res.reason, 'tcc-denied')
     assert.equal(res.dndUnknownReason, 'tcc-denied')
-    assert.deepEqual(seen, [keys.assertions, keys.modeConfigs], 'should attempt read-only ModeConfigurations fallback')
-    assert.deepEqual(denied.calls[0].args, ['-currentHost', 'read', 'com.apple.notificationcenterui', 'doNotDisturb'])
+    assert.deepEqual(seen, [keys.assertions], 'should stop immediately on TCC denial without ModeConfigurations or defaults fallback')
+    assert.equal(denied.calls.length, 0)
   }
 
   // Assertions missing, ModeConfigurations readable but no live state => still fail-open unknown not-found

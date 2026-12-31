@@ -6,6 +6,40 @@ Requires **DSH Desktop `>=0.3.0-rc.1`** from `0.6.2` onwards (compatible with **
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-31
+
+### Added
+- **Multi-Webhook Targets (`webhookTargets`, up to 4 named targets):** configure up to 4 independent metadata-only HTTPS Webhook targets with per-target template, trigger, event-kind filter, quiet policy, rich card toggle, optional write-only HMAC-SHA256 signing secret, and custom headers — strictly redacted from config backups and diagnostics, and never sending raw chat or command text.
+- **Burst Digest Coalescing (`digestWindowSec`):** optional `0` (off) or `5..60` second batching window that coalesces rapid completion/error/idle bursts into a single summary notification while enforcing a hard bypass so `approval` and `needs-input` prompts are never delayed.
+- **Cross-OS Toast Auto-Cleanup (`autoDismissToasts`):** automatically clears stale desktop notifications when an approval is decided or when you return focus to the session on **Windows** (pure-ASCII `dismiss-toast.ps1` via WinRT `ToastNotificationManagerCompat` / history removal) and **Linux** (Freedesktop D-Bus `CloseNotification`). macOS continues to use native notifications, TTS and Webhook without in-toast approval actions or auto-dismiss.
+- **Local 7-Day Insights, Sanitized Markdown Export & Per-Workspace Priority Rules:**
+  - **7-Day Insights KPI strip (`GET /history/insights?days=7`):** computes local notification totals, per-kind counts, and median approval response time directly from local history (zero external telemetry).
+  - **Sanitized Markdown export (`GET /history/export?format=md`):** exports filtered local history as clean, redacted Markdown alongside the default JSON export.
+  - **Per-workspace priority rules (`workspaceRules`):** assign `muted`, `urgent-only`, or `always-notify` policies per workspace (strictly local-only — never exported in config backups or diagnostics).
+- **DSH `0.4.x` native support & security hardening:** native `settings.section.icon` bell SVG in the DSH Settings sidebar with safe `0.3.x` fallback (verified compatible with DSH Desktop `0.4.1-alpha.1`, `hostProtocolVersion: 5`, 19/19 `--dsw-*` tokens); owner-only route authorization (`403` for non-owner Remote/LiveShare peers); `uiSession:sessionStatus` presence badge; `ja`/`ru` built-in locale compatibility; passive CUA `user-questions/request` observer; `approval/policy: 'never'` guard; schedule background exclusion; write-only `webhookSecret` (`hasWebhookSecret` flag instead of echoing the secret); DNS-checked Webhook SSRF protection covering extended IPv4/IPv6 CIDRs; expanded secret redaction across logs, `toast-text.js` and `diagnose.ps1`.
+- **Smart reminder & focus controls (opt-in / progressive disclosure):**
+  - **Pending repeat nudge (`repeatPendingSec`):** configurable gentle reminder for unanswered approvals and needs-input prompts (capped at 3 repeats, auto-cancels on decision, reply, or focus return) with optional single metadata-only away Webhook escalation.
+  - **Weekday quiet schedule (`quietDays`) & in-settings Quick Snooze:** day-of-week quiet hours with midnight-crossing previous-day anchoring, plus one-click **`15m` / `30m` / `1h` / `2h`** Quick Snooze directly inside the Quiet & Rules tab.
+  - **Persistent workspace-level mute (`mutedWorkspaces`):** one-click workspace group mute (cap 50, offline workspace management, strictly local-only — never exported in config backups or leaked in diagnostics).
+  - **Per-type test notification, live TTS audition & Webhook telemetry strip:** choose any notification type (`success`, read-only `approval` demo, `needs-input`, `error`, `idle`) to test, audition TTS voice and speech rate live across Windows/macOS/Linux, and view a calm live non-sensitive Webhook telemetry strip (`Sent` / `Failed` / `Dropped` / `Retries`) in Settings.
+- **Extended Webhook v2 & rich cards:** rich card payload format (`payloadFormat: 'card'` for Feishu, DingTalk, WeCom, Discord and Slack — strictly redacted structural metadata, never raw chat or command text), per-event-kind Webhook filter (`webhookKinds`), independent quiet-hours Webhook policy (`webhookQuietPolicy`: `follow-local` / `allow-urgent` / `allow-all` / `block-all`), preserve-stored custom header patching, live `generic` JSON template preview, per-retry HMAC-SHA256 signing, and deadlock-free cancellation.
+- **Stronger diagnostic scrubbing & release metadata gates:** `health.js` removes JSON-quoted Webhook keys (`"webhookSecret"`, `"webhookUrl"`, `"customHeaders"`, etc.), `webhookUrl=` / `webhookUrl:` and query-string credentials (`access_key`, `client_secret`, `x-api-key`), `Cookie` / `Set-Cookie` values, custom Webhook URLs (`ntfy.sh` and opaque long-path endpoints), UNC paths (`\\server\Users\<name>`), Windows user names containing spaces, `/root/...` and `~/...` paths; `release-check.mjs` enforces `PACKS`/`STRINGS` value equality, capability-claim truthfulness (M1), issue-template version pins (M2), marketplace listing consistency (M3), current `## [version]` CHANGELOG heading (M6), `screenshots.json` validity (M8) and secret-redaction contracts; `verify-tarball.mjs` verifies tarball/manifest version and name equality, `engines.dsh === '>=0.3.0-rc.1'`, public repository URL and clean manifest hygiene.
+- **Safer diagnostics and troubleshooting guidance:** panic-free time formatter, whitelisted safe troubleshooting fields, guided `#3`/`#4` cards covering `os_disabled_user` / `os_toasts_off` / `os_disabled_unknown`, `clickEnabled === false`, `dsh_open_target_missing` and `wscript_missing`, and single-request `/report` response (`text` + `url`) for one-click scrubbed report copy.
+
+### Changed
+- **Modular client & route architecture:** extracted the browser client into `src/client/**` with a zero-dependency deterministic bundler (`node tools/build-client.mjs --check`), split `routes.js` into 5 focused domain modules under `routes/*.js`, and hardened recursive tarball/packaging and privacy gates in `tools/release-check.mjs` and `tools/verify-tarball.mjs`.
+- **Six-language parity & dynamic showcase:** exact i18n parity expanded to **Host 306 keys × 6 langs** and **Client 612 keys × 6 langs** (`i18n.js` + native `i18n-packs.js`, 0 monkey-patching; Traditional Chinese standardized on `去識別化`); `tools/generate-showcase.mjs` reads version dynamically from `package.json`, removes the stray Chinese label from English Card 4, and refreshes all 10 `2560×1440` showcase screenshots for `0.7.4`.
+- **Client UI resilience:** real React `SettingsErrorBoundary`, single-flight config write coordinator (eliminating 409 save races), filtered History v2 JSON/Markdown export, and smooth draft-on-edit numeric inputs.
+- **Release pins, 6-language READMEs & listing:** all manifests, issue templates, six public READMEs, `package.publish.json`, and `docs/MARKETPLACE-LISTING-0.7.4.yml` now target `0.7.4` with consistent opt-in metadata-only away Webhook wording.
+
+### Fixed
+- **Tri-platform native reliability:**
+  - **macOS:** Apple Silicon Homebrew absolute-path resolution + `osascript` auto-fallback and Sonoma/Sequoia TCC handling; notification `-group` folding without useless `dshnotify://` tokens; restored notifier imports for hook-less `/pick-audio`; custom-audio failures fall back without duplicate chimes.
+  - **Linux:** `DBUS_SESSION_BUS_ADDRESS` injection, `WIN_TO_LINUX_SOUND` mapping, `xdg-open dsh://open`, desktop-ordered DND and `TTS_VOICE`, `gdbus monitor` retry backoff after initial spawn failure, POSIX temp-dir action paths without the Windows per-second file-action watcher, and per-delivery Web fallback on transient GUI errors.
+  - **Windows:** `play-file.ps1` `#`/`%` URI encoding fix and `-Volume 0` fast-exit, `preview-sound.ps1 -Volume`, Win11 Issue #5 regfix loop stop, instant focus `/navigate` poll, 8-format audio picker, non-blocking DND first-enable, normal stale watchdog window after first valid output, and longer startup threshold for slow custom audio.
+- **Host routes & Webhook lifecycle:** strict numeric `minutes` validation on `/snooze`, `/repair` timeout cleanup, immediate `clear()`/`dispose()` abort of in-flight Webhook HTTP requests and pre-aborted signal short-circuit.
+- **Corrected capability wording & CI coverage:** published manifest, CHANGELOG and marketplace listing consistently state **opt-in Windows/Linux in-toast approval actions** (macOS delivers native banners, audio/TTS, Focus DND and click-to-open via optional `terminal-notifier`, but does not implement in-toast approval buttons); pure client tests (`settings-render.test.mjs`, `p0p1-client-ux.test.mjs`, `i18n-client.test.mjs`) run across Linux/macOS CI instead of being misclassified as Windows-only.
+
 ## [0.7.3] - 2026-12-27
 
 ### Added
@@ -15,12 +49,12 @@ Requires **DSH Desktop `>=0.3.0-rc.1`** from `0.6.2` onwards (compatible with **
 - **Speech rate `ttsRate` (`0.5`–`2.0`) and 8 audio formats:** `.wav`, `.mp3`, `.m4a`, `.wma`, `.aac`, `.flac`, `.ogg`, `.opus` across platforms.
 - **OS-adaptive 4-tab settings and platform capability strip:** Linux L8 approval gating, Extended Webhook v2 collapsible panel, History v2 pills and sanitized export, guided `#3`/`#4` troubleshooting cards with one-click copy scrubbed diagnostic report, ARIA `tablist`, `:focus-visible` and `prefers-reduced-motion`.
 - **Cross-platform health and scrubbed diagnostics:** `health.js` degradation across platforms, `errorTail` and POSIX path scrubbing, 6-language keys (288 host + 458 client) with full symmetry.
-- **Permanent anti-regression release gates and CI:** 4 gates in `release-check.mjs` and `verify-tarball.mjs` (6-language parity, CSS redline, privacy contract, docs truthfulness); self-contained `tests/linux-dbus-e2e.test.mjs` and headless Ubuntu `dbus-run-session` E2E CI plus expanded macOS read-only smoke.
+- **Permanent anti-regression release gates and CI:** 4 gates in `release-check.mjs` (6-language parity, CSS redline, privacy contract, docs truthfulness); `verify-tarball.mjs` embeds the 6-language parity and CSS redline gates and adds its own isolated tarball checks; self-contained `tests/linux-dbus-e2e.test.mjs` and headless Ubuntu `dbus-run-session` E2E CI plus expanded macOS read-only smoke.
 
 ### Changed
 - **Host modularization:** `approval-flow.js` (818 lines), `routes.js` (1,607 lines, 24 HTTP routes uniformly guarded) and `delivery.js` (617 lines) extracted from `index.js` (`apply()` reduced from 3,130 to 817 lines) with identical exports/`__test` surface; both manifests align at 46 `files` entries and 50 tarball files.
 - **Six-language public READMEs synced for `0.7.3`:** updated install pins to `0.7.3`, added localized hero showcase links (`01-hero-overview-zh.png`, `-zh-TW.png`, `-ja.png`, `-ko.png`, `-ru.png`) and grounded tri-platform, Webhook v2, History v2 and UI highlights in all six languages.
-- **Published manifest (`package.publish.json`) description refreshed for `0.7.3`:** OS-adaptive 4-tab settings, Extended Webhook v2, History v2, `ttsRate`, 8 audio formats, opt-in Windows/macOS/Linux approval actions and guided diagnostics.
+- **Published manifest (`package.publish.json`) description refreshed for `0.7.3`:** OS-adaptive 4-tab settings, Extended Webhook v2, History v2, `ttsRate`, 8 audio formats, opt-in Windows/Linux in-toast approval actions and guided diagnostics.
 - **Refreshed showcase screenshots:** five Showcase PNGs updated for the `0.7.3` tri-platform feature set.
 
 ### Fixed
@@ -163,7 +197,9 @@ Requires **DSH Desktop `>=0.3.0-rc.1`** from `0.6.2` onwards (compatible with **
 ### Fixed
 - Health probe accuracy and consolidated notification-enum handling; uninstall order and permissions documentation aligned with actual behaviour.
 
-[Unreleased]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.4...HEAD
+[0.7.4]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.3...v0.7.4
+[0.7.3]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/chaot363/dsh-notification-focus/compare/v0.6.4...v0.7.0

@@ -12,7 +12,7 @@ process.env.DSH_NOTIFICATION_NO_TOAST = '1'
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
 const read = (name) => readFileSync(join(root, name), 'utf8')
-const host = ['index.js', 'routes.js', 'delivery.js', 'approval-flow.js'].map((f) => read(f)).join('\n')
+const host = ['index.js', 'routes.js', 'routes/presence.js', 'routes/config.js', 'routes/health.js', 'routes/media.js', 'routes/history.js', 'delivery.js', 'approval-flow.js'].map((f) => read(f)).join('\n')
 const deliverySrc = read('delivery.js')
 const client = read('client.js')
 const stateSrc = read('state-store.js')

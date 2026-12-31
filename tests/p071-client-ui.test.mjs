@@ -631,8 +631,8 @@ test('previewSound: darwin+macos-native POSTs /preview and falls back to Web Aud
 })
 
 // ── 7. Stage A polish: Tab 2 logical order + ttsNote copy ───────────────────
-test('audio tab order: volume → TTS → custom local audio → system DND; ttsNote no longer says "上面下拉"', async () => {
-  const m = await mountSettings('panel')
+test('audio tab order: volume → TTS → custom local audio → system DND; unified custom-audio note', async () => {
+  const m = await mountSettings('panel', { config: { ttsEnabled: true } })
   try {
     const audioPanel = findOne(m.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'audio')
     assert.ok(audioPanel, '缺 audio 面板')
@@ -643,7 +643,7 @@ test('audio tab order: volume → TTS → custom local audio → system DND; tts
       return i
     }
     const iVolume = idx('音量滑杆', (h) => h.type === 'input' && h.props && h.props.type === 'range' && h.props['aria-label'] === '提示音音量（0–100%）')
-    const iTtsTitle = idx('语音与自定义音分区', (h) => String(h.props && h.props.className || '') === 'dshnotify-sec' && collectText(h).join('') === '语音与自定义音')
+    const iTtsTitle = idx('语音播报卡片分组', (h) => String(h.props && h.props.className || '').split(/\s+/).includes('dshnotify-card-group-title') && collectText(h).join('') === '语音播报')
     const iTtsToggle = idx('语音播报开关', (h) => h.type === 'input' && h.props && h.props['aria-label'] === '语音播报')
     const iVoice = idx('朗读语音下拉', (h) => h.type === 'button' && h.props && h.props['aria-haspopup'] === 'listbox' && h.props['aria-label'] === '朗读语音')
     const iCustom = idx('自定义本地音频折叠头', (h) => h.type === 'button' && h.props && h.props['data-section'] === 'customAudio')
@@ -654,14 +654,13 @@ test('audio tab order: volume → TTS → custom local audio → system DND; tts
     assert.ok(iVoice < iCustom, '语音与朗读音色必须在自定义本地音频之前')
     assert.ok(iCustom < iCustomInput, '自定义音频输入框必须在自定义本地音频折叠头之后')
     assert.ok(iCustomInput < iDnd, '系统免打扰必须在自定义本地音频之后')
-    const noteNode = hosts.find((h) => String(h.props && h.props.className || '').includes('dshnotify-note') &&
-      collectText(h).join('').includes('内置系统音效'))
-    assert.ok(noteNode, '缺语音说明 note')
+    const noteNode = hosts.find((h) => h.props && h.props['data-role'] === 'custom-audio-note')
+    assert.ok(noteNode, '缺自定义音频统一说明 note')
     const note = collectText(noteNode).join('')
     assert.ok(!note.includes('上面下拉'), 'ttsNote 不得再说「上面下拉」：' + note)
-    assert.ok(note.includes('「常规与提醒」'), 'ttsNote 应指向「常规与提醒」分区：' + note)
-    assert.ok(note.includes('「自定义本地音频」'), 'ttsNote 应指向「自定义本地音频」：' + note)
-    assert.ok(note.includes('只播放语音播报，自定义音被忽略'), 'ttsNote 必须保留语音优先规则：' + note)
+    assert.ok(note.includes('.wav/.mp3/.m4a/.wma/.aac/.flac/.ogg/.opus'), '统一说明必须列出格式：' + note)
+    assert.ok(note.includes('只播放语音播报，自定义音被忽略'), '统一说明必须保留语音优先规则：' + note)
+    assert.ok(note.includes('.ogg/.opus'), '统一说明必须包含 Windows 编解码器提示：' + note)
     assert.ok(!m.text.includes('上面下拉'), '整页不应再有「上面下拉」残留')
   } finally {
     m.root.unmount()
@@ -675,7 +674,7 @@ test('history tab order: config backup card is at the top, notification history 
     const historyPanel = findOne(m.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'history')
     assert.ok(historyPanel, '缺 history 面板')
     const hosts = flattenHosts(historyPanel)
-    const isSecWith = (text) => (h) => String(h.props && h.props.className || '').split(/\s+/).includes('dshnotify-sec') &&
+    const isSecWith = (text) => (h) => String(h.props && h.props.className || '').split(/\s+/).includes('dshnotify-card-group-title') &&
       collectText(h).join('').includes(text)
     const iBackup = hosts.findIndex(isSecWith('配置备份与迁移'))
     const iHistory = hosts.findIndex(isSecWith('通知历史'))
@@ -685,7 +684,8 @@ test('history tab order: config backup card is at the top, notification history 
     assert.ok(iHistory >= 0, '缺通知历史标题')
     assert.ok(iExport >= 0, '缺导出 JSON 按钮')
     assert.ok(iGithub >= 0, '缺 GitHub 页脚')
-    assert.equal(hosts[1], hosts[iBackup], '配置备份必须是 history 面板的第一个内容块')
+    assert.ok(String(hosts[1].props && hosts[1].props.className || '').split(/\s+/).includes('dshnotify-card-group'), '配置备份卡片必须是 history 面板的第一个内容块')
+    assert.ok(collectText(hosts[1]).join('').includes('配置备份与迁移'), '第一个内容块必须是配置备份分组')
     assert.ok(iBackup < iExport && iExport < iHistory, '导出按钮必须位于备份标题与通知历史之间')
     assert.ok(iHistory < iGithub, 'GitHub 页脚必须在通知历史之后（最底部）')
   } finally {
@@ -721,9 +721,10 @@ test('active tab elevation: bundle adds .dshnotify-tabs-base (bg-layer-2), panel
     'panel 选中 tab 必须用 bg-layer-3 抬升')
   assert.ok(clientSrc.includes('.dshnotify-tabs-base .dshnotify-tab[aria-selected="true"]{background:var(--dsw-alias-bg-layer-2,#fff)'),
     'base 选中 tab 必须用 bg-layer-2 抬升')
-  assert.ok(clientSrc.includes('min-height:32px;padding:6px 10px;'), 'savebar padding 必须收紧为 6px 10px')
-  assert.ok(clientSrc.includes('.dshnotify-tabs{display:flex;flex-wrap:wrap;gap:4px;padding:4px;margin:4px 0 2px;'),
-    'tabs 必须收紧为 margin:4px 0 2px')
+  assert.ok(clientSrc.includes('.dshnotify-header-card{display:flex;flex-direction:column;gap:8px;'),
+    'compact header card 必须存在')
+  assert.ok(clientSrc.includes('.dshnotify-tabs{display:flex;flex-wrap:nowrap;gap:4px;padding:4px;margin:4px 0 2px;'),
+    'tabs 必须单行 nowrap 且收紧为 margin:4px 0 2px')
 })
 
 // ── 10. Stage A feature: DSH 0.4 subagent error alerts toggle ──────────────
@@ -740,7 +741,7 @@ test('notifySubagentErrors: toggle in general tab below minDuration, default off
     assert.equal(toggle.props['aria-checked'], 'false', '默认必须关闭')
     const iToggle = hosts.indexOf(toggle)
     assert.ok(iMin >= 0 && iToggle > iMin, '子代理开关必须在最短回合耗时过滤下方')
-    assert.ok(collectText(general).join('\n').includes('仅当后台子代理遇到错误、被阻塞或耗尽 Token 时提醒；正常完成的子代理仍保持静默，避免刷屏'),
+    assert.ok(collectText(general).join('\n').includes('仅当后台子代理遇到错误、被阻塞或耗尽额度或上下文时提醒；正常完成的子代理仍保持静默，避免刷屏'),
       '缺子代理出错提醒说明文案')
     toggle.props.onClick()
     await m.root.settle()
@@ -778,11 +779,20 @@ test('webhook UI: renders in rules tab with enable toggle, masked URL + show/hid
     assert.ok(rulesText.includes('离席 Webhook 推送'), '缺 Webhook 分区标题')
     assert.ok(rulesText.includes('隐私说明'), '缺隐私说明')
     assert.ok(rulesText.includes('配置导出') && rulesText.includes('诊断报告'), '隐私说明必须提及配置导出与诊断报告')
-    assert.ok(rulesText.includes('测试 Webhook'), '缺测试 Webhook 按钮')
+    assert.ok(rulesText.includes('离开电脑时'), '关闭态缺通俗介绍')
+    assert.equal(rulesText.includes('测试 Webhook'), false, '关闭态不得显示测试 Webhook 按钮')
     const toggle = findOne(rules, (h) => h.type === 'button' && h.props && h.props.role === 'switch' &&
       h.props['aria-label'] === '启用 Webhook 推送')
     assert.ok(toggle, '缺 Webhook 启用开关')
     assert.equal(toggle.props['aria-checked'], 'false', 'Webhook 开关默认关闭')
+    assert.equal(findOne(rules, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 地址'), null,
+      '关闭态必须折叠隐藏 Webhook 地址输入框')
+    assert.equal(findOne(rules, (h) => h.type === 'button' && h.props && h.props['aria-haspopup'] === 'listbox'), null,
+      '关闭态必须折叠隐藏下拉控件')
+    toggle.props.onClick()
+    rules = await m.root.settle()
+    assert.ok(findOne(rules, (h) => h.type === 'button' && h.props && h.props.role === 'switch' &&
+      h.props['aria-label'] === '启用 Webhook 推送').props['aria-checked'] === 'true', '点击开关后应启用')
     let urlInput = findOne(rules, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 地址')
     assert.ok(urlInput, '缺 Webhook 地址输入框')
     assert.equal(urlInput.props.type, 'password', 'Webhook 地址默认必须掩码')
@@ -804,19 +814,19 @@ test('webhook UI: renders in rules tab with enable toggle, masked URL + show/hid
     // Self-drawn dropdowns (reuse selectControl), no native select/option anywhere.
     assert.equal(findAll(after, (h) => h.type === 'select' || h.type === 'option').length, 0, '不得渲染原生 select/option')
     const tplBtn = findOne(after, (h) => h.type === 'button' && h.props && h.props['aria-haspopup'] === 'listbox' &&
-      h.props['aria-label'] === '推送模板')
+      h.props['aria-label'] === '推送平台')
     const trigBtn = findOne(after, (h) => h.type === 'button' && h.props && h.props['aria-haspopup'] === 'listbox' &&
       h.props['aria-label'] === '推送时机')
     assert.ok(tplBtn, '模板必须使用自绘下拉')
     assert.ok(trigBtn, '触发时机必须使用自绘下拉')
     tplBtn.props.onClick({ currentTarget: {} })
     let opened = await m.root.settle()
-    let listbox = findOne(opened, (h) => h.props && h.props.role === 'listbox' && h.props['aria-label'] === '推送模板')
+    let listbox = findOne(opened, (h) => h.props && h.props.role === 'listbox' && h.props['aria-label'] === '推送平台')
     assert.ok(listbox, '模板下拉菜单未打开')
     let options = findAll(listbox, (h) => h.props && h.props.role === 'option')
     assert.equal(options.length, 8, '模板应有 8 个选项：' + options.map((o) => o.props.title).join(','))
     const titles = options.map((o) => o.props.title)
-    for (const t of ['Bark', 'ntfy', 'Feishu', 'DingTalk', 'WeCom', 'Discord', 'Slack']) {
+    for (const t of ['通用 JSON', 'Bark', 'ntfy', '飞书', '钉钉', '企业微信', 'Discord', 'Slack']) {
       assert.ok(titles.includes(t), '缺模板选项 ' + t + '：' + titles.join(','))
     }
     options.find((o) => o.props.title === 'Bark').props.onClick()
@@ -833,14 +843,14 @@ test('webhook UI: renders in rules tab with enable toggle, masked URL + show/hid
     assert.ok(listbox, '时机下拉菜单未打开')
     options = findAll(listbox, (h) => h.props && h.props.role === 'option')
     assert.equal(options.length, 3, '推送时机应有 3 个选项')
-    assert.deepEqual(options.map((o) => o.props.title), ['仅离席/后台时推送', '仅审批与出错时推送', '全部已启用类型'])
+    assert.deepEqual(options.map((o) => o.props.title), ['仅离席/后台', '仅紧急事件', '所有通知'])
     options[2].props.onClick()
     await m.root.settle()
     await delay(650)
     opened = await m.root.settle()
     assert.ok(configPosts().some((p) => p.webhookTrigger === 'always'),
       '选择时机必须自动保存 webhookTrigger=always：' + JSON.stringify(configPosts()))
-    assert.ok(collectText(opened).join('\n').includes('全部已启用类型'), '选择后触发器应显示新时机')
+    assert.ok(collectText(opened).join('\n').includes('所有通知'), '选择后触发器应显示新时机')
   } finally {
     m.root.unmount()
   }
@@ -857,7 +867,7 @@ test('webhook UI: renders in rules tab with enable toggle, masked URL + show/hid
     assert.equal(urlInput.props.value, 'https://example.com/hook', 'GET 回填 webhookUrl')
     assert.equal(urlInput.props.type, 'password', '回填后仍默认掩码')
     assert.ok(collectText(rules).join('\n').includes('ntfy'), 'GET 回填 webhookTemplate')
-    assert.ok(collectText(rules).join('\n').includes('仅审批与出错时推送'), 'GET 回填 webhookTrigger')
+    assert.ok(collectText(rules).join('\n').includes('仅紧急事件'), 'GET 回填 webhookTrigger')
   } finally {
     hydrated.root.unmount()
   }
@@ -880,7 +890,7 @@ test('webhook test: POSTs { url, template, secret } to /api/dsh-notify/webhook/t
     const call = fetchCalls.find((c) => c.method === 'POST' && c.url.includes('/api/dsh-notify/webhook/test'))
     assert.ok(call, '测试必须 POST /api/dsh-notify/webhook/test')
     assert.equal(call.url, '/api/dsh-notify/webhook/test')
-    assert.deepEqual(JSON.parse(call.body), { url: 'https://example.com/hook', template: 'bark', secret: '' })
+    assert.deepEqual(JSON.parse(call.body), { url: 'https://example.com/hook', template: 'bark', secret: '', payloadFormat: 'text' })
     const rulesAfter = findOne(after, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
     const status = findOne(rulesAfter, (h) => h.props && h.props.role === 'status' &&
       String(h.props.className || '').includes('dshnotify-inline-ok'))
@@ -909,7 +919,7 @@ test('webhook test: POSTs { url, template, secret } to /api/dsh-notify/webhook/t
   } finally {
     failMount.root.unmount()
   }
-  const badMount = await mountSettings('panel', { config: { rev: 0 } })
+  const badMount = await mountSettings('panel', { config: { rev: 0, webhookEnabled: true } })
   try {
     let rules = findOne(badMount.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
     let urlInput = findOne(rules, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 地址')
@@ -939,4 +949,213 @@ test('webhook test: POSTs { url, template, secret } to /api/dsh-notify/webhook/t
   } finally {
     badMount.root.unmount()
   }
+})
+
+// ── 0.7.4 full-plugin UI overhaul ───────────────────────────────────────────
+test('0.7.4 header: compact 2-row header card + diagnostics drawer collapsed when healthy, auto-expanded when degraded, pill toggles', async () => {
+  const m = await mountSettings('panel')
+  try {
+    const header = findOne(m.tree, (h) => String(h.props && h.props.className || '').split(/\s+/).includes('dshnotify-header-card'))
+    assert.ok(header, '缺少紧凑头部卡片')
+    const headerText = collectText(header).join(' ')
+    assert.ok(headerText.includes('启用通知提醒') && headerText.includes('快速预设') && headerText.includes('标准') && headerText.includes('始终通知') && headerText.includes('仅审批'), '头部必须包含总开关 + 单行快速预设')
+    assert.ok(headerText.includes('通知正常') && headerText.includes('诊断'), '健康状态胶囊文案缺失：' + headerText.slice(0, 200))
+    const drawer = findOne(m.tree, (h) => h.props && h.props.id === 'dshnotify-diagnostics')
+    assert.ok(drawer, '缺少诊断抽屉')
+    assert.equal(drawer.props.hidden, true, '健康时诊断抽屉必须默认折叠')
+    const pill = findOne(header, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'toggle-diagnostics')
+    assert.ok(pill && pill.props['aria-expanded'] === 'false', '状态胶囊必须可点击且 aria-expanded=false')
+    // 打开后能看到状态详情、能力胶囊与 4 个排障按钮
+    pill.props.onClick()
+    const opened = await m.root.settle()
+    const drawerOpen = findOne(opened, (h) => h.props && h.props.id === 'dshnotify-diagnostics')
+    assert.equal(drawerOpen.props.hidden, false, '点击状态胶囊必须展开诊断抽屉')
+    assert.equal(findOne(opened, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'toggle-diagnostics').props['aria-expanded'], 'true')
+    assert.ok(findOne(drawerOpen, (h) => h.props && h.props.id === 'dshnotify-status-section'), '展开后应显示状态详情')
+    assert.ok(findOne(drawerOpen, (h) => h.type === 'button' && collectText(h).join('') === '重新检查') || findOne(drawerOpen, (h) => h.type === 'button' && collectText(h).join('') === '发送测试通知'), '展开后应显示主排障按钮')
+    assert.ok(findOne(drawerOpen, (h) => h.props && h.props['data-action'] === 'copy-report'), '展开后应显示一键复制脱敏报告')
+    assert.ok(findOne(drawerOpen, (h) => h.type === 'button' && collectText(h).join('') === '导出诊断'), '展开后应显示导出诊断')
+    assert.ok(findOne(drawerOpen, (h) => h.type === 'button' && collectText(h).join('') === '报告问题'), '展开后应显示报告问题')
+    // 再次点击收起
+    findOne(opened, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'toggle-diagnostics').props.onClick()
+    const closed = await m.root.settle()
+    assert.equal(findOne(closed, (h) => h.props && h.props.id === 'dshnotify-diagnostics').props.hidden, true, '再次点击应收起诊断抽屉')
+  } finally {
+    m.root.unmount()
+  }
+  const degraded = await mountSettings('panel', {
+    status: { health: { level: 'error', code: 'delivery_failed', title: '通知发不出去', hint: '', actions: ['test'] }, text: 'x' },
+  })
+  try {
+    const drawer = findOne(degraded.tree, (h) => h.props && h.props.id === 'dshnotify-diagnostics')
+    assert.equal(drawer.props.hidden, false, 'degraded/error 时诊断抽屉必须自动展开')
+    assert.equal(findOne(degraded.tree, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'toggle-diagnostics').props['aria-expanded'], 'true')
+  } finally {
+    degraded.root.unmount()
+  }
+})
+
+test('0.7.4 audio: TTS off hides voice/rate/reset/hints; customAudio default-collapsed when empty, auto-expands + badge when configured', async () => {
+  assert.ok(clientSrc.includes('ttsEffectiveAvailable && state.ttsEnabled && h(\'div\', { className: \'dshnotify-row\' }'), 'TTS 关闭必须隐藏朗读语音/语速行')
+  const off = await mountSettings('panel', { config: { ttsEnabled: false, customSounds: {} } })
+  try {
+    const audio = findOne(off.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'audio')
+    assert.ok(audio, '缺 audio 面板')
+    assert.equal(findOne(audio, (h) => h.type === 'button' && h.props && h.props['aria-haspopup'] === 'listbox' && h.props['aria-label'] === '朗读语音'), null, 'TTS 关闭时不得渲染朗读语音下拉')
+    assert.equal(findOne(audio, (h) => h.props && h.props['aria-label'] === '语音播报语速'), null, 'TTS 关闭时不得渲染语速滑杆')
+    assert.equal(findOne(audio, (h) => h.props && h.props['data-action'] === 'reset-tts-rate'), null, 'TTS 关闭时不得渲染 1.0× 重置 chip')
+    const audioText = collectText(audio).join('\n')
+    assert.ok(!audioText.includes('先开启「语音播报」'), 'TTS 关闭时不得重复渲染禁用提示')
+    assert.ok(audioText.includes('通知时读出摘要'), 'TTS 关闭时仍保留一句话说明')
+    const head = findOne(audio, (h) => h.type === 'button' && h.props && h.props['data-section'] === 'customAudio')
+    assert.ok(head && head.props['aria-expanded'] === 'false', '未配置自定义音频时默认折叠')
+    const body = findOne(audio, (h) => h.props && h.props.id === 'dshnotify-sec-customAudio')
+    assert.ok(body && body.props.hidden === true, '未配置时 customAudio 内容 hidden')
+    assert.ok(!collectText(head).join('').includes('已配置'), '空配置不应显示已配置徽标')
+    const note = findOne(audio, (h) => h.props && h.props['data-role'] === 'custom-audio-note')
+    assert.ok(note && collectText(note).join('').includes('.wav/.mp3/.m4a/.wma/.aac/.flac/.ogg/.opus'), '统一格式说明必须在分组顶部')
+  } finally {
+    off.root.unmount()
+  }
+  const on = await mountSettings('panel', { config: { ttsEnabled: true } })
+  try {
+    const audio = findOne(on.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'audio')
+    assert.ok(findOne(audio, (h) => h.type === 'button' && h.props && h.props['aria-label'] === '朗读语音'), 'TTS 开启时必须显示朗读语音')
+    assert.ok(findOne(audio, (h) => h.props && h.props['aria-label'] === '语音播报语速'), 'TTS 开启时必须显示语速滑杆')
+    assert.ok(findOne(audio, (h) => h.props && h.props['data-action'] === 'reset-tts-rate'), 'TTS 开启时必须显示 1.0× 重置')
+  } finally {
+    on.root.unmount()
+  }
+  const configured = await mountSettings('panel', { config: { customSounds: { success: 'C:\\a\\x.wav' } } })
+  try {
+    const audio = findOne(configured.tree, (h) => h.props && h.props['role'] === 'tabpanel' && h.props['data-tab'] === 'audio')
+    const head = findOne(audio, (h) => h.type === 'button' && h.props && h.props['data-section'] === 'customAudio')
+    assert.ok(head && head.props['aria-expanded'] === 'true', '已有自定义音频路径时必须自动展开')
+    assert.ok(collectText(head).join('').includes('已配置 1 项'), '已有路径时头部必须显示已配置 N 项徽标')
+    const body = findOne(audio, (h) => h.props && h.props.id === 'dshnotify-sec-customAudio')
+    assert.equal(body.props.hidden, false, '已有路径时 customAudio 内容可见')
+  } finally {
+    configured.root.unmount()
+  }
+  assert.ok(/\.dshnotify-mini:disabled\[aria-pressed="true"\][^{]*\{[^}]*background:var\(--dsw-alias-bg-layer-3/.test(clientSrc), '禁用的 1.0× chip 不得保留蓝色激活底')
+})
+
+test('0.7.4 rules: idle threshold hidden when idleEnabled off; approvalActions default-collapsed with badge when active; sessionDnd risk banner removed; folder box fixed', async () => {
+  assert.ok(/\.dshnotify-folder\{[^}]*width:20px;height:20px;line-height:20px;/.test(clientSrc), '📁 图标盒子需 20px 宽高/行高')
+  assert.ok(/\.dshnotify-folder\{[^}]*overflow:visible/.test(clientSrc), '📁 图标需 overflow:visible 避免裁切溢出')
+  const off = await mountSettings('panel')
+  try {
+    const rules = findOne(off.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
+    assert.ok(rules, '缺 rules 面板')
+    assert.equal(findOne(rules, (h) => h.props && h.props['aria-label'] === '空闲提醒等待时间（秒）'), null, 'idle 关闭时必须隐藏等待秒数输入')
+    const head = findOne(rules, (h) => h.type === 'button' && h.props && h.props['data-section'] === 'approvalActions')
+    assert.ok(head && head.props['aria-expanded'] === 'false', 'approvalActions 默认折叠')
+    const body = findOne(rules, (h) => h.props && h.props.id === 'dshnotify-sec-approvalActions')
+    assert.ok(body && body.props.hidden === true, 'approvalActions 默认隐藏内容')
+    assert.ok(!collectText(head).join('').includes('已启用'), '未启用时头部不显示已启用徽标')
+    assert.ok(!collectText(rules).join('\n').includes('点「✎ 命名」可编辑当前会话名'), '会话免打扰不再常驻大段重命名风险横幅')
+    const note = findOne(rules, (h) => h.type === 'div' && h.props && String(h.props.className || '') === 'dshnotify-note' && collectText(h).join('').includes('免打扰的会话不弹系统通知'))
+    assert.ok(note, '保留 1 行简洁免打扰说明')
+    head.props.onClick()
+    const opened = await off.root.settle()
+    const head2 = findOne(opened, (h) => h.type === 'button' && h.props && h.props['data-section'] === 'approvalActions')
+    assert.equal(head2.props['aria-expanded'], 'true', '点击更多设置应展开')
+    assert.equal(findOne(opened, (h) => h.props && h.props.id === 'dshnotify-sec-approvalActions').props.hidden, false)
+  } finally {
+    off.root.unmount()
+  }
+  const idleOn = await mountSettings('panel', { config: { idleEnabled: true, idleMs: 60000, approvalButtons: true } })
+  try {
+    const rules = findOne(idleOn.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
+    assert.ok(findOne(rules, (h) => h.props && h.props['aria-label'] === '空闲提醒等待时间（秒）'), 'idle 开启时必须显示等待秒数输入')
+    const head = findOne(rules, (h) => h.type === 'button' && h.props && h.props['data-section'] === 'approvalActions')
+    assert.ok(collectText(head).join('').includes('已启用'), '已启用审批按钮时头部保留已启用徽标')
+    assert.ok(findAll(rules, (h) => String(h.props && h.props.className || '').split(/\s+/).includes('dshnotify-card-group')).length >= 4, 'rules 分区应统一使用卡片分组')
+  } finally {
+    idleOn.root.unmount()
+  }
+})
+
+test('0.7.4 history/backup: side-by-side buttons, unified import banners, deduped retention copy, progressive disclosure when recording off', async () => {
+  assert.ok(/\.dshnotify-backup-actions\{[^}]*flex-wrap:nowrap/.test(clientSrc), '备份按钮行必须禁止换行堆叠')
+  const m = await mountSettings('panel')
+  try {
+    const history = findOne(m.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'history')
+    assert.ok(history, '缺 history 面板')
+    const actions = findOne(history, (h) => String(h.props && h.props.className || '').split(/\s+/).includes('dshnotify-backup-actions'))
+    assert.ok(actions, '缺备份按钮行')
+    const actionLabels = actions.children.filter((h) => h.type === 'button').map((h) => collectText(h).join(''))
+    assert.deepEqual(actionLabels, ['导出 JSON', '导入 JSON'], '导出/导入按钮必须在同一行并排')
+    const historyText = collectText(history).join('\n')
+    const retention = historyText.match(/最多保留 200 条 \/ 7 天/g) || []
+    assert.equal(retention.length, 1, '「200 条 / 7 天」只允许出现一次（去重）')
+    assert.ok(collectText(history).join('\n').includes('通知历史 (0)'), '历史分组标题保留计数')
+    // 导入失败：统一语义错误横幅
+    const importBtn = findOne(history, (h) => h.type === 'button' && collectText(h).join('') === '导入 JSON')
+    importBtn.props.onClick()
+    let tree = await m.root.settle()
+    let textarea = findOne(tree, (h) => h.type === 'textarea' && h.props && h.props['aria-label'] === '粘贴配置 JSON')
+    textarea.props.onChange({ target: { value: '{bad json' } })
+    tree = await m.root.settle()
+    importResponder = async () => jsonResponse({ ok: false, message: 'invalid-json' }, 400)
+    findOne(tree, (h) => h.type === 'button' && collectText(h).join('') === '应用导入').props.onClick()
+    tree = await m.root.settle()
+    await delay(40)
+    tree = await m.root.settle()
+    const errBanner = findOne(tree, (h) => h.props && h.props.role === 'alert' && h.props['data-role'] === 'import-error')
+    assert.ok(errBanner, '导入失败必须渲染语义错误横幅')
+    assert.ok(String(errBanner.props.className).includes('dshnotify-webhook-banner') && String(errBanner.props.className).includes('dshnotify-inline-error'), '导入失败横幅复用 webhook 横幅样式')
+    assert.ok(collectText(errBanner).join('').includes('invalid-json'))
+    importResponder = null
+  } finally {
+    m.root.unmount()
+  }
+  const ok = await mountSettings('panel')
+  try {
+    let history = findOne(ok.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'history')
+    findOne(history, (h) => h.type === 'button' && collectText(h).join('') === '导入 JSON').props.onClick()
+    let tree = await ok.root.settle()
+    const textarea = findOne(tree, (h) => h.type === 'textarea' && h.props && h.props['aria-label'] === '粘贴配置 JSON')
+    textarea.props.onChange({ target: { value: '{"schema":"dsh-notification-config"}' } })
+    tree = await ok.root.settle()
+    importResponder = async () => jsonResponse({ ok: true, message: '已应用导入配置', rev: 5, config: { ...BASE_CONFIG, rev: 5 } })
+    findOne(tree, (h) => h.type === 'button' && collectText(h).join('') === '应用导入').props.onClick()
+    tree = await ok.root.settle()
+    await delay(40)
+    tree = await ok.root.settle()
+    const okBanner = findOne(tree, (h) => h.props && h.props['data-role'] === 'import-status')
+    assert.ok(okBanner, '导入成功必须渲染统一成功横幅')
+    assert.ok(String(okBanner.props.className).includes('dshnotify-webhook-banner') && String(okBanner.props.className).includes('dshnotify-inline-ok'))
+    assert.ok(collectText(okBanner).join('').includes('已应用导入配置'))
+  } finally {
+    ok.root.unmount()
+  }
+  const off = await mountSettings('panel', { config: { historyEnabled: false } })
+  try {
+    const history = findOne(off.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'history')
+    assert.ok(findOne(history, (h) => h.type === 'input' && h.props && h.props['aria-label'] === '记录通知'), '记录通知开关仍需显示')
+    assert.equal(findOne(history, (h) => h.props && h.props['data-action'] === 'history-refresh'), null, '关闭记录时筛选工具栏必须折叠')
+    assert.equal(findOne(history, (h) => h.type === 'input' && h.props && h.props['aria-label'] === '搜索历史记录'), null, '关闭记录时搜索框必须折叠')
+    assert.equal(findOne(history, (h) => h.props && String(h.props.className || '').includes('dshnotify-history-empty')), null, '关闭记录时空态必须折叠')
+  } finally {
+    off.root.unmount()
+  }
+  assert.ok(/\.dshnotify-history\{[^}]*max-height:360px/.test(clientSrc), '历史列表 max-height 必须提升到 360px')
+  assert.ok(/\.dshnotify-hsub\{[^}]*white-space:normal;overflow-wrap:anywhere/.test(clientSrc), '副标题必须允许自然换行而非硬截断')
+  assert.ok(/\.dshnotify-session-chip\{[^}]*max-width:220px/.test(clientSrc), '会话 chip max-width 必须提升到 220px')
+})
+
+test('0.7.4 copy/layout: Russian tab labels stay single-row; primary-tinted buttons; min-duration control no wrap staircase', async () => {
+  const ru = await mountSettings('panel', { config: { language: 'ru' } })
+  try {
+    const tabs = findAll(ru.tree, (h) => h.type === 'button' && h.props && h.props.role === 'tab')
+    assert.deepEqual(tabs.map((t) => collectText(t).join('')), ['Общие', 'Звук', 'Правила', 'История'], '俄语 Tab 标签必须精简为单行')
+  } finally {
+    ru.root.unmount()
+  }
+  assert.ok(clientSrc.includes('.dshnotify-tabs{display:flex;flex-wrap:nowrap;'), 'Tab 栏必须禁止换行')
+  assert.ok(/\.dshnotify-duration-ctl\{[^}]*flex-direction:column/.test(clientSrc), '最短回合耗时控件需列式布局')
+  assert.ok(/\.dshnotify-duration-chips\{[^}]*flex-wrap:nowrap/.test(clientSrc), '0s/10s/30s chips 必须单行不折成阶梯')
+  const tintCount = (clientSrc.match(/'data-tint': 'primary'/g) || []).length
+  assert.ok(tintCount >= 3, '示例提醒发送、状态主操作、应用导入都应使用 primary-tinted 按钮（实际 ' + tintCount + '）')
 })

@@ -10,7 +10,7 @@
 //   2. 不引入任何第三方依赖（只用 Node 内建模块）。
 //   3. 子进程生命周期可停可清：stop() 幂等、不留定时器；连续失败后降级低频重试，始终 fail-open。
 
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 
 const DEFAULT_INTERVAL_MS = 5000
 const DEFAULT_RESTART_DELAY_MS = 5000
@@ -33,60 +33,16 @@ const DOTNET_EPOCH_TICKS = 621355968000000000n
 // Date.now() - process.uptime() * 1000 (wall-clock subtraction) because a sleep or
 // NTP clock jump would shift the result by the jump and make dnd-state.ps1 think the
 // parent PID was reused, exiting the watcher in a loop.
+//
+// F-08: the OS lookup (PowerShell StartTime) is asynchronous and cached as a Promise.
+// getParentStartTimeUtcTicks() must never block the Host event loop: it returns a cached
+// value immediately (or a one-time wall-clock fallback) and refines the cache in the
+// background. If the OS query fails or times out the fallback stays cached (fail-open).
 let cachedOwnStartTicks = ''
 let ownStartResolved = false
+let ownStartPromise = null
 
-function readOwnProcessStartTicksFromOs() {
-  if (process.platform !== 'win32') return ''
-  const pid = Number.isInteger(process.pid) && process.pid > 0 ? process.pid : 0
-  if (!pid) return ''
-  try {
-    const psExe = process.env.WINDIR
-      ? process.env.WINDIR + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
-      : 'powershell.exe'
-    // Read-only query of the current process StartTime; no scripts, no registry writes.
-    const cmd = '(Get-Process -Id ' + pid + ' -ErrorAction Stop).StartTime.ToUniversalTime().Ticks'
-    const r = spawnSync(psExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd], {
-      encoding: 'utf8',
-      timeout: 4000,
-      windowsHide: true,
-    })
-    if (!r || r.status !== 0) return ''
-    const s = String(r.stdout || '').trim()
-    return /^[1-9]\d{0,19}$/.test(s) ? s : ''
-  } catch {
-    return ''
-  }
-}
-
-/**
- * Compute parent process start time as .NET UTC ticks string (for dnd-state.ps1 -ParentStartTimeUtc).
- * Uses BigInt to avoid IEEE-754 precision loss (~6.39e17 ticks exceeds Number.MAX_SAFE_INTEGER).
- *
- * - Explicit (nowMs, uptimeSec) arguments keep the deterministic legacy calculation (tests).
- * - No-argument call (index.js Host) returns a cached real OS StartTime so sleep/clock drift
- *   cannot change the value between watcher restarts.
- */
-export function getParentStartTimeUtcTicks(nowMs, uptimeSec) {
-  if (nowMs === undefined && uptimeSec === undefined) {
-    if (!ownStartResolved) {
-      ownStartResolved = true
-      const fromOs = readOwnProcessStartTicksFromOs()
-      if (fromOs) {
-        cachedOwnStartTicks = fromOs
-      } else {
-        const now = Date.now()
-        const up = typeof process.uptime === 'function' ? process.uptime() : -1
-        if (Number.isFinite(now) && Number.isFinite(up) && up >= 0) {
-          const startMs = Math.floor(now - up * 1000)
-          if (Number.isFinite(startMs) && startMs > 0) {
-            cachedOwnStartTicks = (DOTNET_EPOCH_TICKS + BigInt(startMs) * 10000n).toString()
-          }
-        }
-      }
-    }
-    return cachedOwnStartTicks
-  }
+function clockFallbackStartTicks(nowMs, uptimeSec) {
   const effNow = nowMs === undefined ? Date.now() : nowMs
   const effUp = uptimeSec === undefined
     ? (typeof process.uptime === 'function' ? process.uptime() : -1)
@@ -95,6 +51,118 @@ export function getParentStartTimeUtcTicks(nowMs, uptimeSec) {
   const startMs = Math.floor(effNow - effUp * 1000)
   if (!Number.isFinite(startMs) || startMs <= 0) return ''
   return (DOTNET_EPOCH_TICKS + BigInt(startMs) * 10000n).toString()
+}
+
+function queryOwnProcessStartTicksFromOs(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {}
+  const platform = typeof opts.platform === 'string' && opts.platform ? opts.platform : process.platform
+  if (platform !== 'win32') return Promise.resolve('')
+  const pid = Number.isInteger(opts.pid) && opts.pid > 0
+    ? opts.pid
+    : (Number.isInteger(process.pid) && process.pid > 0 ? process.pid : 0)
+  if (!pid) return Promise.resolve('')
+  const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env
+  const psExe = env.WINDIR
+    ? env.WINDIR + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+    : 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+  // Read-only query of the current process StartTime; no scripts, no registry writes.
+  const cmd = '(Get-Process -Id ' + pid + ' -ErrorAction Stop).StartTime.ToUniversalTime().Ticks'
+  const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+    ? Math.floor(opts.timeoutMs)
+    : 4000
+  const spawnFn = typeof opts.spawnFn === 'function' ? opts.spawnFn : spawn
+  return new Promise((resolve) => {
+    let settled = false
+    let child = null
+    let timer = null
+    let stdoutText = ''
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      if (timer) {
+        try { clearTimeout(timer) } catch { /* ignore */ }
+        timer = null
+      }
+      const s = typeof value === 'string' ? value.trim() : ''
+      resolve(/^[1-9]\d{0,19}$/.test(s) ? s : '')
+    }
+    try {
+      child = spawnFn(psExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      })
+    } catch {
+      finish('')
+      return
+    }
+    if (!child) { finish(''); return }
+    // Optional refinement must never keep the Host process alive or block exit.
+    try { if (typeof child.unref === 'function') child.unref() } catch { /* ignore */ }
+    try { if (child.stdout && typeof child.stdout.unref === 'function') child.stdout.unref() } catch { /* ignore */ }
+    try { if (child.stderr && typeof child.stderr.unref === 'function') child.stderr.unref() } catch { /* ignore */ }
+    try {
+      if (child.stdout && typeof child.stdout.setEncoding === 'function') child.stdout.setEncoding('utf8')
+      if (child.stdout && typeof child.stdout.on === 'function') {
+        child.stdout.on('data', (chunk) => {
+          try { stdoutText = (stdoutText + String(chunk)).slice(-256) } catch { /* ignore */ }
+        })
+      }
+    } catch { /* ignore */ }
+    if (typeof child.on === 'function') {
+      child.on('error', () => finish(''))
+      child.on('close', (code) => finish(code === 0 ? stdoutText : ''))
+    }
+    timer = setTimeout(() => {
+      try { if (child && typeof child.kill === 'function') child.kill() } catch { /* ignore */ }
+      finish('')
+    }, timeoutMs)
+    try { if (timer && typeof timer.unref === 'function') timer.unref() } catch { /* ignore */ }
+  })
+}
+
+/**
+ * Resolve THIS process's OS StartTime (UTC ticks) without blocking: spawns PowerShell
+ * asynchronously and caches the Promise so all callers share a single lookup.
+ * Fail-open: returns '' on non-Windows, errors, invalid output, or timeout.
+ */
+export function readOwnProcessStartTicksFromOs(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {}
+  if (opts.cache === false) return queryOwnProcessStartTicksFromOs(opts)
+  if (!ownStartPromise) ownStartPromise = queryOwnProcessStartTicksFromOs(opts)
+  return ownStartPromise
+}
+
+/** Async warm-up entry: resolves the OS StartTime and updates the cached ticks. */
+export async function warmParentStartTimeUtcTicks() {
+  if (!cachedOwnStartTicks) cachedOwnStartTicks = clockFallbackStartTicks()
+  try {
+    const fromOs = await readOwnProcessStartTicksFromOs()
+    if (fromOs) cachedOwnStartTicks = fromOs
+  } catch { /* fail-open: keep fallback */ }
+  ownStartResolved = true
+  return cachedOwnStartTicks
+}
+
+/**
+ * Compute parent process start time as .NET UTC ticks string (for dnd-state.ps1 -ParentStartTimeUtc).
+ * Uses BigInt to avoid IEEE-754 precision loss (~6.39e17 ticks exceeds Number.MAX_SAFE_INTEGER).
+ *
+ * - Explicit (nowMs, uptimeSec) arguments keep the deterministic legacy calculation (tests).
+ * - No-argument call (index.js Host) never blocks: it returns the cached value (or a
+ *   one-time wall-clock fallback) and kicks off the cached async OS query for later calls.
+ */
+export function getParentStartTimeUtcTicks(nowMs, uptimeSec) {
+  if (nowMs === undefined && uptimeSec === undefined) {
+    if (!cachedOwnStartTicks) cachedOwnStartTicks = clockFallbackStartTicks()
+    if (!ownStartResolved) {
+      ownStartResolved = true
+      readOwnProcessStartTicksFromOs()
+        .then((fromOs) => { if (fromOs) cachedOwnStartTicks = fromOs })
+        .catch(() => { /* fail-open: keep fallback */ })
+    }
+    return cachedOwnStartTicks
+  }
+  return clockFallbackStartTicks(nowMs, uptimeSec)
 }
 
 function normalizeStartTimeTicks(value) {
@@ -222,7 +290,9 @@ export function createDndWatcher(options = {}) {
   const spawnFn = typeof opts.spawn === 'function' ? opts.spawn : null
   const powershellExe = typeof opts.powershellExe === 'string' && opts.powershellExe
     ? opts.powershellExe
-    : 'powershell.exe'
+    : (process.env.WINDIR
+      ? process.env.WINDIR + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+      : 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
   const scriptPath = typeof opts.scriptPath === 'string' ? opts.scriptPath : ''
   const rawInterval = Number(opts.intervalMs)
   const intervalMs = Number.isFinite(rawInterval) && rawInterval > 0
@@ -258,7 +328,11 @@ export function createDndWatcher(options = {}) {
   const parentPid = Number.isInteger(opts.parentPid) && opts.parentPid > 0
     ? opts.parentPid
     : (Number.isInteger(process.pid) && process.pid > 0 ? process.pid : 0)
-  const parentStartTimeUtc = normalizeStartTimeTicks(opts.parentStartTimeUtc)
+  const resolveParentStartTimeUtc = typeof opts.parentStartTimeUtc === 'function'
+    ? () => {
+        try { return normalizeStartTimeTicks(opts.parentStartTimeUtc()) } catch { return '' }
+      }
+    : () => normalizeStartTimeTicks(opts.parentStartTimeUtc)
   const setTimeoutFn = typeof opts.setTimeoutFn === 'function' ? opts.setTimeoutFn : setTimeout
   const clearTimeoutFn = typeof opts.clearTimeoutFn === 'function' ? opts.clearTimeoutFn : clearTimeout
   const onState = typeof opts.onState === 'function' ? opts.onState : () => {}
@@ -342,6 +416,11 @@ export function createDndWatcher(options = {}) {
     }
     hasLine = true
     lastLineAt = nowMs()
+    // F-16: reset the watchdog immediately when a valid line arrives. The first line
+    // replaces the 30s startup grace with the normal stale window (so the first stale
+    // check is not delayed to 30s); later lines keep the deadline anchored to the
+    // latest sample instead of letting a reschedule fire up to two windows late.
+    scheduleStaleCheck()
     if (parsed.ok === true) {
       // 子进程还活着且按协议输出成功状态 → 失败计数清零
       consecutiveFailures = 0
@@ -424,7 +503,8 @@ export function createDndWatcher(options = {}) {
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath,
         '-Watch', '-IntervalMs', String(intervalMs), '-ParentPid', String(parentPid),
       ]
-      if (parentStartTimeUtc) args.push('-ParentStartTimeUtc', parentStartTimeUtc)
+      const startTimeUtc = resolveParentStartTimeUtc()
+      if (startTimeUtc) args.push('-ParentStartTimeUtc', startTimeUtc)
       proc = spawnFn(powershellExe, args, spawnOptions)
     } catch (err) {
       proc = null

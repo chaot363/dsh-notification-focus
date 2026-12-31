@@ -11,7 +11,7 @@
 
 **DeepSeek Harness 向けのフォーカス対応通知——画面を見ているときは静かに、離れたときには確実に届けます：Windows はネイティブ WinRT toast、macOS と Linux はネイティブ通知、DSH Web／ヘッドレス／リモートセッションは標準のブラウザー通知へフォールバックします。**
 
-> **すべてのデスクトップでネイティブ配信し、汎用フォールバックも備えています：** Windows 10/11 はネイティブ WinRT toast、macOS は `terminal-notifier` / `osascript` フォールバック（`afplay`、`say`、`choose file`、集中モード DND 対応）、Linux はネイティブ Freedesktop D-Bus 通知（PipeWire/PulseAudio、`spd-say` / `espeak-ng`、`zenity` / `kdialog`、GNOME / dunst / KDE DND 対応）、DSH Web・ヘッドレス・リモートセッションは標準ブラウザー `Notification` API にフォールバックします。**DSH Desktop 0.3 / 0.4**（`engines.dsh >=0.3.0-rc.1`）に対応。管理者権限は不要で、スマートフォンへのリモートプッシュには対応していません。**既定では外部へのネットワーク呼び出しはゼロ —— 明示的に Webhook を有効化して設定したときだけ、外部への HTTPS リクエストが発生します**（既定はオフ）。
+> **すべてのデスクトップでネイティブ配信し、汎用フォールバックも備えています：** Windows 10/11 はネイティブ WinRT toast、macOS は `terminal-notifier` / `osascript` フォールバック（`afplay`、`say`、`choose file`、集中モード DND 対応）、Linux はネイティブ Freedesktop D-Bus 通知（PipeWire/PulseAudio、`spd-say` / `espeak-ng`、`zenity` / `kdialog`、GNOME / dunst / KDE DND 対応）、DSH Web・ヘッドレス・リモートセッションは標準ブラウザー `Notification` API にフォールバックします。**DSH Desktop 0.3 / 0.4**（`engines.dsh >=0.3.0-rc.1`）に対応。管理者権限は不要で、任意の離席時メタデータ Webhook に対応しています。**既定では外部へのネットワーク呼び出しはゼロ —— 明示的に Webhook を有効化して設定したときだけ、外部への HTTPS リクエストが発生します**（既定はオフ）。
 
 [English](https://github.com/chaot363/dsh-notification-focus/blob/main/README.md#english) | [简体中文](https://github.com/chaot363/dsh-notification-focus/blob/main/README.md#简体中文) | [繁體中文](./README.zh-TW.md) | [日本語](#日本語) | [한국어](./README.ko.md) | [Русский](./README.ru.md)
 
@@ -88,7 +88,7 @@ DSH Desktop のためのクロスプラットフォームなフォーカス対�
 
 - 管理者権限は不要、**既定では外部へのネットワーク呼び出しはゼロで、明示的に Webhook を有効化して設定したときだけ外部への HTTPS リクエストが発生します**。npm の実行時依存もゼロです。DSH の通知 ID が既に存在する場合は再利用し、プラグイン自身で登録する必要があるときは `HKCU` のみに書き込みます（スタートメニューショートカットとインストールマーカーを除く）。`DSH_NOTIFICATION_NO_AUTOREG=1` で自動登録を無効にできます。
 - Windows の通知全体のスイッチがオフの場合、一度も正常に配信されたことがなく自動修復も未実施の初回インストール時にのみ 1 回だけ有効にします。それ以降は設定画面からボタンで操作します。
-- 既定で唯一の `fetch` は DSH 自身のローカルプラグインルート（同一オリジン）宛です。唯一の明示的なオプトイン例外は**離席時メタデータ Webhook**（既定はオフ）で、8 テンプレート（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`）、3 トリガー（`away`、`urgent`、`always`）、単一ソースのパブリック HTTPS + SSRF 契約（`webhook-contract.js`、`redirect: 'error'`）、有界リトライとバックオフ（`Retry-After` を含む）、`dropped` 可観測性（キュー満杯／クリアを履歴とテレメトリに記録）、任意の安全なカスタムヘッダー（最大 8 個、禁止／ホップバイホップ名は拒否）と `generic` テンプレート専用の任意カスタム JSON テンプレート、非機密テレメトリカウンター、URL 入力のマスク表示、**Webhook をテスト**ボタンを備え、**生のチャット／モデル本文を送信しません**。5 つの機密／カスタムフィールド —— **`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`** —— はすべて**設定バックアップ／エクスポート／インポートと診断レポート**から自動的に除去されます。
+- 既定で唯一の `fetch` は DSH 自身のローカルプラグインルート（同一オリジン）宛です。唯一の明示的なオプトイン例外は**離席時メタデータ Webhook**（既定はオフ）で、8 テンプレート（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`）、3 トリガー（`away`、`urgent`、`always`）、単一ソースのパブリック HTTPS + SSRF 契約（`webhook-contract.js`、`redirect: 'error'`）、有界リトライとバックオフ（`Retry-After` を含む）、`dropped` 可観測性（キュー満杯／クリアを履歴とテレメトリに記録）、任意の安全なカスタムヘッダー（最大 8 個、禁止／ホップバイホップ名は拒否）と `generic` テンプレート専用の任意カスタム JSON テンプレート、非機密テレメトリカウンター、URL 入力のマスク表示、**Webhook をテスト**ボタンを備えています。外部 Webhook が送信するのは**無害化済みの構造的メタデータ**（イベント種別・セッション タイトル・ターン所要時間／ツール回数・タイムスタンプ）のみで、**AI の返信テキスト、チャット本文、承認コマンドのプレビュー、生のエラーメッセージは一切送信しません**。一般的なトークン／シークレットのパターンは送信前に自動で `***` にマスクされます。プレーンテキスト／リッチカード形式（カードは Feishu / DingTalk / WeCom / Discord / Slack 向けでメタデータのみ）、イベント種類別フィルター（`success` / `approval` / `needs-input` / `error` / `idle`）、独立したミュート時間帯ポリシー（`follow-local` / `allow-urgent` / `allow-all` / `block-all`）に対応します。5 つの機密／カスタムフィールド —— **`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`**（URL・スイッチ・署名シークレット・カスタムヘッダー・カスタム JSON テンプレート）—— はすべて**設定バックアップ／エクスポート／インポートと診断レポート**から自動的に除去されます。
 - 設定とインストールマーカーはプラットフォームの状態フォルダー（Windows `%LOCALAPPDATA%\dsh-notification`、macOS `~/Library/Application Support/dsh-notification`、Linux `${XDG_CONFIG_HOME:-~/.config}/dsh-notification`）に保存され、履歴は Windows では同じフォルダー、macOS／Linux では `$XDG_DATA_HOME/dsh-notification/`（既定 `~/.local/share/dsh-notification/`）に保存されます。配信スクリプト／ログは一時フォルダーに限定されます。レジストリ書き込みは Windows の `HKCU` のみで、macOS と Linux はレジストリを使いません。
 - 設定画面のワンクリック健全性チェック、`#3`／`#4` 向けの**ガイド付きトラブルシューティングカード**とワンクリックの**無害化済み診断レポートをコピー**ボタン（Windows／POSIX の個人パス `/Users/<name>`・`/home/<name>`、`errorTail`、通知本文、セッション id、すべての Webhook 認証情報／ヘッダー／テンプレートを除去）、手動収集用の同梱 `diagnose.ps1` を備えています。
 
@@ -104,6 +104,17 @@ DSH Desktop のためのクロスプラットフォームなフォーカス対�
 - **macOS ネイティブ配信：** `terminal-notifier` 優先・`osascript` フォールバック、`afplay` 音声と音量、`say` 音声読み上げ、`choose file` ピッカー、fail-open の Focus DND プローブ、ヘッドレス時の自動 Web フォールバック。
 - **Linux の TTS とネイティブピッカー：** `spd-say` / `espeak-ng` / `espeak` の読み上げと `zenity` / `kdialog` の音声ピッカーを、Freedesktop D-Bus 配信と fail-open DND と組み合わせます。
 - **配信チャネルの明示指定：** `DSH_NOTIFICATION_CHANNEL` に `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web` を指定できます（下の環境変数リファレンス参照）。
+
+**0.7.4 ハイライト**
+
+- **マルチ Webhook ルーティング（最大 4 送信先）：** 最大 4 つの独立したメタデータ専用 HTTPS 送信先（`webhookTargets`）を設定でき、テンプレート・トリガー・イベント種別フィルター・静音ポリシー・リッチカード・書き込み専用 HMAC-SHA256 署名シークレット・カスタムヘッダーを個別に管理します（バックアップや診断からは厳格に除去され、生の会話やコマンド本文は送信しません）。
+- **バースト集約（`digestWindowSec`）：** 任意の `0`（オフ）または `5..60` 秒ウィンドウで連続する完了・エラー・アイドル通知を 1 件に集約し、承認（`approval`）と入力待ち（`needs-input`）は必ず即時バイパスして遅延させません。
+- **Windows / Linux 自動通知消去（`autoDismissToasts`）：** 承認の決定時やセッションへのフォーカス復帰時に古いデスクトップ通知を自動消去します（Windows は純 ASCII `dismiss-toast.ps1`、Linux は D-Bus `CloseNotification`。macOS はネイティブ通知 + TTS + Webhook を提供し、通知内承認ボタンおよび自動消去は対象外です）。
+- **ローカル 7 日間インサイト・無害化 Markdown エクスポート・ワークスペース優先度ルール：** ローカル履歴から集計する 7 日間 KPI ストリップ（`GET /history/insights?days=7`、承認応答時間中央値、外部テレメトリなし）、無害化 Markdown エクスポート（`GET /history/export?format=md`）、ワークスペース別 `muted` / `urgent-only` / `always-notify` ルール（`workspaceRules`、ローカル専用）、および `src/client/**`・`routes/*.js` モジュール構成。
+- **DSH 0.4.x ネイティブ対応とセキュリティ強化：** DSH 設定サイドバーのネイティブ `settings.section.icon` ベル SVG（`0.3.x` 安全フォールバック）、オーナー専用ルート認可（非オーナーの Remote/LiveShare 接続に `403`）、`uiSession:sessionStatus` 在席バッジ、`ja`/`ru` 組み込みロケール互換、CUA 受動 `user-questions/request` 監視、`approval/policy: 'never'` ガード、スケジュール実行のバックグラウンド除外、書き込み専用 `webhookSecret`（`hasWebhookSecret`）、DNS 検証付き Webhook SSRF 防御、およびログ・`toast-text.js`・`health.js`・`diagnose.ps1` の機密情報マスク拡充。
+- **スマートリマインダーとフォーカス制御：** 保留中の承認／入力待ちに対する繰り返し通知（`repeatPendingSec`、最大 3 回、決定／返信／フォーカス復帰で自動キャンセル、任意の単回メタデータ専用離席 Webhook エスカレーション）、曜日別静音スケジュール（`quietDays`、日付またぎ対応）と「静音とルール」内の**クイックスヌーズ**（`15m/30m/1h/2h`）、永続的なワークスペース単位ミュート（`mutedWorkspaces`、上限 50、オフライン管理対応、ローカル専用）、種類別テスト通知（`success`、読み取り専用 `approval` デモ、`needs-input`、`error`、`idle`）、Windows/macOS/Linux のライブ TTS 音声・速度試聴、設定画面内のライブ非機密 Webhook テレメトリストリップ（`Sent/Failed/Dropped/Retries`）。
+- **Webhook v2 リッチカードとペイロード制御：** メタデータ専用リッチカード（`payloadFormat: 'card'`、Feishu / DingTalk / WeCom / Discord / Slack 対応）、イベント種別フィルター（`webhookKinds`）、独立した静音時間帯ポリシー（`webhookQuietPolicy`）、保存済みカスタムヘッダー保持パッチ、`generic` JSON テンプレートのライブプレビュー、リトライごとの HMAC 署名、デッドロックなしのキャンセル処理。
+- **3 プラットフォームの信頼性と UI 改善：** macOS Apple Silicon Homebrew パス解決＋`osascript` 自動フォールバックと Sonoma/Sequoia TCC 対応；Linux `DBUS_SESSION_BUS_ADDRESS` 注入、`WIN_TO_LINUX_SOUND` マッピング、`xdg-open dsh://open`、DE 順 DND と `TTS_VOICE`；Windows `play-file.ps1` の `#`/`%` URI 修正、`-Volume 0` 即時終了、`preview-sound.ps1 -Volume`、Win11 Issue #5 レジストリ修復ループ抑止、即時フォーカス `/navigate` ポーリング；React `SettingsErrorBoundary`、単一フライト設定書き込み調停、フィルター済み History v2 エクスポート、スムーズな数値入力、完全 6 言語対称（ネイティブ `i18n-packs.js`、Host 306 キー + Client 612 キー）。
 
 **0.7.3 ハイライト**
 
@@ -141,7 +152,7 @@ DSH Desktop のためのクロスプラットフォームなフォーカス対�
 **CLI での簡易インストール：**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.3
+dsh.cmd plugin add dsh-notification-focus@0.7.4
 ```
 
 **または DSH の UI から：**
@@ -149,7 +160,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.3
 1. DSH で**プラグイン → プラグインを追加**を開き、次を入力します：
 
 ```
-dsh-notification-focus@0.7.3
+dsh-notification-focus@0.7.4
 ```
 
 > バージョンを固定してください。DSH 同梱の pnpm は公開から 24 時間の最短経過時間を必要とするため、直後のアップデートでパッケージ名のみだと古い版が選ばれることがあります。インストール後にプラグインページでバージョンを確認してください。
@@ -172,7 +183,7 @@ dsh-notification-focus@0.7.3
 | **引数に紐づく承認アクション** | はい（オプトイン）—— 実際のツール呼び出しと引数に紐づく 120 秒以下・1 回限りのトークン。`ctx.approval.decide/request` は呼ばない | アプリ内カードが正式経路。Windows 通知記録にトークンを露出させない | DSH の承認パイプラインへ直接接続できない |
 | **音声読み上げ＋カスタム音＋6 言語 UI** | はい —— Windows 内蔵 8 音＋無音、**8 形式のローカル音声**（`.wav`、`.mp3`、`.m4a`、`.wma`、`.aac`、`.flac`、`.ogg`、`.opus`、≤ 25 MB。Windows での `.ogg`/`.opus` 再生はインストール済みコーデックに依存）、音声選択と速度 `ttsRate` 0.5×–2.0×（Windows SAPI／macOS `say`／Linux `spd-say` または `espeak-ng`）、6 言語 | 通知向けの TTS／カスタム音／多言語パックなし | プラグイン次第。多くはブラウザ音声のみ |
 | **既定で外部通信ゼロ** | 既定でははい —— 明示的に Webhook を有効化して設定したときだけ外部 HTTPS リクエストが発生します。任意の「離席時メタデータ Webhook」は既定オフ（8 テンプレート、単一ソースのパブリック HTTPS + SSRF 契約、有界リトライ、生のチャット／モデル本文は送信しません）。`HKCU` のみへ書き込み、管理者権限不要 | はい（ローカルデスクトップ） | 配信に中継／プッシュサービスが必要なことが多い |
-| **率直なトレードオフ** | Windows 10/11 が WinRT 実装のフラッグシップ（クリック遷移対応）。macOS は `terminal-notifier` / `osascript` と `afplay` / `say` によるネイティブ実装（内蔵 `osascript` はクリック遷移非対応、`terminal-notifier` がクリックフォーカスを追加）、Linux は Freedesktop 通知とオプトイン D-Bus 承認アクション。DSH Web とヘッドレス環境はブラウザーの Notification API へフォールバック。DSH Desktop 0.3 / 0.4（`>=0.3.0-rc.1`）対応；**スマホへのリモートプッシュなし**；任意のオプトイン離席時メタデータ Webhook（既定オフ）；Wayland のフォーカス奪取はコンポジターのポリシーに依存 | ネイティブな Windows toast スタイルや音声制御なし | ブラウザ内でクロスプラットフォームだが、OS 連携とプライバシー境界は弱い |
+| **率直なトレードオフ** | Windows 10/11 が WinRT 実装のフラッグシップ（クリック遷移対応）。macOS は `terminal-notifier` / `osascript` と `afplay` / `say` によるネイティブ実装（内蔵 `osascript` はクリック遷移非対応、`terminal-notifier` がクリックフォーカスを追加）、Linux は Freedesktop 通知とオプトイン D-Bus 承認アクション。DSH Web とヘッドレス環境はブラウザーの Notification API へフォールバック。DSH Desktop 0.3 / 0.4（`>=0.3.0-rc.1`）対応；任意のオプトイン離席時メタデータ Webhook（既定オフ）；Wayland のフォーカス奪取はコンポジターのポリシーに依存 | ネイティブな Windows toast スタイルや音声制御なし | ブラウザ内でクロスプラットフォームだが、OS 連携とプライバシー境界は弱い |
 
 ### DSH Desktop 互換性一覧
 
@@ -192,16 +203,16 @@ dsh-notification-focus@0.7.3
 | フォーカスとクリック | フォーカス中も通知する、通知をクリックして DSH に戻る（既定オン。Windows WinRT はクリック遷移対応、macOS 内蔵 `osascript` はクリック遷移非対応で任意の `terminal-notifier` がクリックフォーカス／`-activate` を追加） |
 | 承認アクション | 「拒否／DSH で確認」ボタン、「1 回だけ承認」（上級・既定オフ）、Linux L8 オプトイン D-Bus 承認アクション（既定オフ、デーモンの `actions` ケーパビリティが必要）、承認待ち 0–60 秒 |
 | アイドル通知 | オン／オフと待機時間（1–86400 秒） |
-| 時間 | 静音時間帯。最小ターン時間フィルター（`minDurationSec`、クイック `0s / 10s / 30s`、完了通知のみ） |
+| 時間 | 曜日別静音時間帯（`quietDays`、日付またぎ対応）。設定内の**クイックスヌーズ**（`15m/30m/1h/2h`）。保留中の繰り返し通知（`repeatPendingSec`、最大 3 回）。最小ターン時間フィルター（`minDurationSec`、クイック `0s / 10s / 30s`、完了通知のみ） |
 | サブエージェント エラー通知 | 任意の DSH 0.4+ サブエージェント エラー通知（通常完了時は静か） |
-| 離席 Webhook | 既定オフ。メタデータのみ。8 テンプレート。3 トリガー（`away` / `urgent` / `always`）。単一ソースのパブリック HTTPS + SSRF 契約（`redirect: 'error'`）。有界リトライ／バックオフと `dropped` 可観測性。任意の安全なカスタムヘッダー（最大 8 個）と `generic` 専用のカスタム JSON テンプレート。非機密テレメトリカウンター。URL マスク。**Webhook をテスト**。生のチャット／モデル本文は送信しません |
-| 設定とバックアップ | ポータブル JSON 設定のエクスポートとインポート（一時的なスヌーズ状態と 5 つの Webhook 機密／カスタムフィールドすべて —— `webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate` —— を除去） |
-| 音声とサウンド | TTS オン／オフ、読み上げ音声（`speak.ps1` / `say` / `spd-say` / `espeak-ng`）、読み上げ速度 `ttsRate` **0.5×–2.0×**、カスタム音声の選択（`Browse…` / `choose file` / `zenity` / `kdialog`、8 形式対応）、音量スライダー `0–100%` と即時プレビュー、システム DND 時の音声・カスタム音ミュート |
+| 離席 Webhook | 既定オフ。メタデータのみ。8 テンプレート。3 トリガー（`away` / `urgent` / `always`）。単一ソースのパブリック HTTPS + DNS 検証付き SSRF 契約（`redirect: 'error'`）。有界リトライ／バックオフと `dropped` 可観測性。任意の安全なカスタムヘッダー（最大 8 個）と `generic` 専用のカスタム JSON テンプレート（ライブプレビュー付き）。設定画面内のライブ非機密テレメトリストリップ（`Sent/Failed/Dropped/Retries`）。書き込み専用署名シークレット（`hasWebhookSecret`）。URL マスク。**Webhook をテスト**。プレーンテキスト／リッチカード形式（Feishu / DingTalk / WeCom / Discord / Slack 向け、メタデータのみ）、イベント種類別フィルター（`success` / `approval` / `needs-input` / `error` / `idle`）、独立したミュート時間帯ポリシー（`follow-local` / `allow-urgent` / `allow-all` / `block-all`）に対応。送信するのは無害化済みの構造的メタデータ（イベント種別、セッション タイトル、所要時間／ツール回数、タイムスタンプ）のみで、AI の返信テキスト、チャット本文、承認コマンドのプレビュー、生のエラーは一切送信しません。トークン／シークレットは `***` にマスクされ、URL・署名シークレット・カスタムヘッダー・カスタムテンプレートは設定のエクスポートや診断レポートに含まれません |
+| 設定とバックアップ | ポータブル JSON 設定のエクスポートとインポート（一時的なスヌーズ状態、`mutedWorkspaces`、および 5 つの Webhook 機密／カスタムフィールドすべて —— `webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate` —— を除去） |
+| 音声とサウンド | TTS オン／オフ、読み上げ音声（`speak.ps1` / `say` / `spd-say` / `espeak-ng`）、読み上げ速度 `ttsRate` **0.5×–2.0×**、ライブ TTS 音声・速度試聴、カスタム音声の選択（`Browse…` / `choose file` / `zenity` / `kdialog`、8 形式対応）、音量スライダー `0–100%` と即時プレビュー、システム DND 時の音声・カスタム音ミュート |
 | macOS サウンド | 14 種類の macOS ネイティブシステムサウンド、`say -v` 音声、即時プレビュー |
 | 配信とフィードバック | 配信チャネル（`DSH_NOTIFICATION_CHANNEL`、`macos-native` を含む）、非フォーカス時のタブタイトルマーカー、App Badge、配信失敗ステータスチップ |
-| 履歴 | 通知の記録オン／オフ、History v2 の安定 ID、合計件数、ワンクリックコピー、種類／セッション／Webhook 結果別フィルタ、`result` と `dropped` バッジ、更新、個別削除、無害化済みエクスポート、検索、消去 |
-| 診断 | ワンクリック健全性チェック、`#3`／`#4` ガイド付きトラブルシューティングカードと**無害化済み診断レポートをコピー**（個人パス、`errorTail`、すべての Webhook 認証情報／ヘッダー／テンプレートを除去） |
-| セッション | ワークスペース別ミュート一覧、検索、個別／グループミュート、現在のセッション名変更 |
+| 履歴 | 通知の記録オン／オフ、History v2 の安定 ID、合計件数、ワンクリックコピー、種類／セッション／Webhook 結果別フィルタ、`result` と `dropped` バッジ、更新、個別削除、フィルター結果の無害化済みエクスポート、検索、消去 |
+| 診断 | 種類別テスト通知（`success`、読み取り専用 `approval` デモ、`needs-input`、`error`、`idle`）、ワンクリック健全性チェック、`#3`／`#4` ガイド付きトラブルシューティングカードと**無害化済み診断レポートをコピー**（個人パス、`errorTail`、`mutedWorkspaces`、すべての Webhook 認証情報／ヘッダー／テンプレートを除去） |
+| セッション | ワークスペース別ミュート一覧、検索、個別／グループミュート、永続的なワークスペース単位ミュート（`mutedWorkspaces`、上限 50、オフライン管理対応、ローカル専用）、現在のセッション名変更 |
 | 言語 | 自動（DSH に追従）または 6 言語から選択 |
 
 ### プライバシーと診断
@@ -209,7 +220,7 @@ dsh-notification-focus@0.7.3
 - 通知本文、セッション名、コマンドプレビューは OS の通知センター（Windows、macOS 通知センター、Linux の Freedesktop デーモン）を経由し、システム設定に従って保持されます。プラグイン自身の履歴には要約のみを保存し（200 件／7 日）、いつでも消去できます。
 - 「1 回だけ承認」のトークンは Windows の通知記録に一緒に保存されるため、同一アカウントで同等の権限を持つプロセスが 120 秒以内に読み取って再利用する可能性があります。そのため既定でオフとしており、重要な承認は DSH のカードで確認することをお勧めします。
 - DSH の ID を再利用するため、通知は **DeepSeek Harness** 名義で送信され、DSH 自身の通知とシステム上限および「すべてクリア」を共有します。他アプリの ID を借用することはありません。
-- 診断エクスポートとガイド付きトラブルシューティングカードのワンクリック**無害化済み診断レポートをコピー**には通知の状態、プローブ結果、直近のエラーのみが含まれ、通知本文・セッション id・ネットワーク要求は含まれません。Windows／POSIX のユーザーパス（`/Users/<name>`、`/home/<name>`）と `errorTail` は無害化され、5 つの Webhook 機密／カスタムフィールド（`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`）は診断および設定バックアップ／エクスポート／インポートから自動除去されます（レポートには `signed=yes`、`customHeaders=N`、`customTemplate=yes` などの非機密フラグのみ表示）。**既定では外部へのネットワーク呼び出しはゼロで、明示的に Webhook を有効化して設定したときだけ外部への HTTPS リクエストが発生します。** 任意の離席 Webhook を明示的に有効にした場合もメタデータのみが送出され、8 テンプレート・3 トリガー・単一ソースのパブリック HTTPS + SSRF 契約・有界リトライ／バックオフ・URL マスク・生のチャット／モデル本文は送信しません。
+- 診断エクスポートとガイド付きトラブルシューティングカードのワンクリック**無害化済み診断レポートをコピー**には通知の状態、プローブ結果、直近のエラーのみが含まれ、通知本文・セッション id・ネットワーク要求は含まれません。Windows／POSIX のユーザーパス（`/Users/<name>`、`/home/<name>`）と `errorTail` は無害化され、5 つの Webhook 機密／カスタムフィールド（`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`）は診断および設定バックアップ／エクスポート／インポートから自動除去されます（レポートには `signed=yes`、`customHeaders=N`、`customTemplate=yes` などの非機密フラグのみ表示）。**既定では外部へのネットワーク呼び出しはゼロで、明示的に Webhook を有効化して設定したときだけ外部への HTTPS リクエストが発生します。** 任意の離席 Webhook を明示的に有効にした場合も（8 テンプレート、3 トリガー、単一ソースのパブリック HTTPS + SSRF 契約、有界リトライ／バックオフ、メタデータのみのプレーンテキスト／リッチカード、イベント種類別フィルター、独立したミュート時間帯ポリシー）、送信されるのは**無害化済みの構造的メタデータ**（イベント種別・セッション タイトル・ターン所要時間／ツール回数・タイムスタンプ）のみで、**AI の返信テキスト、チャット本文、承認コマンドのプレビュー、生のエラー詳細は一切送信しません**。一般的なトークン／シークレットのパターンは送信前に自動で `***` にマスクされ、Webhook の URL、署名シークレット、カスタムヘッダー、カスタム JSON テンプレートは設定のエクスポートと診断バンドルに含まれません。
 
 ### プラットフォーム別の既知の制限と FAQ
 

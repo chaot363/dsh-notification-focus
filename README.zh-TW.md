@@ -11,7 +11,7 @@
 
 **專為 DeepSeek Harness 打造的專注感知通知——盯著畫面時安靜，離開座位時即時提醒：Windows 使用原生 WinRT toast，macOS 與 Linux 使用原生通知，DSH Web／無桌面／遠端工作階段自動回退為標準瀏覽器通知。**
 
-> **每個桌面平台都有原生投遞，並保留通用回退：** Windows 10/11 使用原生 WinRT toast；macOS 使用 `terminal-notifier` / `osascript` 回退（搭配 `afplay`、`say`、`choose file` 與專注模式勿擾探測）；Linux 使用原生 Freedesktop D-Bus 通知（PipeWire/PulseAudio、`spd-say` / `espeak-ng`、`zenity` / `kdialog`、GNOME / dunst / KDE 勿擾）；DSH Web、無桌面或遠端工作階段自動回退為標準瀏覽器 `Notification` API。相容 **DSH Desktop 0.3 / 0.4**（`engines.dsh >=0.3.0-rc.1`）；不需管理員權限，不支援遠端手機推播；**預設零對外網路呼叫 —— 只有在你明確開啟並設定 Webhook 時才會發出公網 HTTPS 請求**（預設關閉）。
+> **每個桌面平台都有原生投遞，並保留通用回退：** Windows 10/11 使用原生 WinRT toast；macOS 使用 `terminal-notifier` / `osascript` 回退（搭配 `afplay`、`say`、`choose file` 與專注模式勿擾探測）；Linux 使用原生 Freedesktop D-Bus 通知（PipeWire/PulseAudio、`spd-say` / `espeak-ng`、`zenity` / `kdialog`、GNOME / dunst / KDE 勿擾）；DSH Web、無桌面或遠端工作階段自動回退為標準瀏覽器 `Notification` API。相容 **DSH Desktop 0.3 / 0.4**（`engines.dsh >=0.3.0-rc.1`）；不需管理員權限，支援可選的離席中繼資料 Webhook；**預設零對外網路呼叫 —— 只有在你明確開啟並設定 Webhook 時才會發出公網 HTTPS 請求**（預設關閉）。
 
 [English](https://github.com/chaot363/dsh-notification-focus/blob/main/README.md#english) | [简体中文](https://github.com/chaot363/dsh-notification-focus/blob/main/README.md#简体中文) | [繁體中文](#繁體中文) | [日本語](./README.ja.md) | [한국어](./README.ko.md) | [Русский](./README.ru.md)
 
@@ -50,7 +50,7 @@
 
 - 四類事件：**工作完成**、**需要核准**、**等待輸入**、**執行錯誤**；另有選用的**閒置提醒**（一輪結束後你遲遲未回來時提醒一次）。
 - 當你正看著作用中的工作階段時會抑制通知；切換視窗或無法判斷焦點時照常提醒。另提供「即使在專注中也通知」開關。
-- 三行結構化文案：狀態標題、工作階段名稱，以及工作完成時**一小段經清洗的回覆摘要**（最多 140 個 Unicode 碼點，移除表情符號、Markdown 強調符號與非法 XML 字元）。它絕非完整原始對話，也不保證在這段短摘要之外另做機敏資訊脫敏；請勿把憑證寫入可能被摘要的文字中。
+- 三行結構化文案：狀態標題、工作階段名稱，以及工作完成時**一小段經清洗的回覆摘要**（最多 140 個 Unicode 碼點，移除表情符號、Markdown 強調符號與非法 XML 字元）。它絕非完整原始對話，也不保證在這段短摘要之外另做機敏資訊去識別化；請勿把憑證寫入可能被摘要的文字中。
 
 **跨平台原生投遞，同一份設定**
 
@@ -88,7 +88,7 @@
 
 - 不需要管理員權限，**預設零對外網路呼叫；只有在你明確開啟並設定 Webhook 時才會發出公網 HTTPS 請求**，零 npm 執行期依賴。若機器上已有 DSH 通知識別身分即直接沿用；需要外掛自行註冊時僅寫入 `HKCU`（另加開始功能表捷徑與安裝標記）。可設定 `DSH_NOTIFICATION_NO_AUTOREG=1` 關閉自動註冊。
 - 若 Windows 全域通知開關為關閉，只會在「從未成功投遞過、且本次安裝尚未自動修復過」的首次安裝時自動開啟一次；之後設定頁只提供按鈕。
-- 預設唯一的 `fetch` 指向 DSH 自身的本機外掛路由（同源）。唯一的明確可選例外是**離席中繼資料 Webhook**（預設關閉）：支援 8 種範本（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`）、3 種觸發（`away`、`urgent`、`always`）、單一來源公網 HTTPS + SSRF 契約（`webhook-contract.js`、`redirect: 'error'`）、有界重試／退避（含 `Retry-After`）、`dropped` 可觀測性（佇列滿／被清除會記錄到歷程與遙測）、可選安全自訂請求標頭（最多 8 個，拒絕禁用／逐跳標頭）與僅限 `generic` 範本的自訂 JSON 範本、非敏感遙測計數器、URL 輸入遮罩、**測試 Webhook** 按鈕，且**絕不傳送原始對話／模型文字**。全部 5 個敏感／自訂欄位 —— **`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`** —— 都會在**設定備份／匯出／匯入與診斷報告**中自動移除。
+- 預設唯一的 `fetch` 指向 DSH 自身的本機外掛路由（同源）。唯一的明確可選例外是**離席中繼資料 Webhook**（預設關閉）：支援 8 種範本（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`）、3 種觸發（`away`、`urgent`、`always`）、單一來源公網 HTTPS + SSRF 契約（`webhook-contract.js`、`redirect: 'error'`）、有界重試／退避（含 `Retry-After`）、`dropped` 可觀測性（佇列滿／被清除會記錄到歷程與遙測）、可選安全自訂請求標頭（最多 8 個，拒絕禁用／逐跳標頭）與僅限 `generic` 範本的自訂 JSON 範本、非敏感遙測計數器、URL 輸入遮罩與**測試 Webhook** 按鈕。它**只傳送去識別化後的結構中繼資料**——事件類型、工作階段標題、回合耗時／工具計數與時間戳——且**絕不傳送 AI 回覆內文、聊天內容、核准命令預覽或原始錯誤資訊**；常見權杖／金鑰模式會在傳送前自動遮罩為 `***`。全部 5 個敏感／自訂欄位 —— **`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`**（位址、開關、加簽金鑰、自訂請求標頭與自訂 JSON 範本）—— 都會在**設定備份／匯出／匯入與診斷報告**中自動移除。
 - 設定與安裝標記存放於平台狀態目錄（Windows `%LOCALAPPDATA%\dsh-notification`、macOS `~/Library/Application Support/dsh-notification`、Linux `${XDG_CONFIG_HOME:-~/.config}/dsh-notification`）；紀錄在 Windows 同目錄，在 macOS／Linux 位於 `$XDG_DATA_HOME/dsh-notification/`（預設 `~/.local/share/dsh-notification/`）。投遞腳本與日誌僅落在暫存目錄。Windows 登錄檔只寫 `HKCU`；macOS 與 Linux 不寫登錄檔。
 - 設定頁提供一鍵健康檢查，以及面向 `#3`/`#4` 的**引導式排錯卡片**與一鍵**複製去識別化診斷報告**（自動移除 Windows／POSIX 個人路徑如 `/Users/<name>`、`/home/<name>`、`errorTail`、通知內文、工作階段 id 與全部 Webhook 憑證／請求標頭／範本），並隨包附上 `diagnose.ps1` 供手動蒐證。
 
@@ -104,6 +104,17 @@
 - **macOS 原生投遞：** 優先使用 `terminal-notifier`、`osascript` 回退，搭配 `afplay` 音訊與音量、`say` 語音、`choose file` 選擇器、fail-open 專注模式勿擾探測，無桌面時自動回退為 Web 通知。
 - **Linux 語音與原生選擇器：** `spd-say` / `espeak-ng` / `espeak` 語音播報與 `zenity` / `kdialog` 音訊選擇器，搭配 Freedesktop D-Bus 通知與 fail-open 勿擾探測。
 - **明確投遞通道：** 可透過 `DSH_NOTIFICATION_CHANNEL` 指定 `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`（見下方環境變數參考）。
+
+**0.7.4 亮點**
+
+- **多路中繼資料 Webhook（最多 4 個目標）：** 可同時設定最多 4 個獨立 HTTPS Webhook 目標（`webhookTargets`），各自擁有範本、觸發條件、事件類型篩選、靜音策略、富卡片開關、唯寫 HMAC-SHA256 加簽金鑰與自訂請求標頭；設定備份與診斷報告嚴格去識別化並移除憑證，絕不傳送原始對話或命令內容。
+- **突發通知彙整（`digestWindowSec`）：** 可選 `0`（關閉）或 `5..60` 秒視窗，將短時間密集的完成／錯誤／閒置事件合併為單筆摘要，並對核准（`approval`）與等待輸入（`needs-input`）強制直通絕不延遲。
+- **Windows / Linux 自動清理舊通知（`autoDismissToasts`）：** 核准完成或回到焦點時自動清除過期桌面通知（Windows 透過純 ASCII `dismiss-toast.ps1`，Linux 透過 D-Bus `CloseNotification`；macOS 提供原生通知 + TTS + Webhook，不提供通知內核准按鈕或自動清理）。
+- **本機 7 天洞察、去識別化 Markdown 匯出與工作區優先級規則：** 本機 7 天 KPI 統計列（`GET /history/insights?days=7`，含核准中位回應時間，零外部遙測）、篩選後去識別化 Markdown 匯出（`GET /history/export?format=md`）、工作區 `muted` / `urgent-only` / `always-notify` 規則（`workspaceRules`，僅存本機），以及模組化 `src/client/**` 建置與 5 模組 `routes/*.js` 架構。
+- **DSH 0.4.x 原生支援與安全加固：** 側欄原生 `settings.section.icon` 鈴鐺圖示（`0.3.x` 安全回退）、僅限擁有者的路由鑑權（非 owner 遠端／LiveShare 存取回傳 `403`）、`uiSession:sessionStatus` 在席狀態徽章、`ja`/`ru` 內建語言相容、CUA 被動 `user-questions/request` 觀察、`approval/policy: 'never'` 守衛、排程背景排除、唯寫 `webhookSecret`（`hasWebhookSecret`）、帶 DNS 校驗的 Webhook SSRF 防護，以及跨日誌、`toast-text.js`、`health.js` 與 `diagnose.ps1` 的去識別化加固。
+- **智慧提醒與專注控制：** 待處理核准／等待輸入的重複提醒（`repeatPendingSec`，最多 3 次，處理／回覆／回到焦點自動取消，並可觸發單次僅中繼資料離席 Webhook 升級）；依星期靜音排程（`quietDays`，支援跨午夜）與「靜音與規則」內的**快速稍後提醒**（`15m/30m/1h/2h`）；持久化工作區級靜音（`mutedWorkspaces`，上限 50，支援離線管理，僅存本機不匯出）；依類型發送測試通知（`success`、唯讀 `approval` 展示、`needs-input`、`error`、`idle`）；Windows/macOS/Linux 即時 TTS 語音與語速試聽；設定頁內即時非敏感 Webhook 遙測條（`Sent/Failed/Dropped/Retries`）。
+- **Webhook v2 富卡片與載荷控制：** 僅中繼資料富卡片（`payloadFormat: 'card'`，適用 Feishu / DingTalk / WeCom / Discord / Slack）、依事件類型篩選（`webhookKinds`）、獨立靜音時段策略（`webhookQuietPolicy`）、保留已存自訂請求標頭修補、`generic` JSON 範本即時預覽、每次重試重新 HMAC 加簽與無死鎖取消。
+- **三端可靠性與介面打磨：** macOS Apple Silicon Homebrew 路徑解析 + `osascript` 自動回退與 Sonoma/Sequoia TCC 處理；Linux `DBUS_SESSION_BUS_ADDRESS` 注入、`WIN_TO_LINUX_SOUND` 對應、`xdg-open dsh://open`、依桌面排序的勿擾與 `TTS_VOICE`；Windows `play-file.ps1` `#`/`%` URI 修復、`-Volume 0` 快速退出、`preview-sound.ps1 -Volume`、Win11 Issue #5 登錄檔修復防循環與即時焦點 `/navigate` 輪詢；真正的 React `SettingsErrorBoundary`、單飛設定寫入協調器、篩選後 History v2 匯出、滑順數值輸入，以及完整 6 語對稱（原生 `i18n-packs.js`，Host 306 鍵 + Client 612 鍵）。
 
 **0.7.3 亮點**
 
@@ -141,7 +152,7 @@
 **命令列快速安裝：**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.3
+dsh.cmd plugin add dsh-notification-focus@0.7.4
 ```
 
 **或透過 DSH 介面安裝：**
@@ -149,7 +160,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.3
 1. 在 DSH 開啟**外掛 → 新增外掛**，輸入：
 
 ```
-dsh-notification-focus@0.7.3
+dsh-notification-focus@0.7.4
 ```
 
 > 請務必釘選版本號。DSH 內建 pnpm 設有 24 小時最低發行年齡限制，剛更新後只寫套件名稱可能裝到舊版。安裝後請在外掛頁確認版本號。
@@ -172,7 +183,7 @@ dsh-notification-focus@0.7.3
 | **參數綁定的核准操作** | 是（選用）—— 最多 120 秒單次權杖，綁定真實工具呼叫與參數；不呼叫 `ctx.approval.decide/request` | 應用程式內卡片為最終流程，不將權杖暴露於 Windows 通知紀錄 | 無法直接銜接 DSH 核准流程 |
 | **語音＋自訂音效＋六語介面** | 是 —— 8 種 Windows 內建提示音加靜音、**8 種本機音訊格式**（`.wav`、`.mp3`、`.m4a`、`.wma`、`.aac`、`.flac`、`.ogg`、`.opus`，≤ 25 MB；Windows 上 `.ogg`/`.opus` 播放取決於系統已安裝編解碼器）、可選朗讀聲音與語速 `ttsRate` 0.5×–2.0×（Windows SAPI／macOS `say`／Linux `spd-say` 或 `espeak-ng`）、六種語言 | 通知不含內建 TTS／自訂音效／多語包 | 視外掛而定；通常只有瀏覽器音效 |
 | **預設零外部連線** | 預設是 —— 只有明確開啟並設定 Webhook 時才會發出公網 HTTPS 請求；可選「離席中繼資料 Webhook」預設關閉（8 種範本、單一來源公網 HTTPS + SSRF 契約、有界重試、絕不傳送原始對話／模型文字）；僅寫 `HKCU`，不需管理員 | 是（純本機桌面） | 常需中繼／推播服務才能送達 |
-| **誠實的取捨** | Windows 10/11 為旗艦 WinRT 實作（支援點擊跳回）；macOS 使用原生 `terminal-notifier` / `osascript` 搭配 `afplay` / `say`（內建 `osascript` 不支援點擊跳回，`terminal-notifier` 提供點擊聚焦）；Linux 使用 Freedesktop 通知與可選 D-Bus 核准動作；DSH Web 與無桌面工作階段回退為瀏覽器 Notification API；需 DSH Desktop 0.3 / 0.4（`>=0.3.0-rc.1`）；**無遠端手機推播**；可選離席中繼資料 Webhook（預設關閉）；Wayland 焦點搶占取決於合成器策略 | 無原生 Windows toast 樣式或音效控制 | 瀏覽器內跨平台，但系統整合與隱私邊界較弱 |
+| **誠實的取捨** | Windows 10/11 為旗艦 WinRT 實作（支援點擊跳回）；macOS 使用原生 `terminal-notifier` / `osascript` 搭配 `afplay` / `say`（內建 `osascript` 不支援點擊跳回，`terminal-notifier` 提供點擊聚焦）；Linux 使用 Freedesktop 通知與可選 D-Bus 核准動作；DSH Web 與無桌面工作階段回退為瀏覽器 Notification API；需 DSH Desktop 0.3 / 0.4（`>=0.3.0-rc.1`）；可選離席中繼資料 Webhook（預設關閉）；Wayland 焦點搶占取決於合成器策略 | 無原生 Windows toast 樣式或音效控制 | 瀏覽器內跨平台，但系統整合與隱私邊界較弱 |
 
 ### DSH Desktop 版本相容性
 
@@ -192,16 +203,16 @@ dsh-notification-focus@0.7.3
 | 專注與點擊 | 即使在專注中也通知；點擊通知跳回 DSH（預設開啟；Windows WinRT 支援點擊跳回；macOS 內建 `osascript` 不支援點擊跳回，可選 `terminal-notifier` 提供點擊聚焦／`-activate`） |
 | 核准操作 | 拒絕／前往 DSH 確認按鈕；核准一次（進階，預設關閉）；Linux L8 可選 D-Bus 核准動作（預設關閉，需守護程序 `actions` 能力）；核准等待 0–60 秒 |
 | 閒置提醒 | 開關與等待時間（1–86400 秒） |
-| 時間 | 靜音時段；最短回合時長過濾（`minDurationSec`，快捷 `0s / 10s / 30s`，僅完成通知） |
+| 時間 | 依星期靜音時段（`quietDays`，支援跨午夜）；設定頁**快速稍後提醒**（`15m/30m/1h/2h`）；待處理重複提醒（`repeatPendingSec`，最多 3 次）；最短回合時長過濾（`minDurationSec`，快捷 `0s / 10s / 30s`，僅完成通知） |
 | 子代理錯誤提醒 | 可選的 DSH 0.4+ 子代理錯誤提醒（正常完成保持安靜） |
-| 離席 Webhook | 預設關閉；僅中繼資料；8 種範本；3 種觸發（`away` / `urgent` / `always`）；單一來源公網 HTTPS + SSRF 契約（`redirect: 'error'`）；有界重試／退避與 `dropped` 可觀測性；可選安全自訂請求標頭（最多 8 個）與僅限 `generic` 的自訂 JSON 範本；非敏感遙測計數器；URL 遮罩；**測試 Webhook**；絕不傳送原始對話／模型文字 |
-| 設定與備份 | 可攜 JSON 設定匯出與匯入（移除易變的稍後提醒與全部 5 個 Webhook 敏感／自訂欄位：`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`） |
-| 語音與音效 | 語音播報開關、朗讀聲音（`speak.ps1` / `say` / `spd-say` / `espeak-ng`）與語速 `ttsRate` **0.5×–2.0×**；自訂音訊選擇（`Browse…` / `choose file` / `zenity` / `kdialog`）支援 8 種格式；音量滑桿 `0–100%` 與即時試聽；系統勿擾時靜音語音／自訂音效 |
+| 離席 Webhook | 預設關閉；僅中繼資料；8 種範本；3 種觸發（`away` / `urgent` / `always`）；單一來源公網 HTTPS + DNS 校驗 SSRF 契約（`redirect: 'error'`）；有界重試／退避與 `dropped` 可觀測性；可選安全自訂請求標頭（最多 8 個）與僅限 `generic` 的自訂 JSON 範本即時預覽；設定頁即時非敏感遙測條（`Sent/Failed/Dropped/Retries`）；唯寫加簽金鑰（`hasWebhookSecret`）；URL 遮罩；**測試 Webhook**；可選純文字／富卡片載荷（僅 Feishu／DingTalk／WeCom／Discord／Slack，且僅中繼資料）、依事件類型（`success`／`approval`／`needs-input`／`error`／`idle`）篩選與獨立靜音時段策略（`follow-local`／`allow-urgent`／`allow-all`／`block-all`）；只傳送去識別化結構中繼資料（事件類型、工作階段標題、耗時／工具摘要、時間戳）——絕不傳送 AI 回覆內文、聊天內容、核准命令預覽或原始錯誤；常見權杖／金鑰模式遮罩為 `***`；位址、加簽金鑰、自訂請求標頭與自訂範本不寫入設定匯出或診斷報告 |
+| 設定與備份 | 可攜 JSON 設定匯出與匯入（移除易變的稍後提醒、`mutedWorkspaces` 與全部 5 個 Webhook 敏感／自訂欄位：`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`） |
+| 語音與音效 | 語音播報開關、朗讀聲音（`speak.ps1` / `say` / `spd-say` / `espeak-ng`）、語速 `ttsRate` **0.5×–2.0×** 與即時語音／語速試聽；自訂音訊選擇（`Browse…` / `choose file` / `zenity` / `kdialog`）支援 8 種格式；音量滑桿 `0–100%` 與即時試聽；系統勿擾時靜音語音／自訂音效 |
 | macOS 音效 | 14 種 macOS 原生系統音效、`say -v` 語音與即時試聽 |
 | 投遞與回饋 | 投遞通道（`DSH_NOTIFICATION_CHANNEL`，含 `macos-native`）；失焦分頁標題標記；App Badge；投遞失敗狀態列 |
-| 紀錄 | 是否記錄通知；History v2 穩定 ID；總數顯示；一鍵複製；依類型／工作階段／Webhook 結果篩選；`result` 與 `dropped` 徽章；重新整理；單筆刪除；去識別化匯出；搜尋；清空 |
-| 診斷 | 一鍵健康檢查；`#3`/`#4` 引導式排錯卡片與**複製去識別化診斷報告**（自動移除個人路徑、`errorTail` 與全部 Webhook 憑證／請求標頭／範本） |
-| 工作階段 | 靜音清單依工作區分組、搜尋、單一／整組靜音、重新命名目前工作階段 |
+| 紀錄 | 是否記錄通知；History v2 穩定 ID；總數顯示；一鍵複製；依類型／工作階段／Webhook 結果篩選；`result` 與 `dropped` 徽章；重新整理；單筆刪除；依篩選結果去識別化匯出；搜尋；清空 |
+| 診斷 | 依類型測試通知（`success`、唯讀 `approval` 展示、`needs-input`、`error`、`idle`）；一鍵健康檢查；`#3`/`#4` 引導式排錯卡片與**複製去識別化診斷報告**（自動移除個人路徑、`errorTail`、`mutedWorkspaces` 與全部 Webhook 憑證／請求標頭／範本） |
+| 工作階段 | 靜音清單依工作區分組、搜尋、單一／整組靜音、持久化工作區級靜音（`mutedWorkspaces`，上限 50，支援離線管理，僅存本機）、重新命名目前工作階段 |
 | 語言 | 自動（跟隨 DSH）或六種語言之一 |
 
 ### 隱私與診斷
@@ -209,7 +220,7 @@ dsh-notification-focus@0.7.3
 - 通知文字、工作階段名稱與命令預覽會經過系統通知中心（Windows 通知中心、macOS 通知中心或 Linux Freedesktop 通知守護程序），並依系統設定保留。外掛自身的紀錄只存摘要（200 則／7 天），可隨時清空。
 - 「核准一次」權杖會隨通知保存在 Windows 通知紀錄中；同一帳號下具備相同權限的行程可能在 120 秒內讀取並重放。這正是它預設關閉、且重要核准仍建議回 DSH 卡片確認的原因。
 - 沿用 DSH 身分代表通知以 **DeepSeek Harness** 名義發出，與 DSH 自身通知共用系統上限與「全部清除」；外掛絕不冒用其他應用程式的身分。
-- 匯出的診斷與引導式排錯卡片的一鍵**複製去識別化診斷報告**僅含通知狀態、探測結果與最近錯誤，不含通知內文、不含工作階段 id，也不發出網路請求；Windows 與 POSIX 個人路徑（`/Users/<name>`、`/home/<name>`）與 `errorTail` 全部去識別化，且全部 5 個 Webhook 敏感／自訂欄位（`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`）都會從診斷與設定備份／匯出／匯入中自動移除（報告只顯示非敏感標記如 `signed=yes`、`customHeaders=N`、`customTemplate=yes`）。另：**預設零對外網路請求；只有在你明確開啟並設定 Webhook 時才會發出公網 HTTPS 請求**；若明確開啟可選的離席 Webhook，只會傳出中繼資料（8 種範本、3 種觸發、單一來源公網 HTTPS + SSRF 契約、有界重試／退避、URL 遮罩、絕不傳送原始對話／模型文字）。
+- 匯出的診斷與引導式排錯卡片的一鍵**複製去識別化診斷報告**僅含通知狀態、探測結果與最近錯誤，不含通知內文、不含工作階段 id，也不發出網路請求；Windows 與 POSIX 個人路徑（`/Users/<name>`、`/home/<name>`）與 `errorTail` 全部去識別化，且全部 5 個 Webhook 敏感／自訂欄位（`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`）都會從診斷與設定備份／匯出／匯入中自動移除（報告只顯示非敏感標記如 `signed=yes`、`customHeaders=N`、`customTemplate=yes`）。**預設零對外網路請求；只有在你明確開啟並設定 Webhook 時才會發出公網 HTTPS 請求。** 若明確開啟可選的離席 Webhook（8 種範本、3 種觸發、單一來源公網 HTTPS + SSRF 契約、有界重試／退避、僅含中繼資料的純文字或富卡片、依事件類型篩選與獨立靜音時段策略），它**只傳送去識別化後的結構中繼資料**——事件類型、工作階段標題、回合耗時／工具計數與時間戳——且**絕不傳送 AI 回覆內文、聊天內容、核准命令預覽或原始錯誤資訊**，常見權杖／金鑰模式會在傳送前自動遮罩為 `***`；Webhook 位址、加簽金鑰、自訂請求標頭與自訂 JSON 範本不會寫入設定匯出或診斷報告。
 
 ### 平台已知限制與常見問題
 

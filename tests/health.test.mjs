@@ -1438,3 +1438,168 @@ test('0.8.0: buildDiagnosticReport webhook summary shows only safe metadata, nev
   assert.ok(evilLines[0].includes('lastDecision=unknown()'), evilLines[0])
   assert.ok(!evilLines[0].includes('signed='))
 })
+
+// ── 0.7.4：脱敏加固（UNC / 带空格 Windows 用户名 / /root / ~ / JSON 引号键 / Cookie / 查询凭据 / 自定义 Webhook URL）──
+test('0.7.4: scrubUserPaths covers spaced Windows user, UNC, /root and ~/ while keeping system dirs', () => {
+  const spaced = scrubUserPaths('C:\\Users\\John Doe\\AppData\\Local\\Temp')
+  assert.equal(spaced, '<USERPROFILE>\\AppData\\Local\\Temp')
+  assert.ok(!spaced.includes('John') && !spaced.includes('Doe'), '带空格用户名不得残留：' + spaced)
+
+  const unc = scrubUserPaths('\\\\fileserver\\Users\\Bob\\share\\secret.txt')
+  assert.equal(unc, '<USERPROFILE>\\share\\secret.txt')
+  assert.ok(!unc.includes('Bob'), 'UNC 用户名不得残留：' + unc)
+
+  const root = scrubUserPaths('/root/alice-root-marker/file')
+  assert.ok(!root.includes('/root/') && root.startsWith('<USERPROFILE>/'), '/root 必须脱敏：' + root)
+  const tilde = scrubUserPaths('~/alice-tilde-marker/file')
+  assert.ok(!tilde.includes('~/') && tilde.startsWith('<USERPROFILE>/'), '~/ 必须脱敏：' + tilde)
+
+  // 0.7.4：不得误杀版本号或系统目录
+  assert.equal(scrubUserPaths('version 0.7.4 /usr/bin/env /etc/passwd /usr/rooted/x'), 'version 0.7.4 /usr/bin/env /etc/passwd /usr/rooted/x')
+})
+
+test('0.7.4: scrubDiagnosticText parameterized secret groups while preserving ordinary URLs/versions', () => {
+  const cases = [
+    ['json webhookSecret', '{"webhookSecret":"JSON_SECRET_77"}', ['JSON_SECRET_77']],
+    ['json webhookUrl + customHeaders', '{"webhookUrl":"https://alerts.example.test/hook/JSON_URL_77","customHeaders":{"X-Tenant":"HEADER_77"}}', ['JSON_URL_77', 'HEADER_77']],
+    ['webhookUrl= assignment', 'webhookUrl=https://alerts.example.test/hook/ASSIGN_77 tail', ['ASSIGN_77']],
+    ['webhookUrl: colon', 'webhookUrl: https://alerts.example.test/hook/COLON_77 tail', ['COLON_77']],
+    ['query access_key', 'https://api.example.test/v1?access_key=QACCESS_77&x=1', ['QACCESS_77']],
+    ['query client_secret', 'https://api.example.test/v1?client_secret=QCLIENT_77', ['QCLIENT_77']],
+    ['query x-api-key', 'https://api.example.test/v1?x-api-key=QXAPI_77', ['QXAPI_77']],
+    ['Cookie header', 'Cookie: session=COOKIE_77', ['COOKIE_77']],
+    ['Cookie header multiline', 'Cookie: session=COOKIE_ML_77\nnext line', ['COOKIE_ML_77']],
+    ['Set-Cookie header', 'Set-Cookie: sid=SETCOOKIE_77', ['SETCOOKIE_77']],
+    ['ntfy.sh webhook URL', 'see https://ntfy.sh/NTFY_77 done', ['NTFY_77']],
+    ['opaque long-path webhook URL', 'https://alerts.example.test/abcdefghijklmnop9876543210xyz end', ['abcdefghijklmnop9876543210xyz']],
+    ['embedded-credentials URL', 'https://user:PASS_77@example.test/path', ['PASS_77']],
+    ['Authorization header', 'Authorization: Bearer AUTH_77', ['AUTH_77']],
+    ['X-Api-Key header', 'X-Api-Key: XKEY_77 tail', ['XKEY_77']],
+    ['webhookSecret assignment', 'webhookSecret=SECRET_77 ok', ['SECRET_77']],
+  ]
+  for (const [name, input, leaks] of cases) {
+    const out = scrubDiagnosticText(input)
+    for (const leak of leaks) assert.ok(!out.includes(leak), name + ' leaked ' + leak + ' -> ' + out)
+  }
+  for (const keep of ['version 0.7.4', '/usr/bin/env', '/etc/passwd', 'https://example.com/docs?page=2']) {
+    assert.ok(scrubDiagnosticText(keep).includes(keep), '过度脱敏：' + keep)
+  }
+})
+
+test('0.7.4: buildDiagnosticReport lastDelivery.at invalid values never throw RangeError', () => {
+  const base = {
+    health: { code: 'delivery_failed', level: 'error', title: 'fail' },
+    probe: goodProbe, psOk: true, pluginVersion: '0.7.4', failStreak: 1,
+    platform: 'win32', nodeVersion: 'v24.15.0', checkedAt: Date.UTC(2026, 11, 27),
+  }
+  const inputs = [NaN, Infinity, -Infinity, 1e20, 'not-a-date', new Date(NaN), Symbol('bad'), {}]
+  for (const at of inputs) {
+    let text = ''
+    assert.doesNotThrow(() => {
+      text = buildDiagnosticReport({ ...base, lastDelivery: { ok: false, code: 1, at, stderr: 'boom' } })
+    }, 'at=' + (typeof at === 'symbol' ? 'symbol' : String(at)))
+    const line = text.split('\n').find((l) => l.startsWith(th('zh', 'host.health.report.time') + ':'))
+    assert.ok(line, '时间行必须存在')
+    assert.ok(line.length <= 80, '非法日期必须安全截断/降级：' + line)
+    assert.ok(!/RangeError/i.test(text), '绝不抛 RangeError：' + line)
+  }
+  const validAt = 1700000000000
+  const valid = buildDiagnosticReport({ ...base, lastDelivery: { ok: true, code: 0, at: validAt } })
+  assert.ok(valid.includes(new Date(validAt).toISOString()), '合法时间仍按 ISO 输出')
+})
+
+test('0.7.4: buildDiagnosticReport exposes health.hint/actions, probe fields and safe config/suppression summary', () => {
+  const text = buildDiagnosticReport({
+    health: { code: 'delivery_failed', level: 'error', title: '发送失败', hint: '提示：请检查 C:\\Users\\Alice\\x', actions: ['test', 'export', 'evil-action'] },
+    probe: { ...goodProbe, psVersion: '7.4.6', languageMode: 'ConstrainedLanguage', shortcutConflict: true, explorerInSession: true },
+    psOk: true, lastDelivery: { ok: false, code: 1, at: 1700000000000, stderr: 'boom' },
+    pluginVersion: '0.7.4', failStreak: 2, platform: 'win32', nodeVersion: 'v24.15.0',
+    settingsSummary: {
+      clickEnabled: false, approvalButtons: true, approveEnabled: false,
+      enabled: true, typesMode: 'custom', types: ['error', 'success', 'bogus'],
+      alwaysNotify: true, minDurationSec: 45,
+      quietNow: true, quietStart: '22:00', quietEnd: '07:30', snoozeActive: false,
+      respectSystemDnd: true, mutedSessionsCount: 3,
+      lastSuppressed: [{ reason: 'muted-session', count: 2 }, { reason: 'type-filtered', count: 1 }, { reason: 'bad reason!', count: 9 }],
+      sessionId: 'sess-marker-123', token: 'TOKEN_MARKER_123',
+      webhookUrl: 'https://hooks.example.test/services/LEAK_URL_123', webhookSecret: 'LEAK_SECRET_123',
+    },
+  })
+  assert.ok(text.includes('health.hint: 提示：请检查 <USERPROFILE>\\x'), 'hint 必须脱敏输出')
+  assert.ok(text.includes('health.actions: test,export'), 'action 只允许白名单')
+  assert.ok(!text.includes('evil-action'), '非法 action 不得输出')
+  assert.ok(text.includes('probe.psVersion: 7.4.6'))
+  assert.ok(text.includes('probe.languageMode: ConstrainedLanguage'))
+  assert.ok(text.includes('probe.shortcutConflict: yes'))
+  assert.ok(text.includes('probe.explorerInSession: yes'))
+  assert.ok(text.includes('enabled: on'))
+  assert.ok(text.includes('typesMode: custom'))
+  assert.ok(text.includes('types: error,success'))
+  assert.ok(text.includes('alwaysNotify: on'))
+  assert.ok(text.includes('minDurationSec: 45'))
+  assert.ok(text.includes('quietNow: on'))
+  assert.ok(text.includes('quietStart: 22:00'))
+  assert.ok(text.includes('quietEnd: 07:30'))
+  assert.ok(text.includes('snoozeActive: off'))
+  assert.ok(text.includes('respectSystemDnd: on'))
+  assert.ok(text.includes('mutedSessionsCount: 3'))
+  assert.ok(text.includes('lastSuppressed: muted-session=2, type-filtered=1'))
+  for (const leak of ['sess-marker-123', 'TOKEN_MARKER_123', 'LEAK_URL_123', 'LEAK_SECRET_123', 'bad reason']) {
+    assert.ok(!text.includes(leak), '安全字段不得泄漏：' + leak)
+  }
+})
+
+test('0.7.4: buildDiagnosticReport sensitiveValues exact erasure preserves ordinary versions and system dirs', () => {
+  const text = buildDiagnosticReport({
+    health: { code: 'delivery_failed', level: 'error', title: 'fail' },
+    probe: goodProbe, psOk: true,
+    lastDelivery: {
+      ok: false, code: 3, at: 1700000000000, suppressed: true,
+      stderr: 'THUMBPRINT_OPAQUE_98765 at /usr/bin/env version 0.7.4 and 1.2.3',
+      // 系统目录对照样本（下方 /etc/passwd 也要保留）
+      error: '/etc/passwd',
+    },
+    pluginVersion: '0.7.4', failStreak: 1, platform: 'win32', nodeVersion: 'v24.15.0',
+    sensitiveValues: ['THUMBPRINT_OPAQUE_98765', '0.7.4', '1.2.3', '/usr/bin/env', '/etc/passwd'],
+  })
+  assert.ok(!text.includes('THUMBPRINT_OPAQUE_98765'), '已知敏感值必须精确擦除')
+  assert.ok(text.includes('<redacted>'), '擦除占位符必须出现')
+  assert.ok(text.includes('0.7.4'), '普通版本号不得误删')
+  assert.ok(text.includes('1.2.3'), '普通版本号不得误删')
+  assert.ok(text.includes('/usr/bin/env'), '系统目录不得误删')
+  assert.ok(text.includes('/etc/passwd'), '系统目录不得误删')
+
+  const hint = buildDiagnosticReport({
+    health: { code: 'x', level: 'warn', title: '', hint: 'value SECRETVAL_555 appears' },
+    probe: goodProbe, psOk: true, lastDelivery: null, sensitiveValues: ['SECRETVAL_555'],
+  })
+  assert.ok(!hint.includes('SECRETVAL_555') && hint.includes('health.hint: value <redacted> appears'))
+})
+
+test('0.7.4: /export through hostReportOptions exposes safe config/suppression/probe fields', async () => {
+  const r = await call('/api/dsh-notify/export', 'POST')
+  assert.equal(r.status, 200)
+  const j = JSON.parse(r.body)
+  assert.equal(j.ok, true)
+  const text = String(j.text || '')
+  assert.match(text, /^health\.hint:/m)
+  assert.match(text, /^health\.actions:/m)
+  if (process.platform === 'win32') {
+    assert.match(text, /^probe\.psVersion:/m)
+    assert.match(text, /^probe\.languageMode:/m)
+    assert.match(text, /^probe\.shortcutConflict:/m)
+    assert.match(text, /^probe\.explorerInSession:/m)
+  }
+  assert.match(text, /^enabled: (on|off|unknown)$/m)
+  assert.match(text, /^typesMode: (all|custom|unknown)$/m)
+  assert.match(text, /^types: /m)
+  assert.match(text, /^alwaysNotify: (on|off|unknown)$/m)
+  assert.match(text, /^minDurationSec: /m)
+  assert.match(text, /^quietNow: (on|off|unknown)$/m)
+  assert.match(text, /^quietStart: /m)
+  assert.match(text, /^quietEnd: /m)
+  assert.match(text, /^snoozeActive: (on|off|unknown)$/m)
+  assert.match(text, /^respectSystemDnd: (on|off|unknown)$/m)
+  assert.match(text, /^mutedSessionsCount: \d+$/m)
+  assert.match(text, /^lastSuppressed: /m)
+})

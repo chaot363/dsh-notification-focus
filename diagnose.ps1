@@ -30,8 +30,69 @@ $script:MaskProfile = $env:USERPROFILE
 function Mask-Text([string]$text) {
   $t = [string]$text
   try {
+    # 自定义音频路径只保留 basename，剥离目录层级
+    $t = [regex]::Replace($t, '(?:[A-Za-z]:[\\/]|/(?:Users|home|root|opt|var|tmp|mnt|Volumes)/)[^\s"''<>|*?]+[\\/]([^\\/\s"''<>|*?]+\.(?:wav|mp3|ogg|flac|m4a|aiff|wma))', '<AUDIO>/$1', 'IgnoreCase')
+    # URL 脱敏：内嵌凭据、已知 Webhook 域名/路径、长不透明路径段整段替换；敏感查询串擦除
+    $t = [regex]::Replace($t, 'https?://[^\s"''<>]+', [System.Text.RegularExpressions.MatchEvaluator]{
+      param($m)
+      $raw = $m.Value
+      $um = [regex]::Match($raw, '^(https?://)([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$', 'IgnoreCase')
+      if (-not $um.Success) { return $raw }
+      $scheme = $um.Groups[1].Value
+      $authority = $um.Groups[2].Value
+      $pathPart = $um.Groups[3].Value
+      $query = $um.Groups[4].Value
+      $hash = $um.Groups[5].Value
+      $hasCreds = $authority.Contains('@')
+      $hostPort = if ($hasCreds) { $authority.Substring($authority.LastIndexOf('@') + 1) } else { $authority }
+      $hostOnly = ($hostPort.ToLowerInvariant() -replace '^\[|\]$', '').Split(':')[0]
+      $pathLower = $pathPart.ToLowerInvariant()
+      $hasOpaque = $false
+      foreach ($seg in ($pathPart.Split('/') | Where-Object { $_ })) {
+        if ($seg.Length -ge 24 -and $seg -cmatch '^[A-Za-z0-9._~-]+$' -and $seg -cmatch '[A-Za-z]' -and $seg -cmatch '[0-9]') {
+          $hasOpaque = $true
+          break
+        }
+      }
+      $webhookLike = $hasCreds -or $hasOpaque `
+        -or ($hostOnly -eq 'hooks.slack.com') `
+        -or ($hostOnly -eq 'ntfy.sh') -or $hostOnly.EndsWith('.ntfy.sh') -or ($hostOnly -match '(^|\.)ntfy\.') `
+        -or (($hostOnly -match '(^|\.)discord(app)?\.com$') -and $pathLower.Contains('/api/webhooks')) `
+        -or (($hostOnly -eq 'oapi.dingtalk.com') -and $pathLower.Contains('/robot/send')) `
+        -or ((($hostOnly -eq 'open.feishu.cn') -or ($hostOnly -eq 'open.larksuite.com')) -and $pathLower.Contains('/open-apis/bot')) `
+        -or (($hostOnly -eq 'qyapi.weixin.qq.com') -and $pathLower.Contains('/cgi-bin/webhook')) `
+        -or ($hostOnly -eq 'api.day.app') -or ($hostOnly -eq 'api.telegram.org') `
+        -or ($pathLower -match '/webhook(/|$)') -or ($pathLower -match '/hooks?/') -or ($pathLower -match '/services/')
+      if ($webhookLike) { return '<WEBHOOK_URL>' }
+      $sensitiveQuery = $false
+      if ($query -and $query.Length -gt 1) {
+        foreach ($pair in $query.Substring(1).Split('&')) {
+          $qName = $pair.Split('=')[0].ToLowerInvariant()
+          if ($qName -and $qName -match '(?:token|secret|key|sign|signature|password|passwd|pwd|auth|authorization|sig|webhook|bearer|credential|cookie)') {
+            $sensitiveQuery = $true
+            break
+          }
+        }
+      }
+      $queryOut = if ($query) { if ($sensitiveQuery) { '?<redacted>' } else { $query } } else { '' }
+      return ($scheme + $authority + $pathPart + $queryOut + $hash)
+    }, 'IgnoreCase')
+    # JSON 引号敏感键值（webhookSecret / webhookUrl / authorization 等）
+    $t = [regex]::Replace($t, '("(?i:webhookSecret|webhookUrl|webhookCustomHeaders|webhookCustomTemplate|authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|access[_-]?key|access[_-]?token|client[_-]?secret|password|passwd|secret|token)"\s*:\s*)"(?:\\.|[^"\\])*"', '${1}"<redacted>"')
+    # Authorization / Bearer / Basic 与常见 API Key / Token 前缀
+    $t = [regex]::Replace($t, '\b((?:proxy-)?authorization\s*:\s*)(?:(?:bearer|basic|digest|token)\s+)?(?:"[^"]*"|''[^'']*''|[^\s,;]+)', '${1}<redacted>', 'IgnoreCase')
+    $t = [regex]::Replace($t, '\b(Bearer)\s+[A-Za-z0-9._~+/=-]+', '$1 <redacted>', 'IgnoreCase')
+    $t = [regex]::Replace($t, '\b(Basic)\s+[A-Za-z0-9._~+/=-]+', '$1 <redacted>', 'IgnoreCase')
+    $t = [regex]::Replace($t, '\b(?:sk|ghp|gho|ghu|ghs|npm|github_pat|glpat|xox[abpre])[-_][A-Za-z0-9_-]{6,}', '<redacted>')
+    $t = [regex]::Replace($t, '\bAIza[0-9A-Za-z_-]{20,}', '<redacted>')
+    $t = [regex]::Replace($t, '\b(?:AKIA|ASIA)[0-9A-Z]{16}\b', '<redacted>')
+    # 用户目录脱敏：任意盘符（扩展原 C:[\\/]Users[\\/] 规则）及 POSIX /Users、/home、/root
     if ($script:MaskProfile) { $t = [regex]::Replace($t, [regex]::Escape($script:MaskProfile), '<USERPROFILE>', 'IgnoreCase') }
-    $t = [regex]::Replace($t, 'C:[\\/]Users[\\/][^\\/\s"'']+', '<USERPROFILE>', 'IgnoreCase')
+    $t = [regex]::Replace($t, '[A-Za-z]:[\\/]Users[\\/][^\\/\s"'']+', '<USERPROFILE>', 'IgnoreCase')
+    $t = [regex]::Replace($t, '[A-Za-z]:[\\/]Documents and Settings[\\/][^\\/\s"'']+', '<USERPROFILE>', 'IgnoreCase')
+    $t = [regex]::Replace($t, '/Users/(?!Shared(?:/|\s|"|''|\)|$))[^/\\\s"''():,\r\n\t]+', '<USERPROFILE>')
+    $t = [regex]::Replace($t, '/home/[^/\\\s"''():,\r\n\t]+', '<USERPROFILE>')
+    $t = [regex]::Replace($t, '(?<![A-Za-z0-9_.-])/root(?=/|$|[\s"''(),:;])', '<USERPROFILE>')
     # 词边界 + 最短长度：用户名可能恰好是某个字段名的一部分（如 appEnabled 里的 "app"），
     # 无边界全局替换会把正常字段改花。长度 <3 的名字太容易误伤，宁可不遮。
     if ($script:MaskUser -and $script:MaskUser.Length -ge 3) {
@@ -378,7 +439,8 @@ KV '残留脚本数' ($left | Measure-Object).Count
 $left | Select-Object -First 5 | ForEach-Object { Say ('  ' + $_.Name + '  ' + $_.LastWriteTime) }
 
 Section '9. 最近一条通知的落点'
-$historyFile = Join-Path $env:LOCALAPPDATA 'dsh-notification\history.json'
+$stateDir = if (-not [string]::IsNullOrWhiteSpace($env:DSH_NOTIFICATION_STATE_DIR)) { $env:DSH_NOTIFICATION_STATE_DIR } else { Join-Path $env:LOCALAPPDATA 'dsh-notification' }
+$historyFile = Join-Path $stateDir 'history.json'
 if (Test-Path $historyFile) {
   KV '历史文件' $historyFile
   try {

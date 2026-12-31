@@ -1,8 +1,8 @@
 {
   "name": "dsh-notification-focus",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "type": "module",
-  "description": "Focus-aware desktop notifications for DSH across Windows, macOS, Linux and Web with six UI languages (Simplified Chinese, English, Japanese, Korean, Russian, Traditional Chinese): alerts for completed tasks, approvals, needs-input, errors and optional idle/subagent-error reminders, OS-adaptive 4-tab settings with a platform capability strip, min-duration filter, config JSON backup, optional metadata-only away Webhook (8 templates, DingTalk/Feishu HMAC-SHA256 signing, bounded retry, safe custom headers and JSON template), History v2 with status badges and sanitized export, ttsRate and 8 audio formats, opt-in Windows/macOS/Linux approval actions, and guided diagnostics with one-click scrubbed report copy.",
+  "description": "Focus-aware desktop notifications for DSH 0.3/0.4 across Windows, macOS, Linux and Web in six UI languages (Simplified/Traditional Chinese, English, Japanese, Korean, Russian): completed, approval, needs-input, error, idle and subagent-error alerts; burst digest coalescing (never delays approvals/questions), pending repeat nudge, weekday quiet hours with quick snooze, per-workspace priority rules (muted/urgent-only/always-notify), per-type test & live TTS audition (0.5x-2.0x, 8 audio formats); optional metadata-only multi-webhook routing (up to 4 targets, 8 templates, rich cards, HMAC-SHA256, DNS SSRF guard, live telemetry); History v2 with local 7-day insights and sanitized JSON/Markdown export, opt-in Windows/Linux in-toast approval actions & automatic toast cleanup, native DSH 0.4 sidebar icon, owner-only route auth, and one-click scrubbed diagnostics.",
   "license": "MIT",
   "author": {
     "name": "chaot363",
@@ -69,7 +69,9 @@
     "webhook-contract.js",
     "approval-flow.js",
     "routes.js",
+    "routes/**",
     "delivery.js",
+    "digest-buffer.js",
     "cordis.patch.yml",
     "resolve-identity.ps1",
     "notify-state.ps1",
@@ -86,6 +88,7 @@
     "pick-audio.ps1",
     "dnd-state.ps1",
     "send-toast.ps1",
+    "dismiss-toast.ps1",
     "assets/**",
     "README.md",
     "LICENSE",

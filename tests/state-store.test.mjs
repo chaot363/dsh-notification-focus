@@ -716,3 +716,179 @@ test('state-store re-exports WEBHOOK_TEMPLATES / WEBHOOK_TRIGGERS / validWebhook
     assert.equal(validWebhookUrl(v), false)
   }
 })
+
+// ── 0.7.4 W1: webhookKinds / webhookPayloadFormat / webhookQuietPolicy ──
+
+test('0.7.4: webhookKinds / payloadFormat / quietPolicy defaults are stable and merge does not mutate constants', () => {
+  assert.deepEqual(DEFAULT_STATE.webhookKinds, [])
+  assert.equal(DEFAULT_STATE.webhookPayloadFormat, 'text')
+  assert.equal(DEFAULT_STATE.webhookQuietPolicy, 'follow-local')
+
+  const merged = mergeDefaults({})
+  assert.deepEqual(merged.webhookKinds, [])
+  assert.equal(merged.webhookPayloadFormat, 'text')
+  assert.equal(merged.webhookQuietPolicy, 'follow-local')
+
+  // Fresh arrays per call; DEFAULT_STATE never mutated.
+  merged.webhookKinds.push('error')
+  assert.deepEqual(DEFAULT_STATE.webhookKinds, [])
+  assert.deepEqual(mergeDefaults({}).webhookKinds, [])
+
+  // Legacy config without the 3 fields loads with defaults.
+  assert.deepEqual(mergeDefaults({ enabled: false, webhookTemplate: 'slack' }).webhookKinds, [])
+  assert.equal(mergeDefaults({ enabled: false }).webhookPayloadFormat, 'text')
+  assert.equal(mergeDefaults({ enabled: false }).webhookQuietPolicy, 'follow-local')
+})
+
+test('0.7.4: validateState sanitizes kinds (contract rules), payloadFormat and quietPolicy (fail-open)', () => {
+  // Kinds: undefined/null -> empty; valid dedupe + canonical order; invalid dropped.
+  assert.deepEqual(validateState({ webhookKinds: null }).webhookKinds, [])
+  assert.deepEqual(validateState({ webhookKinds: [] }).webhookKinds, [])
+  assert.deepEqual(
+    validateState({ webhookKinds: ['idle', 'error', 'success', 'error'] }).webhookKinds,
+    ['success', 'error', 'idle'],
+  )
+  assert.deepEqual(
+    validateState({ webhookKinds: ['needs-input', 'approval', 'error', 'success', 'idle'] }).webhookKinds,
+    ['success', 'approval', 'needs-input', 'error', 'idle'],
+  )
+  for (const bad of ['success', 42, true, {}, ['bogus'], ['success', 'bogus'], ['success', 42], ['APPROVAL']]) {
+    assert.equal(validateState({ webhookKinds: bad }).webhookKinds, undefined, 'dropped: ' + JSON.stringify(bad))
+    assert.deepEqual(mergeDefaults({ webhookKinds: bad }).webhookKinds, [], 'default: ' + JSON.stringify(bad))
+  }
+  // Field absent in old config stays absent from validateState (so mergeDefaults supplies default).
+  assert.equal(Object.prototype.hasOwnProperty.call(validateState({ enabled: true }), 'webhookKinds'), false)
+
+  // payloadFormat: whitelist, invalid falls back to 'text'.
+  assert.equal(validateState({ webhookPayloadFormat: 'card' }).webhookPayloadFormat, 'card')
+  assert.equal(validateState({ webhookPayloadFormat: 'text' }).webhookPayloadFormat, 'text')
+  for (const bad of ['html', '', 42, null, true, {}]) {
+    assert.equal(validateState({ webhookPayloadFormat: bad }).webhookPayloadFormat, 'text', 'fallback: ' + JSON.stringify(bad))
+    assert.equal(mergeDefaults({ webhookPayloadFormat: bad }).webhookPayloadFormat, 'text')
+  }
+  assert.equal(Object.prototype.hasOwnProperty.call(validateState({ enabled: true }), 'webhookPayloadFormat'), false)
+
+  // quietPolicy: whitelist, invalid falls back to 'follow-local'.
+  for (const policy of ['follow-local', 'allow-urgent', 'allow-all', 'block-all']) {
+    assert.equal(validateState({ webhookQuietPolicy: policy }).webhookQuietPolicy, policy)
+  }
+  for (const bad of ['allow', '', 42, null, true, {}]) {
+    assert.equal(validateState({ webhookQuietPolicy: bad }).webhookQuietPolicy, 'follow-local', 'fallback: ' + JSON.stringify(bad))
+    assert.equal(mergeDefaults({ webhookQuietPolicy: bad }).webhookQuietPolicy, 'follow-local')
+  }
+  assert.equal(Object.prototype.hasOwnProperty.call(validateState({ enabled: true }), 'webhookQuietPolicy'), false)
+})
+
+test('0.7.4: webhookKinds / payloadFormat / quietPolicy persist and load round-trip (including invalid persisted values)', async () => {
+  const fs = createMemFs()
+  const store = createStateStore({ fs, path, filePath: TARGET, now: () => 1000 })
+  const input = {
+    enabled: true,
+    webhookKinds: ['error', 'approval'],
+    webhookPayloadFormat: 'card',
+    webhookQuietPolicy: 'allow-urgent',
+  }
+  assert.equal(await store.save(input), true)
+  const onDisk = JSON.parse(fs.files.get(TARGET))
+  assert.deepEqual(onDisk.webhookKinds, ['approval', 'error'], 'canonical order preserved')
+  assert.equal(onDisk.webhookPayloadFormat, 'card')
+  assert.equal(onDisk.webhookQuietPolicy, 'allow-urgent')
+  const loaded = await store.load()
+  assert.deepEqual(loaded.webhookKinds, ['approval', 'error'])
+  assert.equal(loaded.webhookPayloadFormat, 'card')
+  assert.equal(loaded.webhookQuietPolicy, 'allow-urgent')
+
+  // Corrupt persisted values fail open to defaults instead of rejecting the whole file.
+  const badFs = createMemFs({
+    [TARGET]: JSON.stringify({
+      enabled: false,
+      webhookKinds: ['bogus', 'success'],
+      webhookPayloadFormat: 'pdf',
+      webhookQuietPolicy: 'nope',
+    }),
+  })
+  const badLoaded = await createStateStore({ fs: badFs, path, filePath: TARGET }).load()
+  assert.equal(badLoaded.enabled, false, 'valid sibling fields survive')
+  assert.deepEqual(badLoaded.webhookKinds, [])
+  assert.equal(badLoaded.webhookPayloadFormat, 'text')
+  assert.equal(badLoaded.webhookQuietPolicy, 'follow-local')
+
+  // Invalid values are never persisted as-is.
+  const fs2 = createMemFs()
+  const store2 = createStateStore({ fs: fs2, path, filePath: TARGET, now: () => 1000 })
+  assert.equal(await store2.save({ webhookKinds: ['nope'], webhookPayloadFormat: 'pdf', webhookQuietPolicy: 'x' }), true)
+  const disk2 = JSON.parse(fs2.files.get(TARGET))
+  assert.deepEqual(disk2.webhookKinds, [])
+  assert.equal(disk2.webhookPayloadFormat, 'text')
+  assert.equal(disk2.webhookQuietPolicy, 'follow-local')
+})
+
+test('0.7.4: export/import include the 3 new portable prefs while still stripping all 5 sensitive webhook keys', () => {
+  const sensitive = {
+    webhookUrl: 'https://hooks.example.com/services/T/B/SECRET_URL_TOKEN',
+    webhookEnabled: true,
+    webhookSecret: 'TOP_SECRET_SIGNING_KEY_9f8e7d',
+    webhookCustomHeaders: { 'X-API-Key': 'HEADER_SECRET_VALUE' },
+    webhookCustomTemplate: '{"title":"SECRET_TEMPLATE_MARKER {{title}}"}',
+  }
+  const snap = exportConfigSnapshot({
+    enabled: true,
+    webhookTemplate: 'feishu',
+    webhookTrigger: 'always',
+    webhookKinds: ['error', 'approval'],
+    webhookPayloadFormat: 'card',
+    webhookQuietPolicy: 'allow-all',
+    ...sensitive,
+  }, { pluginVersion: '0.7.4', platform: 'win32' })
+
+  assert.deepEqual(snap.settings.webhookKinds, ['approval', 'error'])
+  assert.equal(snap.settings.webhookPayloadFormat, 'card')
+  assert.equal(snap.settings.webhookQuietPolicy, 'allow-all')
+  for (const key of Object.keys(sensitive)) {
+    assert.ok(!(key in snap.settings), 'export must not contain ' + key)
+  }
+  const exportJson = JSON.stringify(snap)
+  for (const leak of ['SECRET_URL_TOKEN', 'TOP_SECRET_SIGNING_KEY_9f8e7d', 'HEADER_SECRET_VALUE', 'SECRET_TEMPLATE_MARKER', 'hooks.example.com']) {
+    assert.ok(!exportJson.includes(leak), 'export leaked ' + leak)
+  }
+
+  // Export -> import round-trip keeps portable prefs and never carries credentials.
+  const back = parseImportedConfig(JSON.stringify(snap), { platform: 'win32' })
+  assert.equal(back.ok, true)
+  assert.deepEqual(back.settings.webhookKinds, ['approval', 'error'])
+  assert.equal(back.settings.webhookPayloadFormat, 'card')
+  assert.equal(back.settings.webhookQuietPolicy, 'allow-all')
+  assert.ok(back.appliedKeys.includes('webhookKinds'))
+  assert.ok(back.appliedKeys.includes('webhookPayloadFormat'))
+  assert.ok(back.appliedKeys.includes('webhookQuietPolicy'))
+  for (const key of Object.keys(sensitive)) {
+    assert.ok(!(key in back.settings), 'round-trip settings must not contain ' + key)
+    assert.ok(!back.ignoredKeys.includes(key), 'absent from snapshot => not ignored: ' + key)
+  }
+  assert.ok(!JSON.stringify(back).includes('SECRET'))
+
+  // Flat import of new pref fields works; invalid values go to ignoredKeys.
+  const flat = parseImportedConfig({
+    enabled: true,
+    webhookKinds: ['error'],
+    webhookPayloadFormat: 'card',
+    webhookQuietPolicy: 'block-all',
+  }, { platform: 'win32' })
+  assert.equal(flat.ok, true)
+  assert.deepEqual(flat.settings.webhookKinds, ['error'])
+  assert.equal(flat.settings.webhookPayloadFormat, 'card')
+  assert.equal(flat.settings.webhookQuietPolicy, 'block-all')
+  assert.ok(flat.appliedKeys.includes('webhookKinds'))
+
+  const invalid = parseImportedConfig({
+    enabled: true,
+    webhookKinds: ['bogus'],
+    webhookPayloadFormat: 'pdf',
+    webhookQuietPolicy: 'nope',
+  }, { platform: 'win32' })
+  assert.equal(invalid.ok, true)
+  assert.ok(!('webhookKinds' in invalid.settings), 'invalid kinds dropped on import')
+  assert.equal(invalid.settings.webhookPayloadFormat, 'text', 'invalid payloadFormat falls back to default')
+  assert.equal(invalid.settings.webhookQuietPolicy, 'follow-local')
+  assert.ok(invalid.ignoredKeys.includes('webhookKinds'))
+})

@@ -9,8 +9,9 @@ import { dirname, resolve, join } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
-const hostSrc = readFileSync(resolve(root, 'index.js'), 'utf8').replace(/\r\n/g, '\n') + '\n' +
-  readFileSync(resolve(root, 'routes.js'), 'utf8').replace(/\r\n/g, '\n')
+const hostSrc = ['index.js', 'routes.js', 'routes/media.js']
+  .map((f) => readFileSync(resolve(root, f), 'utf8').replace(/\r\n/g, '\n'))
+  .join('\n')
 const toastScriptSrc = readFileSync(resolve(root, 'toast-script.js'), 'utf8').replace(/\r\n/g, '\n')
 const clientSrc = readFileSync(resolve(root, 'client.js'), 'utf8').replace(/\r\n/g, '\n')
 const scriptPath = resolve(root, 'preview-sound.ps1')

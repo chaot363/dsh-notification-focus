@@ -31,7 +31,7 @@ try {
 
   $dialog = New-Object System.Windows.Forms.OpenFileDialog
   $dialog.Title = 'Select Notification Audio File'
-  $dialog.Filter = 'Audio Files (*.wav;*.mp3;*.m4a;*.wma;*.aac;*.flac)|*.wav;*.mp3;*.m4a;*.wma;*.aac;*.flac'
+  $dialog.Filter = 'Audio Files (*.wav;*.mp3;*.m4a;*.wma;*.aac;*.flac;*.ogg;*.opus)|*.wav;*.mp3;*.m4a;*.wma;*.aac;*.flac;*.ogg;*.opus'
   $dialog.Multiselect = $false
   $dialog.CheckFileExists = $true
   $dialog.RestoreDirectory = $true

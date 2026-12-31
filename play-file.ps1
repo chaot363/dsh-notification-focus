@@ -59,14 +59,18 @@ try {
   exit 2
 }
 
+# Clamp volume to [0.0, 1.0] and ignore NaN/Infinity.
+# Short-circuit exit 0 before creating MediaPlayer or falling back to SoundPlayer
+# so volume=0 never blasts at 100% via SoundPlayer.PlaySync().
+$vol = $Volume
+if ([double]::IsNaN($vol) -or [double]::IsInfinity($vol)) { $vol = 1.0 }
+$vol = [Math]::Max(0.0, [Math]::Min(1.0, $vol))
+if ($vol -le 0) { exit 0 }
+
 try {
   [void][Windows.Media.Playback.MediaPlayer, Windows.Media.Playback, ContentType = WindowsRuntime]
   [void][Windows.Media.Core.MediaSource, Windows.Media.Core, ContentType = WindowsRuntime]
   $player = New-Object Windows.Media.Playback.MediaPlayer
-  # Clamp volume to [0.0, 1.0] and ignore NaN/Infinity.
-  $vol = $Volume
-  if ([double]::IsNaN($vol) -or [double]::IsInfinity($vol)) { $vol = 1.0 }
-  $vol = [Math]::Max(0.0, [Math]::Min(1.0, $vol))
   try { $player.Volume = $vol } catch { }
   $script:PlayMediaFailed = ''
   $mediaFailedHandler = $null
@@ -79,9 +83,8 @@ try {
     }
     $player.add_MediaFailed($mediaFailedHandler)
   } catch { $mediaFailedHandler = $null }
-  # Uri parsing would treat # as fragment and %xx as escapes; escape both first.
-  $escaped = $path.Replace('%', '%25').Replace('#', '%23')
-  $player.Source = [Windows.Media.Core.MediaSource]::CreateFromUri((New-Object System.Uri($escaped)))
+  # Pass $path directly to System.Uri so .NET encodes local paths with # and % without double-escaping.
+  $player.Source = [Windows.Media.Core.MediaSource]::CreateFromUri((New-Object System.Uri($path)))
   $session = $player.PlaybackSession
   $player.Play()
   # Deadcorner fix: never report success without real playback. WinRT open/decode
@@ -94,16 +97,22 @@ try {
   $sawPlaying = $false
   $firstSeen = [DateTime]::UtcNow
   $deadline = $firstSeen.AddSeconds(25)
+  # F-10: cold MediaPlayer open/state transitions can stay None or non-Playing for
+  # several seconds on loaded machines. Give the pipeline 8s for None and 10s for
+  # other non-Playing states before giving up. MediaFailed still breaks immediately
+  # and the 25s deadline remains the hard upper bound.
+  $noneGraceSeconds = 8
+  $nonPlayingGraceSeconds = 10
   while ([DateTime]::UtcNow -lt $deadline) {
+    if ($script:PlayMediaFailed) { break }
     $stateName = ''
     try { $stateName = [string]$session.PlaybackState } catch { }
     try { if ($player.PlaybackSession.Position.Ticks -gt 0) { $sawPlaying = $true } } catch { }
     if ($stateName -eq 'Playing') { $sawPlaying = $true }
     elseif ($sawPlaying -and ($stateName -eq 'Paused' -or $stateName -eq 'None')) { break }
     elseif ($sawPlaying -and $stateName -eq 'Ended') { break }
-    elseif (-not $sawPlaying -and $stateName -eq 'None' -and ([DateTime]::UtcNow - $firstSeen).TotalSeconds -gt 2) { break }
-    elseif (-not $sawPlaying -and ([DateTime]::UtcNow - $firstSeen).TotalSeconds -gt 4) { break }
-    if ($script:PlayMediaFailed) { break }
+    elseif (-not $sawPlaying -and $stateName -eq 'None' -and ([DateTime]::UtcNow - $firstSeen).TotalSeconds -gt $noneGraceSeconds) { break }
+    elseif (-not $sawPlaying -and ([DateTime]::UtcNow - $firstSeen).TotalSeconds -gt $nonPlayingGraceSeconds) { break }
     Start-Sleep -Milliseconds 50
   }
   try { if ($player -and $mediaFailedHandler) { $player.remove_MediaFailed($mediaFailedHandler) } } catch { }

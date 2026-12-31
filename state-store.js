@@ -15,14 +15,39 @@ import { resolveStateDir } from './channel.js'
 import {
   WEBHOOK_TEMPLATES,
   WEBHOOK_TRIGGERS,
+  WEBHOOK_EVENT_KINDS,
+  WEBHOOK_PAYLOAD_FORMATS,
+  WEBHOOK_QUIET_POLICIES,
   MAX_WEBHOOK_SECRET_LEN,
+  MAX_WEBHOOK_TARGETS,
+  WEBHOOK_TARGET_ID_RE,
+  MAX_WEBHOOK_TARGET_NAME_LEN,
   validateWebhookUrl,
   validateWebhookSecret,
   validateWebhookCustomHeaders,
   validateWebhookCustomTemplate,
+  validateWebhookKinds,
+  validateWebhookTarget,
+  validateWebhookTargets,
+  redactWebhookTargetForClient,
+  migrateLegacyWebhookToTargets,
 } from './webhook-contract.js'
 
-export { WEBHOOK_TEMPLATES, WEBHOOK_TRIGGERS }
+export {
+  WEBHOOK_TEMPLATES,
+  WEBHOOK_TRIGGERS,
+  WEBHOOK_EVENT_KINDS,
+  WEBHOOK_PAYLOAD_FORMATS,
+  WEBHOOK_QUIET_POLICIES,
+  MAX_WEBHOOK_TARGETS,
+  WEBHOOK_TARGET_ID_RE,
+  MAX_WEBHOOK_TARGET_NAME_LEN,
+  validateWebhookKinds,
+  validateWebhookTarget,
+  validateWebhookTargets,
+  redactWebhookTargetForClient,
+  migrateLegacyWebhookToTargets,
+}
 
 export const SCHEMA_VERSION = 1
 
@@ -85,16 +110,36 @@ export const DEFAULT_STATE = Object.freeze({
   webhookSecret: '',
   webhookTemplate: 'generic',
   webhookTrigger: 'away',
+  // 0.7.4 Webhook 富卡片与过滤（全部非敏感，可导出/导入）：
+  // webhookKinds=[] 表示不过滤（全部事件类型）；webhookPayloadFormat 'text'|'card'；
+  // webhookQuietPolicy 控制本机静音时段内的外发策略。
+  webhookKinds: [],
+  webhookPayloadFormat: 'text',
+  webhookQuietPolicy: 'follow-local',
   // 自定义 Webhook 请求头与 JSON 载荷模板（0.8.0+）：与 URL 同属敏感配置，绝不导出/导入。
   webhookCustomHeaders: Object.freeze({}),
   webhookCustomTemplate: '',
+  // 0.8.0 多通道 Webhook 目标（最多 4 个，含 URL/密钥，绝不导出/导入）。
+  webhookTargets: [],
+  // 0.8.0 突发汇总窗口（秒，0=关闭；非零钳制 5..60；非敏感，可导出/导入）。
+  digestWindowSec: 0,
+  // 0.8.0 自动清除已处理/过期通知（布尔，默认 true；非敏感，可导出/导入）。
+  autoDismissToasts: true,
+  // 0.8.0 按工作区规则（规范化路径 -> 'muted'|'urgent-only'|'always-notify'，最多 50 条，含本机路径绝不导出/导入）。
+  workspaceRules: Object.freeze({}),
+  // 0.7.4 W3：待处理提醒重复推一下（秒，0=关闭；非零钳制 30..1800）、离席首次升级 Webhook、
+  // 按工作区路径免打扰（仅本机生效，绝不导出/导入）、按星期静音（0=周日..6=周六，空=每天）。
+  repeatPendingSec: 0,
+  escalatePendingToWebhook: false,
+  mutedWorkspaces: [],
+  quietDays: [],
   // DSH 0.4 子代理出错提醒：默认关，纯非敏感布尔。
   notifySubagentErrors: false,
   // 界面语言设置（i18n P1）：auto=跟随 DSH 全局语言（默认，与旧行为等价），其余为六种手动语言。
   language: 'auto',
 })
 
-const VOICE_RE = /^[A-Za-z0-9 .()\-]{0,100}$/
+export const VOICE_RE = /^(?!-)[\p{L}\p{M}\p{N} ._()+-]{0,100}$/u
 // 允许中文路径；只挡控制字符/URL/通配符/UNC/引号，要求 Windows 绝对路径
 const LOCAL_PATH_RE = /^[A-Za-z]:[\\\/][^\u0000-\u001f\u007f*?"<>|]+$/
 // non-win32（Linux/macOS）安全 POSIX 绝对路径：拒绝控制字符/通配符/引号/URL 形状
@@ -102,6 +147,22 @@ const POSIX_PATH_RE = /^\/[^\u0000-\u001f\u007f*?"<>|]+$/
 // 会话 ID 形状与 index.js 的导航/审批键一致；按会话免打扰用它逐元素过滤。
 const SESSION_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/
 const MAX_MUTED_SESSIONS = 200
+export const MUTED_WORKSPACES_MAX = 50
+export const WORKSPACE_RULES_MAX = 50
+export const WORKSPACE_RULE_VALUES = Object.freeze(['muted', 'urgent-only', 'always-notify'])
+
+function normalizeWorkspacePath(raw) {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 260 || /[\u0000-\u001f\u007f]/.test(trimmed)) return ''
+  let norm = trimmed.replace(/\\/g, '/')
+  while (norm.length > 1 && norm.endsWith('/')) {
+    if (/^[A-Za-z]:\/$/.test(norm)) break
+    norm = norm.slice(0, -1)
+  }
+  if (!norm || norm.length > 260) return ''
+  return norm
+}
 
 // 自定义音只接受本地路径的白名单字符；不允许 URL、通配符或引号。
 // Windows 保持原严格规则；non-win32 接受安全 POSIX 绝对路径（无 .. 段）。
@@ -257,6 +318,21 @@ export function validateState(state, now = Date.now(), platform = process.platfo
   if (state.webhookTrigger !== undefined) {
     out.webhookTrigger = WEBHOOK_TRIGGERS.includes(state.webhookTrigger) ? state.webhookTrigger : 'away'
   }
+  // 0.7.4：事件类型过滤白名单（共享契约校验，非法整组丢弃回默认 []）。
+  if (state.webhookKinds !== undefined) {
+    const kindsCheck = validateWebhookKinds(state.webhookKinds)
+    if (kindsCheck.ok) out.webhookKinds = kindsCheck.kinds
+  }
+  if (state.webhookPayloadFormat !== undefined) {
+    out.webhookPayloadFormat = WEBHOOK_PAYLOAD_FORMATS.includes(state.webhookPayloadFormat)
+      ? state.webhookPayloadFormat
+      : 'text'
+  }
+  if (state.webhookQuietPolicy !== undefined) {
+    out.webhookQuietPolicy = WEBHOOK_QUIET_POLICIES.includes(state.webhookQuietPolicy)
+      ? state.webhookQuietPolicy
+      : 'follow-local'
+  }
   if (state.webhookUrl === '') out.webhookUrl = ''
   else if (validWebhookUrl(state.webhookUrl)) out.webhookUrl = state.webhookUrl
   // 签名密钥：'' 合法（= 不签名，允许清空）；共享 webhook-contract.js 校验（<=512、无控制字符、不 trim）。
@@ -286,6 +362,71 @@ export function validateState(state, now = Date.now(), platform = process.platfo
   }
   if (typeof state.soundVolume === 'number' && Number.isFinite(state.soundVolume)) {
     out.soundVolume = Math.max(0, Math.min(100, Math.round(state.soundVolume)))
+  }
+
+  // 0.7.4 W3：待处理提醒重复间隔（秒）：0=关；>=1 四舍五入并钳制到 [30, 1800]；非有限/非 number 丢弃。
+  if (typeof state.repeatPendingSec === 'number' && Number.isFinite(state.repeatPendingSec)) {
+    out.repeatPendingSec = state.repeatPendingSec >= 1
+      ? Math.max(30, Math.min(1800, Math.round(state.repeatPendingSec)))
+      : 0
+  }
+  if (typeof state.escalatePendingToWebhook === 'boolean') {
+    out.escalatePendingToWebhook = state.escalatePendingToWebhook
+  }
+  if (Array.isArray(state.mutedWorkspaces)) {
+    const seen = new Set()
+    const mutedWorkspaces = []
+    for (const raw of state.mutedWorkspaces) {
+      const norm = normalizeWorkspacePath(raw)
+      if (!norm) continue
+      const dedupeKey = platform === 'win32' ? norm.toLowerCase() : norm
+      if (seen.has(dedupeKey)) continue
+      seen.add(dedupeKey)
+      mutedWorkspaces.push(norm)
+      if (mutedWorkspaces.length >= MUTED_WORKSPACES_MAX) break
+    }
+    out.mutedWorkspaces = mutedWorkspaces
+  }
+  // 0.8.0 多通道 Webhook 目标（最多 4 个，非法整组丢弃回默认 []）。
+  if (state.webhookTargets !== undefined) {
+    const targetsCheck = validateWebhookTargets(state.webhookTargets)
+    if (targetsCheck.ok) out.webhookTargets = targetsCheck.targets
+  }
+  // 0.8.0 突发汇总窗口（秒）：0=关闭；>0 四舍五入并钳制到 [5, 60]；非有限/非 number 丢弃。
+  if (typeof state.digestWindowSec === 'number' && Number.isFinite(state.digestWindowSec)) {
+    out.digestWindowSec = state.digestWindowSec > 0
+      ? Math.max(5, Math.min(60, Math.round(state.digestWindowSec)))
+      : 0
+  }
+  if (typeof state.autoDismissToasts === 'boolean') {
+    out.autoDismissToasts = state.autoDismissToasts
+  }
+  // 0.8.0 按工作区规则（规范化路径 -> 'muted'|'urgent-only'|'always-notify'，最多 50 条）。
+  if (isPlainObject(state.workspaceRules)) {
+    const seen = new Set()
+    const workspaceRules = {}
+    let count = 0
+    for (const rawKey of Object.keys(state.workspaceRules)) {
+      if (rawKey === '__proto__' || rawKey === 'constructor' || rawKey === 'prototype') continue
+      const val = state.workspaceRules[rawKey]
+      if (typeof val !== 'string' || !WORKSPACE_RULE_VALUES.includes(val)) continue
+      const norm = normalizeWorkspacePath(rawKey)
+      if (!norm) continue
+      const dedupeKey = platform === 'win32' ? norm.toLowerCase() : norm
+      if (seen.has(dedupeKey)) continue
+      seen.add(dedupeKey)
+      workspaceRules[norm] = val
+      count += 1
+      if (count >= WORKSPACE_RULES_MAX) break
+    }
+    out.workspaceRules = workspaceRules
+  }
+  if (Array.isArray(state.quietDays)) {
+    const days = new Set()
+    for (const d of state.quietDays) {
+      if (typeof d === 'number' && Number.isInteger(d) && d >= 0 && d <= 6) days.add(d)
+    }
+    out.quietDays = [...days].sort((a, b) => a - b)
   }
 
   return out
@@ -324,8 +465,21 @@ export function mergeDefaults(partial, platform = process.platform) {
     webhookSecret: clean.webhookSecret !== undefined ? clean.webhookSecret : DEFAULT_STATE.webhookSecret,
     webhookTemplate: clean.webhookTemplate !== undefined ? clean.webhookTemplate : DEFAULT_STATE.webhookTemplate,
     webhookTrigger: clean.webhookTrigger !== undefined ? clean.webhookTrigger : DEFAULT_STATE.webhookTrigger,
+    webhookKinds: clean.webhookKinds !== undefined ? clean.webhookKinds.slice() : DEFAULT_STATE.webhookKinds.slice(),
+    webhookPayloadFormat: clean.webhookPayloadFormat !== undefined ? clean.webhookPayloadFormat : DEFAULT_STATE.webhookPayloadFormat,
+    webhookQuietPolicy: clean.webhookQuietPolicy !== undefined ? clean.webhookQuietPolicy : DEFAULT_STATE.webhookQuietPolicy,
     webhookCustomHeaders: clean.webhookCustomHeaders !== undefined ? { ...clean.webhookCustomHeaders } : { ...DEFAULT_STATE.webhookCustomHeaders },
     webhookCustomTemplate: clean.webhookCustomTemplate !== undefined ? clean.webhookCustomTemplate : DEFAULT_STATE.webhookCustomTemplate,
+    webhookTargets: clean.webhookTargets !== undefined
+      ? clean.webhookTargets.map((t) => ({ ...t, kinds: t.kinds.slice(), customHeaders: { ...t.customHeaders } }))
+      : DEFAULT_STATE.webhookTargets.slice(),
+    digestWindowSec: clean.digestWindowSec !== undefined ? clean.digestWindowSec : DEFAULT_STATE.digestWindowSec,
+    autoDismissToasts: clean.autoDismissToasts !== undefined ? clean.autoDismissToasts : DEFAULT_STATE.autoDismissToasts,
+    workspaceRules: clean.workspaceRules !== undefined ? { ...clean.workspaceRules } : { ...DEFAULT_STATE.workspaceRules },
+    repeatPendingSec: clean.repeatPendingSec !== undefined ? clean.repeatPendingSec : DEFAULT_STATE.repeatPendingSec,
+    escalatePendingToWebhook: clean.escalatePendingToWebhook !== undefined ? clean.escalatePendingToWebhook : DEFAULT_STATE.escalatePendingToWebhook,
+    mutedWorkspaces: clean.mutedWorkspaces !== undefined ? clean.mutedWorkspaces.slice() : DEFAULT_STATE.mutedWorkspaces.slice(),
+    quietDays: clean.quietDays !== undefined ? clean.quietDays.slice() : DEFAULT_STATE.quietDays.slice(),
     notifySubagentErrors: clean.notifySubagentErrors !== undefined ? clean.notifySubagentErrors : DEFAULT_STATE.notifySubagentErrors,
     language: clean.language !== undefined ? clean.language : DEFAULT_STATE.language,
   }
@@ -338,6 +492,7 @@ const CONFIG_EXPORT_SCHEMA = 'dsh-notification-config'
 // version（schema 由 schemaVersion 表达），也不含凭据/历史/会话数据。
 // 🔒 安全不变量：webhookUrl 常内嵌第三方密钥（Bark device key、Slack/Discord/飞书 token），
 // 绝不导出；webhookEnabled 同样删除（否则导入一个空 URL 却启用开关会产生误导状态）。
+// mutedWorkspaces 包含本机绝对路径，同属本机隐私，绝不导出/导入。
 // 只保留非敏感的 webhookTemplate/webhookTrigger 以便用户迁移模板选择。
 export function exportConfigSnapshot(state, { pluginVersion = '', platform = process.platform } = {}) {
   const settings = mergeDefaults(state, platform)
@@ -349,6 +504,9 @@ export function exportConfigSnapshot(state, { pluginVersion = '', platform = pro
   delete settings.webhookSecret
   delete settings.webhookCustomHeaders
   delete settings.webhookCustomTemplate
+  delete settings.webhookTargets
+  delete settings.workspaceRules
+  delete settings.mutedWorkspaces
   return {
     schema: CONFIG_EXPORT_SCHEMA,
     schemaVersion: SCHEMA_VERSION,
@@ -404,6 +562,9 @@ export function parseImportedConfig(rawInput, { platform = process.platform, now
   delete clean.webhookSecret
   delete clean.webhookCustomHeaders
   delete clean.webhookCustomTemplate
+  delete clean.webhookTargets
+  delete clean.workspaceRules
+  delete clean.mutedWorkspaces
   const appliedKeys = Object.keys(clean)
   const ignoredKeys = Object.keys(sourceObj).filter((k) => !Object.prototype.hasOwnProperty.call(clean, k))
   if (appliedKeys.length === 0) return failImport('empty-settings', ignoredKeys)
@@ -504,8 +665,8 @@ export function createStateStore(options = {}) {
   // 🔴 基线必须是 env 初始化后的当前值：否则文件不存在/损坏时返回 mergeDefaults({})
   //    会把用户用 DSH_NOTIFICATION_QUIET/TYPES 等设置的配置冲掉（对抗审查 P0）。
   // B10：失败时额外记录 loadFailure（供 Host 暴露给设置页提示），但不改变返回值/不抛错。
-  async function load(fallback = null) {
-    const base = fallback && typeof fallback === 'object' ? fallback : mergeDefaults({})
+  // W1-3：走同一个串行 queue（镜像 history-store.js），避免并发 load() 与 save()/reset() 交错引发假 read-error。
+  async function readFromDisk(base) {
     try {
       if (!readFn) return mergeDefaults(base)
       const raw = await readFn(target, 'utf8')
@@ -533,6 +694,13 @@ export function createStateStore(options = {}) {
       else markLoadFailure('read-error')
       return mergeDefaults(base) // 权限/路径/磁盘错误：fail-open，保留 env 值
     }
+  }
+
+  function load(fallback = null) {
+    const base = fallback && typeof fallback === 'object' ? fallback : mergeDefaults({})
+    const job = queue.then(() => readFromDisk(base))
+    queue = job.catch(() => true)
+    return job
   }
 
   // 原子写：先写临时文件，再 rename 覆盖；失败清理临时文件并返回 false（不抛）。

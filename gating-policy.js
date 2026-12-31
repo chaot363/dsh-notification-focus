@@ -31,8 +31,9 @@ export function dedupeKey(kind, sid, instance) {
   return kind + ':' + sid + ':' + instance
 }
 
-// 静音时段判定（支持跨午夜，如 22:00-07:00）。now 为 Date 实例或毫秒时间戳。
-export function isQuietNow(now, startHHMM, endHHMM) {
+// 静音时段判定（支持跨午夜，如 22:00-07:00，及按星期生效 quietDays: 0=周日..6=周六）。
+// now 为 Date 实例或毫秒时间戳；quietDays 为空/非数组时表示每天生效（完全兼容旧行为）。
+export function isQuietNow(now, startHHMM, endHHMM, quietDays = []) {
   if (!startHHMM || !endHHMM) return false
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(startHHMM))
   const n = /^(\d{1,2}):(\d{2})$/.exec(String(endHHMM))
@@ -44,7 +45,109 @@ export function isQuietNow(now, startHHMM, endHHMM) {
   const s = (+m[1]) * 60 + (+m[2])
   const e = (+n[1]) * 60 + (+n[2])
   if (s === e) return false
-  return s < e ? (cur >= s && cur < e) : (cur >= s || cur < e) // 跨午夜
+  const days = new Set()
+  if (Array.isArray(quietDays)) {
+    for (const dayVal of quietDays) {
+      if (typeof dayVal === 'number' && Number.isInteger(dayVal) && dayVal >= 0 && dayVal <= 6) {
+        days.add(dayVal)
+      }
+    }
+  }
+  if (days.size === 0) {
+    return s < e ? (cur >= s && cur < e) : (cur >= s || cur < e) // 跨午夜
+  }
+  const day = d.getDay()
+  if (s < e) return cur >= s && cur < e && days.has(day)
+  if (cur >= s) return days.has(day)
+  if (cur < e) return days.has((day + 6) % 7)
+  return false
+}
+
+// 规范化工作区路径（纯函数）：trim、反斜杠转正斜杠、去尾部斜杠（保留 / 与 X:/ 根路径），
+// 超 260 字符或含控制字符返回空串；Windows 平台统一小写以做大小写无关匹配。
+export function normalizeWorkspacePath(raw, platform = process.platform) {
+  if (typeof raw !== 'string') return ''
+  let s = raw.trim()
+  if (!s || s.length > 260 || /[\u0000-\u001f\u007f]/.test(s)) return ''
+  s = s.replace(/\\/g, '/')
+  while (s.length > 1 && s.endsWith('/')) {
+    if (/^[A-Za-z]:\/$/.test(s)) break
+    s = s.slice(0, -1)
+  }
+  if (!s || s.length > 260) return ''
+  return platform === 'win32' ? s.toLowerCase() : s
+}
+
+// 0.8.0: 每工作区通知优先级规则取值枚举
+export const WORKSPACE_RULE_VALUES = Object.freeze(['muted', 'urgent-only', 'always-notify'])
+
+function workspacePrefixMatches(normPath, normEntry) {
+  if (normPath === normEntry) return true
+  if (normEntry === '/' && normPath.startsWith('/')) return true
+  if (/^[a-z]:\/$/i.test(normEntry) && normPath.startsWith(normEntry)) return true
+  return normPath.startsWith(normEntry + '/')
+}
+
+// 按工作区路径免打扰判定（纯函数）：支持精确匹配或子目录嵌套匹配（normPath 位于 mutedEntry 下）。
+export function isWorkspaceMuted(workspacePath, mutedWorkspaces, platform = process.platform) {
+  if (!Array.isArray(mutedWorkspaces) || mutedWorkspaces.length === 0) return false
+  const normPath = normalizeWorkspacePath(workspacePath, platform)
+  if (!normPath) return false
+  for (const rawEntry of mutedWorkspaces) {
+    const entry = normalizeWorkspacePath(rawEntry, platform)
+    if (!entry) continue
+    if (workspacePrefixMatches(normPath, entry)) return true
+  }
+  return false
+}
+
+// 0.8.0: 解析工作区通知规则（纯函数）：
+//   1. 先查 workspaceRules，按规范化后的最长匹配前缀胜出（如 /work/monorepo/prod 覆盖 /work/monorepo）；
+//   2. 未命中时回退兼容 mutedWorkspaces → 'muted'；
+//   3. 均未命中返回 null（走默认行为）。
+export function resolveWorkspaceRule(workspacePath, workspaceRules, mutedWorkspaces = [], platform = process.platform) {
+  const normPath = normalizeWorkspacePath(workspacePath, platform)
+  if (!normPath) return null
+
+  if (workspaceRules && typeof workspaceRules === 'object' && !Array.isArray(workspaceRules)) {
+    let bestLen = -1
+    let bestRule = null
+    for (const [rawKey, rawRule] of Object.entries(workspaceRules)) {
+      if (typeof rawRule !== 'string' || !WORKSPACE_RULE_VALUES.includes(rawRule)) continue
+      const key = normalizeWorkspacePath(rawKey, platform)
+      if (!key) continue
+      if (workspacePrefixMatches(normPath, key) && key.length > bestLen) {
+        bestLen = key.length
+        bestRule = rawRule
+      }
+    }
+    if (bestRule !== null) return bestRule
+  }
+
+  if (isWorkspaceMuted(workspacePath, mutedWorkspaces, platform)) return 'muted'
+  return null
+}
+
+// 0.8.0: 将工作区规则应用到门控输入（纯函数）：
+//   - 'muted'         → 抑制，reason='muted'
+//   - 'urgent-only'   → 仅放行 approval / needs-input / error，其余（success/idle）抑制，reason='workspace-urgent-only'
+//   - 'always-notify' → 放行并置 alwaysNotify=true（仅覆盖焦点抑制；绝不覆盖全局 disabled / snooze / quiet hours）
+//   - null / 未知值   → 透传默认行为
+export function applyWorkspaceRuleToGate({ rule, kind, alwaysNotify } = {}) {
+  const baseAlways = Boolean(alwaysNotify)
+  if (rule === 'muted') {
+    return { suppress: true, reason: 'muted', alwaysNotify: baseAlways }
+  }
+  if (rule === 'urgent-only') {
+    if (kind === 'approval' || kind === 'needs-input' || kind === 'error') {
+      return { suppress: false, reason: null, alwaysNotify: baseAlways }
+    }
+    return { suppress: true, reason: 'workspace-urgent-only', alwaysNotify: baseAlways }
+  }
+  if (rule === 'always-notify') {
+    return { suppress: false, reason: null, alwaysNotify: true }
+  }
+  return { suppress: false, reason: null, alwaysNotify: baseAlways }
 }
 
 // snooze 判定：now < until 即静音；until 非法/过期 → false（fail-open）。

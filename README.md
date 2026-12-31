@@ -11,7 +11,7 @@
 
 **Focus-aware notifications for DeepSeek Harness — quiet when you're watching, actionable when you step away: native WinRT toasts on Windows, native notifications on macOS and Linux, and a universal Web fallback.**
 
-> **Native delivery on every desktop, plus a universal fallback:** Windows 10/11 uses native WinRT toasts, macOS uses `terminal-notifier` / `osascript` fallback (with `afplay`, `say`, `choose file` and Focus DND), Linux uses native Freedesktop D-Bus notifications (with PipeWire/PulseAudio, `spd-say`/`espeak-ng`, `zenity`/`kdialog` and GNOME/dunst/KDE DND), and DSH Web, headless or remote sessions fall back to the standard browser `Notification` API. Compatible with **DSH Desktop 0.3 / 0.4** (`engines.dsh >=0.3.0-rc.1`); no admin rights required, no remote phone push, and **zero network calls by default — outbound HTTPS requests happen only when you explicitly enable and configure a Webhook** (off by default).
+> **Native delivery on every desktop, plus a universal fallback:** Windows 10/11 uses native WinRT toasts, macOS uses `terminal-notifier` / `osascript` fallback (with `afplay`, `say`, `choose file` and Focus DND), Linux uses native Freedesktop D-Bus notifications (with PipeWire/PulseAudio, `spd-say`/`espeak-ng`, `zenity`/`kdialog` and GNOME/dunst/KDE DND), and DSH Web, headless or remote sessions fall back to the standard browser `Notification` API. Compatible with **DSH Desktop 0.3 / 0.4** (`engines.dsh >=0.3.0-rc.1`); no admin rights required, optional opt-in metadata-only away Webhook, and **zero network calls by default — outbound HTTPS requests happen only when you explicitly enable and configure a Webhook** (off by default).
 
 [English](#english) | [简体中文](#简体中文) | [繁體中文](https://github.com/chaot363/dsh-notification-focus/blob/main/README.zh-TW.md) | [日本語](https://github.com/chaot363/dsh-notification-focus/blob/main/README.ja.md) | [한국어](https://github.com/chaot363/dsh-notification-focus/blob/main/README.ko.md) | [Русский](https://github.com/chaot363/dsh-notification-focus/blob/main/README.ru.md)
 
@@ -88,7 +88,7 @@ Focus-aware cross-platform notifications for DSH Desktop across Windows, macOS, 
 
 - No administrator rights required, **zero network calls by default; outbound HTTPS requests happen only when you explicitly enable and configure a Webhook**, zero npm dependencies. When a DSH notification identity already exists, it is reused; if the plugin has to self-register, it writes only to `HKCU` (plus a Start Menu shortcut and an install marker). Set `DSH_NOTIFICATION_NO_AUTOREG=1` to turn identity auto-registration off.
 - If the Windows global notification switch is off, it is turned on automatically once, only on a first install that has never delivered successfully and has not auto-fixed before; after that the settings page only offers a button.
-- The only default `fetch` targets DSH's own local plugin routes (same origin). The single opt-in exception is the **away-from-desk metadata-only Webhook** — OFF by default: 8 templates (`Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`), 3 triggers (`away`, `urgent`, `always`), single-source public-HTTPS + SSRF validation (`webhook-contract.js`, `redirect: 'error'`), bounded retries with backoff (including `Retry-After`), `dropped` observability (queue-full / cleared recorded in History and telemetry), optional safe custom headers (up to 8, forbidden/hop-by-hop names rejected) and an optional custom JSON template for the `generic` template, non-sensitive telemetry counters, masked URL input, a **Test Webhook** button, and it **never sends raw chat/model text**. All five sensitive/custom fields — **`webhookUrl`, `webhookEnabled`, `webhookSecret`, `webhookCustomHeaders`, `webhookCustomTemplate`** — are automatically stripped from **Config Backups/Exports/Imports and Diagnostic Reports**.
+- The only default `fetch` targets DSH's own local plugin routes (same origin). The single opt-in exception is the **away-from-desk metadata-only Webhook** — OFF by default: 8 templates (`Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`), 3 triggers (`away`, `urgent`, `always`), single-source public-HTTPS + SSRF validation (`webhook-contract.js`, `redirect: 'error'`), bounded retries with backoff (including `Retry-After`), `dropped` observability (queue-full / cleared recorded in History and telemetry), optional safe custom headers (up to 8, forbidden/hop-by-hop names rejected) and an optional custom JSON template for the `generic` template, non-sensitive telemetry counters, masked URL input, and a **Test Webhook** button. It sends **only redacted structural metadata** — event type, session title, turn duration/tool counts, and timestamp — and **never sends AI reply text, chat content, approval command previews, or raw error messages**; common token/secret patterns are automatically masked as `***` before sending. All five sensitive/custom fields — **`webhookUrl`, `webhookEnabled`, `webhookSecret`, `webhookCustomHeaders`, `webhookCustomTemplate`** (URL, switch, signing secret, custom headers and custom JSON template) — are automatically stripped from **Config Backups/Exports/Imports and Diagnostic Reports**.
 - Local state lives in the platform state folder (`%LOCALAPPDATA%\dsh-notification` on Windows, `~/Library/Application Support/dsh-notification` on macOS, `${XDG_CONFIG_HOME:-~/.config}/dsh-notification` on Linux) for settings and the install marker; History lives in the same folder on Windows, and under `$XDG_DATA_HOME/dsh-notification/` (`~/.local/share/dsh-notification/`) on macOS and Linux. Delivery scripts and logs stay under the temp directory. Windows registry writes are `HKCU` only; macOS and Linux use no registry.
 - One-click health check in settings, a **guided `#3`/`#4` troubleshooting card** with a one-click **scrubbed diagnostic report copy** button (auto-strips Windows and POSIX user paths such as `/Users/<name>` and `/home/<name>`, `errorTail`, notification bodies, session ids and all Webhook credentials/headers/templates), plus the bundled `diagnose.ps1` for manual Windows evidence collection.
 
@@ -104,6 +104,17 @@ Focus-aware cross-platform notifications for DSH Desktop across Windows, macOS, 
 - **Native macOS delivery:** `terminal-notifier` with `osascript` fallback, `afplay` audio with volume, `say` speech, `choose file` picker, fail-open Focus DND probing and automatic headless Web fallback.
 - **Linux TTS & native picker:** `spd-say` / `espeak-ng` / `espeak` speech and `zenity` / `kdialog` audio picker, alongside Freedesktop D-Bus delivery and fail-open DND.
 - **Explicit delivery channel:** set `DSH_NOTIFICATION_CHANNEL` to `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web` (see the environment variables reference below).
+
+**0.7.4 highlights**
+
+- **Multi-Webhook routing (up to 4 targets):** configure up to 4 independent metadata-only HTTPS targets (`webhookTargets`) with per-target template, trigger, event-kind filter, quiet policy, rich card toggle, write-only HMAC-SHA256 signing secret, and custom headers — strictly redacted from backups and diagnostics, never sending raw chat or command text.
+- **Burst digest coalescing (`digestWindowSec`):** optional `0` (off) or `5..60`s window that merges rapid completion/error/idle bursts into a single summary notification while enforcing a hard bypass so `approval` and `needs-input` alerts are never delayed.
+- **Windows & Linux automatic toast cleanup (`autoDismissToasts`):** automatically clears stale desktop toasts when an approval is decided or when focus returns (Windows pure-ASCII `dismiss-toast.ps1`, Linux D-Bus `CloseNotification`; macOS continues to use native notifications + TTS + Webhook without in-toast approval actions or auto-dismiss).
+- **Local 7-day insights, sanitized Markdown export & per-workspace priority rules:** local 7-day KPI strip (`GET /history/insights?days=7`, including median approval response time, zero external telemetry), filtered Markdown export (`GET /history/export?format=md`), per-workspace `muted` / `urgent-only` / `always-notify` rules (`workspaceRules`, strictly local-only), plus modular `src/client/**` bundling and 5-module `routes/*.js` architecture.
+- **DSH 0.4.x native support & security hardening:** native `settings.section.icon` bell SVG in the DSH Settings sidebar (safe `0.3.x` fallback), owner-only route authorization (`403` for non-owner Remote/LiveShare peers), `uiSession:sessionStatus` presence badge, `ja`/`ru` built-in locale compatibility, CUA passive `user-questions/request` observer, `approval/policy: 'never'` guard, schedule background exclusion, write-only `webhookSecret` (`hasWebhookSecret`), DNS-checked Webhook SSRF protection, and expanded secret redaction across logs, `toast-text.js`, `health.js`, and `diagnose.ps1`.
+- **Smart reminder & focus controls:** pending repeat nudge (`repeatPendingSec`, cap 3 repeats, auto-cancels on decision/reply/focus return, optional single metadata-only away Webhook escalation), weekday quiet schedule (`quietDays` with midnight-crossing anchoring) plus in-settings **Quick Snooze** (`15m/30m/1h/2h`) inside **Quiet & Rules**, persistent workspace-level mute (`mutedWorkspaces`, cap 50, offline workspace management, local-only), per-type test notification (`success`, read-only `approval` demo, `needs-input`, `error`, `idle`), live TTS voice & rate audition across Windows/macOS/Linux, and live non-sensitive Webhook telemetry strip (`Sent/Failed/Dropped/Retries`) in Settings.
+- **Webhook v2 rich cards & payload controls:** metadata-only rich cards (`payloadFormat: 'card'` for Feishu / DingTalk / WeCom / Discord / Slack), per-event-kind filter (`webhookKinds`), independent quiet-hours policy (`webhookQuietPolicy`), preserve-stored custom header patching, live `generic` JSON template preview, per-retry HMAC signing, and deadlock-free cancellation.
+- **Tri-platform reliability & UI polish:** macOS Apple Silicon Homebrew path resolution + `osascript` auto-fallback & Sonoma/Sequoia TCC handling; Linux `DBUS_SESSION_BUS_ADDRESS` injection, `WIN_TO_LINUX_SOUND` mapping, `xdg-open dsh://open`, desktop-ordered DND & `TTS_VOICE`; Windows `play-file.ps1` `#`/`%` URI fix, `-Volume 0` fast-exit, `preview-sound.ps1 -Volume`, Win11 Issue #5 regfix stop, instant focus `/navigate` poll; real React `SettingsErrorBoundary`, single-flight config write coordinator, filtered History v2 export, smooth numeric inputs, and full 6-language symmetry (306 host + 612 client keys via native `i18n-packs.js`).
 
 **0.7.3 highlights**
 
@@ -141,7 +152,7 @@ Requirements: **DSH Desktop 0.3 / 0.4** (`>=0.3.0-rc.1`; 0.2.x is not supported 
 **Quick CLI Install:**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.3
+dsh.cmd plugin add dsh-notification-focus@0.7.4
 ```
 
 **Or install from the DSH UI:**
@@ -149,7 +160,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.3
 1. In DSH, open **Plugins → Add plugin** and enter:
 
 ```
-dsh-notification-focus@0.7.3
+dsh-notification-focus@0.7.4
 ```
 
 > Pin the version. DSH bundles pnpm with a 24-hour minimum release age, so a bare package name can resolve to an older release right after an update. Check the version on the plugin page after installing.
@@ -172,7 +183,7 @@ Settings and the install marker live in the platform state folder (`%LOCALAPPDAT
 | **Argument-bound approval actions** | Yes, opt-in — single-use 120-second token bound to the actual tool call and arguments; never calls `ctx.approval.decide/request` | In-app card is authoritative; no token replay surface in Windows notification records | No direct access to DSH's approval pipeline |
 | **TTS + custom sounds + 6 UI languages** | Yes — 8 built-in Windows sounds + silent, **8 local audio formats** (`.wav`, `.mp3`, `.m4a`, `.wma`, `.aac`, `.flac`, `.ogg`, `.opus`; ≤ 25 MB; `.ogg`/`.opus` playback on Windows depends on installed system codecs), TTS via Windows SAPI / macOS `say` / Linux `spd-say` or `espeak-ng` with `ttsRate` 0.5×–2.0×, six languages | No built-in TTS/custom-audio/language pack for toasts | Varies; usually browser audio only |
 | **Zero network calls by default** | Yes — outbound HTTPS requests happen only when you explicitly enable and configure the metadata-only away-from-desk Webhook (off by default; 8 templates, single-source public HTTPS + SSRF contract, bounded retries, never sends raw chat/model text); `HKCU`-only writes, no admin required | Yes (local desktop) | Often needs a relay/push service for delivery |
-| **Honest trade-offs** | Windows 10/11 is the flagship WinRT implementation with click-to-jump; macOS uses native `terminal-notifier` / `osascript` with `afplay` / `say` (built-in `osascript` has no click-to-jump; `terminal-notifier` adds click-to-focus); Linux uses Freedesktop notifications with opt-in D-Bus approval actions; DSH Web and headless sessions fall back to the browser Notification API; DSH Desktop 0.3 / 0.4 (`>=0.3.0-rc.1`); **no remote phone push**; optional opt-in away-from-desk metadata-only Webhook (off by default); Wayland focus-stealing depends on compositor policy | No native Windows toast styling or audio controls | Cross-platform in a browser, but weaker OS integration and privacy boundaries |
+| **Honest trade-offs** | Windows 10/11 is the flagship WinRT implementation with click-to-jump; macOS uses native `terminal-notifier` / `osascript` with `afplay` / `say` (built-in `osascript` has no click-to-jump; `terminal-notifier` adds click-to-focus); Linux uses Freedesktop notifications with opt-in D-Bus approval actions; DSH Web and headless sessions fall back to the browser Notification API; DSH Desktop 0.3 / 0.4 (`>=0.3.0-rc.1`); optional opt-in away-from-desk metadata-only Webhook (off by default); Wayland focus-stealing depends on compositor policy | No native Windows toast styling or audio controls | Cross-platform in a browser, but weaker OS integration and privacy boundaries |
 
 ### DSH Desktop version compatibility
 
@@ -192,16 +203,16 @@ Settings and the install marker live in the platform state folder (`%LOCALAPPDAT
 | Focus & click | Always notify even when focused; click notification to return to DSH (on by default; Windows WinRT click-to-jump; macOS built-in `osascript` has no click-to-jump, optional `terminal-notifier` adds click-to-focus / `-activate`) |
 | Approval actions | Reject / Open in DSH buttons; Approve once (advanced, off by default); Linux L8 opt-in D-Bus approval actions (off by default, gated on daemon `actions` capability); approval wait 0–60 seconds |
 | Idle reminder | On/off and wait time (1–86400 seconds) |
-| Timing | Quiet hours; minimum turn duration filter (`minDurationSec`, quick pills `0s / 10s / 30s`, completion-only) |
+| Timing | Weekday quiet hours (`quietDays` + midnight-crossing); in-settings **Quick Snooze** (`15m/30m/1h/2h`); pending repeat nudge (`repeatPendingSec`, cap 3); minimum turn duration filter (`minDurationSec`, quick pills `0s / 10s / 30s`, completion-only) |
 | Subagent error alerts | Optional DSH 0.4+ subagent error alerts (silent on normal subagent completions) |
-| Away Webhook | OFF by default; metadata-only; 8 templates; 3 triggers (`away` / `urgent` / `always`); single-source public HTTPS + SSRF contract (`redirect: 'error'`); bounded retry/backoff with `dropped` observability; optional safe custom headers (up to 8) and custom JSON template for `generic`; non-sensitive telemetry counters; masked URL input; **Test Webhook**; never sends raw chat/model text |
-| Config & backup | Portable JSON Config Export & Import (strips volatile snooze state and all 5 Webhook sensitive/custom fields: `webhookUrl`, `webhookEnabled`, `webhookSecret`, `webhookCustomHeaders`, `webhookCustomTemplate`) |
-| Voice & sounds | TTS on/off, voice selection (`speak.ps1` / `say` / `spd-say` / `espeak-ng`) and speech rate `ttsRate` **0.5×–2.0×**; custom audio picker (`Browse…` / `choose file` / `zenity` / `kdialog`) with 8 formats; volume slider `0–100%` with instant preview; mute voice/custom sounds under system DND |
+| Away Webhook | OFF by default; metadata-only; 8 templates; 3 triggers (`away` / `urgent` / `always`); single-source public HTTPS + DNS-checked SSRF contract (`redirect: 'error'`); bounded retry/backoff with `dropped` observability; optional safe custom headers (up to 8) and custom JSON template for `generic` with live preview; live non-sensitive telemetry strip (`Sent/Failed/Dropped/Retries`) in Settings; write-only signing secret (`hasWebhookSecret`); masked URL input; **Test Webhook**; plain-text or rich-card payloads (rich cards apply to Feishu / DingTalk / WeCom / Discord / Slack and stay metadata-only); per-event-kind filter (`success` / `approval` / `needs-input` / `error` / `idle`); independent quiet-hours policy (`follow-local` / `allow-urgent` / `allow-all` / `block-all`); sends only redacted structural metadata (event type, session title, duration/tool digest, timestamp) — never AI reply text, chat content, approval command previews, or raw error messages; common token/secret patterns masked as `***`; URL, signing secret, custom headers, and custom template excluded from Config Export and diagnostic reports |
+| Config & backup | Portable JSON Config Export & Import (strips volatile snooze state, `mutedWorkspaces`, and all 5 Webhook sensitive/custom fields: `webhookUrl`, `webhookEnabled`, `webhookSecret`, `webhookCustomHeaders`, `webhookCustomTemplate`) |
+| Voice & sounds | TTS on/off, voice selection (`speak.ps1` / `say` / `spd-say` / `espeak-ng`), speech rate `ttsRate` **0.5×–2.0×**, and live TTS voice & rate audition; custom audio picker (`Browse…` / `choose file` / `zenity` / `kdialog`) with 8 formats; volume slider `0–100%` with instant preview; mute voice/custom sounds under system DND |
 | macOS sounds | 14 native macOS system sounds, `say -v` voices and instant preview |
 | Delivery & feedback | Delivery channel (`DSH_NOTIFICATION_CHANNEL`, incl. `macos-native`); unfocused tab-title markers; App Badge; delivery failure status chip |
-| History | Record notifications on/off; History v2 with stable IDs; total count; 1-click Copy; filter by type/session/Webhook result; `result` and `dropped` badges; refresh; per-entry delete; sanitized export; search; clear |
-| Diagnostics | One-click health check; guided `#3`/`#4` troubleshooting card with **copy scrubbed diagnostic report** (auto-strips personal paths, `errorTail`, and all Webhook credentials/headers/templates) |
-| Sessions | Mute list grouped by workspace, search, per-session/group mute, rename current session |
+| History | Record notifications on/off; History v2 with stable IDs; total count; 1-click Copy; filter by type/session/Webhook result; `result` and `dropped` badges; refresh; per-entry delete; filtered sanitized export; search; clear |
+| Diagnostics | Per-type test notification (`success`, read-only `approval` demo, `needs-input`, `error`, `idle`); one-click health check; guided `#3`/`#4` troubleshooting card with **copy scrubbed diagnostic report** (auto-strips personal paths, `errorTail`, `mutedWorkspaces`, and all Webhook credentials/headers/templates) |
+| Sessions | Mute list grouped by workspace, search, per-session/group mute, persistent workspace-level mute (`mutedWorkspaces`, cap 50, offline management, local-only), rename current session |
 | Language | Auto (follow DSH) or one of the six languages |
 
 ### Privacy and diagnostics
@@ -210,7 +221,7 @@ Settings and the install marker live in the platform state folder (`%LOCALAPPDAT
 - The Approve once token lives with the notification in Windows' notification records; a process with equal rights under the same account could read and replay it within 120 seconds. That is why it is off by default, and why important approvals are still best confirmed in the DSH card.
 - Reusing the DSH identity means notifications are sent as **DeepSeek Harness**, sharing its system limit and its "clear all" with DSH's own notifications. The plugin never borrows another app's identity.
 - Diagnostic export and the guided troubleshooting card's one-click **copy scrubbed diagnostic report** contain notification status, probe results and recent errors only — no notification bodies, no session ids, no network requests; Windows and POSIX user paths (`/Users/<name>`, `/home/<name>`) and `errorTail` are scrubbed, and all 5 Webhook sensitive/custom fields (`webhookUrl`, `webhookEnabled`, `webhookSecret`, `webhookCustomHeaders`, `webhookCustomTemplate`) are automatically stripped from diagnostics and Config Backups/Exports/Imports (the report only shows non-sensitive flags such as `signed=yes`, `customHeaders=N`, `customTemplate=yes`).
-- **Zero network calls by default; outbound HTTPS requests happen only when you explicitly enable and configure a Webhook.** If you do enable the optional away-from-desk Webhook, only metadata leaves your machine: it uses 8 templates (`Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`) and 3 triggers (`away`, `urgent`, `always`), enforces the single-source public HTTPS + SSRF contract (`redirect: 'error'`), bounds retries/backoff, masks the URL input, and **never sends raw chat/model text**.
+- **Zero network calls by default; outbound HTTPS requests happen only when you explicitly enable and configure a Webhook.** If you enable the optional away-from-desk Webhook (8 templates: `Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`; 3 triggers: `away`, `urgent`, `always`; single-source public HTTPS + SSRF contract with `redirect: 'error'`; bounded retries/backoff; plain-text or rich-card payloads that stay metadata-only; per-event-kind filtering; independent quiet-hours policy), it sends **only redacted structural metadata** — event type, session title, turn duration/tool counts, and timestamp — and **never sends AI reply text, chat content, approval command previews, or raw error messages**, masking common token/secret patterns as `***` before sending; Webhook URLs, signing secrets, custom headers, and custom JSON templates are excluded from Config Export and diagnostic bundles.
 
 ### Known platform limitations & FAQ
 
@@ -314,7 +325,7 @@ MIT (see the bundled `LICENSE`). Third-party licenses are in `THIRD_PARTY_NOTICE
 
 *展示图卡片用于说明插件真实能力（并非系统原始截图）。*
 
-> **每个桌面平台都有原生投递，并保留通用回退：** Windows 10/11 使用原生 WinRT toast；macOS 使用 `terminal-notifier` / `osascript` 回退（配合 `afplay`、`say`、`choose file` 与专注模式免打扰探测）；Linux 使用原生 Freedesktop D-Bus 通知（PipeWire/PulseAudio、`spd-say` / `espeak-ng`、`zenity` / `kdialog`、GNOME / dunst / KDE 免打扰）；DSH Web、无桌面或远程会话自动回退为标准浏览器 `Notification` API。兼容 **DSH Desktop 0.3 / 0.4**（`engines.dsh >=0.3.0-rc.1`）；无需管理员权限，不含远端手机推送；**默认零对外网络请求 —— 只有在你显式启用并配置 Webhook 时才会发出公网 HTTPS 请求**（默认关闭）。
+> **每个桌面平台都有原生投递，并保留通用回退：** Windows 10/11 使用原生 WinRT toast；macOS 使用 `terminal-notifier` / `osascript` 回退（配合 `afplay`、`say`、`choose file` 与专注模式免打扰探测）；Linux 使用原生 Freedesktop D-Bus 通知（PipeWire/PulseAudio、`spd-say` / `espeak-ng`、`zenity` / `kdialog`、GNOME / dunst / KDE 免打扰）；DSH Web、无桌面或远程会话自动回退为标准浏览器 `Notification` API。兼容 **DSH Desktop 0.3 / 0.4**（`engines.dsh >=0.3.0-rc.1`）；无需管理员权限，支持可选的离席元数据 Webhook；**默认零对外网络请求 —— 只有在你显式启用并配置 Webhook 时才会发出公网 HTTPS 请求**（默认关闭）。
 
 ### 平台支持矩阵
 
@@ -369,7 +380,7 @@ MIT (see the bundled `LICENSE`). Third-party licenses are in `THIRD_PARTY_NOTICE
 
 - 不需要管理员权限，**默认零对外网络请求；只有在你显式启用并配置 Webhook 时才会发出公网 HTTPS 请求**，零 npm 运行时依赖。机器上已有 DSH 通知身份时直接复用；需要本插件自行注册时只写 `HKCU`（外加开始菜单快捷方式与安装标记）。可用环境变量 `DSH_NOTIFICATION_NO_AUTOREG=1` 关闭身份自动注册。
 - 若 Windows 全局通知总开关是关的，只会在“从未成功投递过、且本次安装尚未自动开过”的首次安装时自动打开一次；之后设置页只提供按钮。
-- 默认唯一的 `fetch` 指向 DSH 自己的本地插件路由（同源）。唯一的显式可选例外是**离席元数据 Webhook**（默认关闭）：支持 8 种模板（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`）、3 种触发条件（`away`、`urgent`、`always`）、单源公网 HTTPS + SSRF 校验（`webhook-contract.js`、`redirect: 'error'`）、有界重试与退避（含 `Retry-After`）、`dropped` 可观测性（队列满/被清理会记录到历史与遥测）、可选安全自定义请求头（最多 8 个，拒绝禁用/逐跳头）与仅用于 `generic` 模板的自定义 JSON 模板、非敏感遥测计数器、URL 输入掩码显示、**测试 Webhook** 按钮，且**绝不发送原始对话/模型正文**。全部 5 个敏感/自定义字段 —— **`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`** —— 都会在**配置备份/导出/导入与诊断报告**中自动剥离。
+- 默认唯一的 `fetch` 指向 DSH 自己的本地插件路由（同源）。唯一的显式可选例外是**离席元数据 Webhook**（默认关闭）：支持 8 种模板（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`）、3 种触发条件（`away`、`urgent`、`always`）、单源公网 HTTPS + SSRF 校验（`webhook-contract.js`、`redirect: 'error'`）、有界重试与退避（含 `Retry-After`）、`dropped` 可观测性（队列满/被清理会记录到历史与遥测）、可选安全自定义请求头（最多 8 个，拒绝禁用/逐跳头）与仅用于 `generic` 模板的自定义 JSON 模板、非敏感遥测计数器、URL 输入掩码显示与**测试 Webhook** 按钮。它**只发送脱敏后的结构元数据**——事件类型、会话标题、回合耗时/工具计数与时间戳——且**绝不发送 AI 回复正文、聊天内容、审批命令预览或原始报错信息**；常见令牌/密钥模式会在发送前自动掩码为 `***`。全部 5 个敏感/自定义字段 —— **`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`**（地址、开关、加签密钥、自定义请求头与自定义 JSON 模板）—— 都会在**配置备份/导出/导入与诊断报告**中自动剥离。
 - 设置与安装标记存放在平台状态目录（Windows `%LOCALAPPDATA%\dsh-notification`、macOS `~/Library/Application Support/dsh-notification`、Linux `${XDG_CONFIG_HOME:-~/.config}/dsh-notification`）；历史在 Windows 同目录，在 macOS/Linux 位于 `$XDG_DATA_HOME/dsh-notification/`（默认 `~/.local/share/dsh-notification/`）。投递脚本与日志只落在临时目录。Windows 注册表只写 `HKCU`；macOS 与 Linux 不写注册表。
 - 设置页一键健康检查，以及面向 `#3`/`#4` 的**引导式排查卡片**和一键**复制脱敏诊断报告**按钮（自动移除 Windows/POSIX 个人路径如 `/Users/<name>`、`/home/<name>`、`errorTail`、通知正文、会话 id 与全部 Webhook 凭据/请求头/模板）；随包附带 `diagnose.ps1` 可手动取证。
 
@@ -385,6 +396,17 @@ MIT (see the bundled `LICENSE`). Third-party licenses are in `THIRD_PARTY_NOTICE
 - **macOS 原生投递：** `terminal-notifier` 优先、`osascript` 回退，`afplay` 音频与音量、`say` 语音、`choose file` 选择器、fail-open 专注模式免打扰探测，无桌面时自动回退为 Web 通知。
 - **Linux 语音与原生选择器：** `spd-say` / `espeak-ng` / `espeak` 语音播报与 `zenity` / `kdialog` 音频选择器，配合 Freedesktop D-Bus 通知与 fail-open 免打扰探测。
 - **显式投递通道：** 可通过 `DSH_NOTIFICATION_CHANNEL` 指定 `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`（见下方环境变量参考）。
+
+**0.7.4 亮点**
+
+- **多路元数据 Webhook（最多 4 目标）：** 支持同时配置最多 4 个独立 HTTPS Webhook 目标（`webhookTargets`），各自拥有模板、触发时机、事件类型筛选、静音策略、富卡片开关、只写 HMAC-SHA256 加签密钥与自定义请求头；配置备份与诊断严格剥离凭据，绝不发送原始对话或命令文本。
+- **突发通知聚合（`digestWindowSec`）：** 可选 `0`（关闭）或 `5..60` 秒窗口，将短时间密集的完成/出错/空闲事件合并为单条摘要，同时对审批（`approval`）与等待回答（`needs-input`）强制直通绝不延迟。
+- **Windows / Linux 自动清理旧通知（`autoDismissToasts`）：** 审批已处理或回到会话焦点时自动清除过期桌面通知（Windows 经纯 ASCII `dismiss-toast.ps1`，Linux 经 D-Bus `CloseNotification`；macOS 提供原生通知 + TTS + Webhook，不提供通知内审批按钮或自动清理）。
+- **本地 7 天洞察、脱敏 Markdown 导出与工作区优先级规则：** 本地 7 天 KPI 统计条（`GET /history/insights?days=7`，含审批中位响应耗时，零外部遥测）、筛选后 Markdown 导出（`GET /history/export?format=md`）、按工作区设置 `muted` / `urgent-only` / `always-notify` 规则（`workspaceRules`，仅存本地），以及模块化 `src/client/**` 构建与 5 模块 `routes/*.js` 架构。
+- **DSH 0.4.x 原生支持与安全加固：** 侧边栏原生 `settings.section.icon` 铃铛图标（`0.3.x` 安全回退）、仅限拥有者的路由鉴权（非 owner 远程/LiveShare 访问返回 `403`）、`uiSession:sessionStatus` 在席状态徽章、`ja`/`ru` 内置语言兼容、CUA 被动 `user-questions/request` 观察、`approval/policy: 'never'` 守卫、定时任务后台排除、只写 `webhookSecret`（`hasWebhookSecret`）、带 DNS 校验的 Webhook SSRF 防护，以及跨日志、`toast-text.js`、`health.js` 与 `diagnose.ps1` 的脱敏加固。
+- **智能提醒与专注控制：** 未处理审批/输入等待的重复提醒（`repeatPendingSec`，最多 3 次，处理/回复/回到焦点自动取消，并可触发单次仅元数据离席 Webhook 升级）；按星期静音日程（`quietDays`，支持跨午夜）与「静默与规则」内的**快速稍后提醒**（`15m/30m/1h/2h`）；持久化工作区级静音（`mutedWorkspaces`，上限 50，支持离线管理，仅存本地不导出）；按类型发送测试通知（`success`、只读 `approval` 演示、`needs-input`、`error`、`idle`）；Windows/macOS/Linux 实时 TTS 语音与语速试听；设置页内实时非敏感 Webhook 遥测条（`Sent/Failed/Dropped/Retries`）。
+- **Webhook v2 富卡片与载荷控制：** 仅元数据富卡片（`payloadFormat: 'card'`，适配飞书 / 钉钉 / 企业微信 / Discord / Slack）、按事件类型过滤（`webhookKinds`）、独立静音时段策略（`webhookQuietPolicy`）、保留已存自定义请求头补丁、`generic` JSON 模板实时预览、每次重试重新 HMAC 加签与无死锁取消。
+- **三端可靠性与界面打磨：** macOS Apple Silicon Homebrew 路径解析 + `osascript` 自动回退与 Sonoma/Sequoia TCC 适配；Linux `DBUS_SESSION_BUS_ADDRESS` 注入、`WIN_TO_LINUX_SOUND` 映射、`xdg-open dsh://open`、按桌面排序的免打扰与 `TTS_VOICE`；Windows `play-file.ps1` `#`/`%` URI 修复、`-Volume 0` 快速退出、`preview-sound.ps1 -Volume`、Win11 Issue #5 注册表修复防循环与即时焦点 `/navigate` 轮询；真正的 React `SettingsErrorBoundary`、单飞配置写入协调器、筛选后 History v2 导出、平滑数值输入，以及完整 6 语对称（原生 `i18n-packs.js`，Host 306 键 + Client 612 键）。
 
 **0.7.3 亮点**
 
@@ -406,7 +428,7 @@ MIT (see the bundled `LICENSE`). Third-party licenses are in `THIRD_PARTY_NOTICE
 
 **0.7.1 亮点**
 
-- **四分区设置页：** **通用与提醒（General & Alerts）**、**音频与语音（Audio & Voice）**、**静默与规则（Quiet & Rules）**、**历史与备份（History & Backup）**，浅色/深色表面层次更精致。
+- **四分区设置页：** **常规与提醒（General & Alerts）**、**音频与语音（Audio & Voice）**、**静默与规则（Quiet & Rules）**、**历史与备份（History & Backup）**，浅色/深色表面层次更精致。
 - **最短轮次时长过滤：** `minDurationSec`，快捷选项 `0s / 10s / 30s`，仅作用于完成通知。
 - **可移植 JSON 配置导出与导入：** 自动剥离易变的稍后提醒（snooze）状态与敏感 `webhookUrl` / `webhookEnabled` 字段。
 - **离席元数据 Webhook（默认关闭）：** 8 种模板（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`）、3 种触发条件（`away`、`urgent`、`always`）、严格公网 HTTPS + SSRF 防护（`redirect: 'error'`）、URL 输入掩码显示、**测试 Webhook** 按钮，**绝不发送原始对话/模型正文**；`webhookUrl` / `webhookEnabled` 会在配置导出与诊断报告中自动剥离。
@@ -422,7 +444,7 @@ MIT (see the bundled `LICENSE`). Third-party licenses are in `THIRD_PARTY_NOTICE
 **命令行快速安装：**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.3
+dsh.cmd plugin add dsh-notification-focus@0.7.4
 ```
 
 **或在 DSH 界面安装：**
@@ -430,7 +452,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.3
 1. 在 DSH 打开 **插件 → 添加插件**，输入：
 
 ```
-dsh-notification-focus@0.7.3
+dsh-notification-focus@0.7.4
 ```
 
 > 请带上版本号。DSH 内置的 pnpm 有 24 小时最短发布年龄限制，刚发版后只写包名可能解析到旧版本。装完在插件页确认版本号。
@@ -453,7 +475,7 @@ dsh-notification-focus@0.7.3
 | **参数绑定的审批操作** | 是（可选开启）—— 最多 120 秒一次性令牌，绑定真实工具调用及参数；不调用 `ctx.approval.decide/request` | 应用内卡片为权威流程，不向 Windows 通知记录暴露令牌 | 无法直接接入 DSH 审批流水线 |
 | **语音 + 自定义音效 + 六语界面** | 是 —— 8 种 Windows 内置提示音加静音、**8 种本地音频格式**（`.wav`、`.mp3`、`.m4a`、`.wma`、`.aac`、`.flac`、`.ogg`、`.opus`，≤ 25 MB；Windows 上 `.ogg`/`.opus` 播放取决于系统已装编解码器）、可选朗读语音与语速 `ttsRate` 0.5×–2.0×（Windows SAPI / macOS `say` / Linux `spd-say` 或 `espeak-ng`）、六语 | 通知不含内置 TTS/自定义音效/多语言包 | 各异；一般只有浏览器音频 |
 | **默认零外部联网** | 默认是 —— 只有显式启用并配置 Webhook 时才会发出公网 HTTPS 请求；可选「离席元数据 Webhook」默认关闭（8 种模板、单源公网 HTTPS + SSRF 契约、有界重试、绝不发送原始对话/模型正文）；仅写 `HKCU`，无需管理员 | 是（纯本地桌面） | 常需中继/推送服务才能送达 |
-| **诚实的取舍** | Windows 10/11 为旗舰 WinRT 实现（支持点击回跳）；macOS 使用原生 `terminal-notifier` / `osascript` 配合 `afplay` / `say`（内置 `osascript` 不支持点击回跳，`terminal-notifier` 提供点击聚焦）；Linux 使用 Freedesktop 通知与可选 D-Bus 审批动作；DSH Web 与无桌面会话回退为浏览器 Notification API；需 DSH Desktop 0.3 / 0.4（`>=0.3.0-rc.1`）；**无远程手机推送**；可选离席元数据 Webhook（默认关闭）；Wayland 焦点抢占取决于合成器策略 | 无原生 Windows toast 样式或音频控制 | 浏览器内跨平台，但系统集成与隐私边界较弱 |
+| **诚实的取舍** | Windows 10/11 为旗舰 WinRT 实现（支持点击回跳）；macOS 使用原生 `terminal-notifier` / `osascript` 配合 `afplay` / `say`（内置 `osascript` 不支持点击回跳，`terminal-notifier` 提供点击聚焦）；Linux 使用 Freedesktop 通知与可选 D-Bus 审批动作；DSH Web 与无桌面会话回退为浏览器 Notification API；需 DSH Desktop 0.3 / 0.4（`>=0.3.0-rc.1`）；可选离席元数据 Webhook（默认关闭）；Wayland 焦点抢占取决于合成器策略 | 无原生 Windows toast 样式或音频控制 | 浏览器内跨平台，但系统集成与隐私边界较弱 |
 
 ### DSH Desktop 版本兼容表
 
@@ -467,22 +489,22 @@ dsh-notification-focus@0.7.3
 
 | 区域 | 可以改什么 |
 |---|---|
-| 布局 | 四分区标签页：**通用与提醒**、**音频与语音**、**静默与规则**、**历史与备份**（浅色/深色表面层次更精致） |
+| 布局 | 四分区标签页：**常规与提醒**、**音频与语音**、**静默与规则**、**历史与备份**（浅色/深色表面层次更精致） |
 | 快速预设 | 标准 / 始终通知 / 仅审批；高级设置可折叠 |
 | 通知类型 | 总开关；任务完成 / 需要批准 / 等你回答 / 出错 各自开关；每类音效（8 种内置提示音加静音，共 9 项，或自己的文件） |
 | 焦点与点击 | 在场也提醒；点通知回到 DSH（默认开启；Windows WinRT 支持点击回跳；macOS 内置 `osascript` 不支持点击回跳，可选 `terminal-notifier` 提供点击聚焦 / `-activate`） |
 | 审批操作 | 拒绝 / 去 DSH 确认按钮；批准一次（高级，默认关闭）；Linux L8 可选 D-Bus 审批动作（默认关闭，需守护进程 `actions` 能力）；审批等待 0–60 秒 |
 | 空闲提醒 | 开关与等待时间（1–86400 秒） |
-| 时间 | 静音时段；最短轮次时长过滤（`minDurationSec`，快捷选项 `0s / 10s / 30s`，仅作用于完成通知） |
+| 时间 | 按星期静音时段（`quietDays`，支持跨午夜）；设置页**快速稍后提醒**（`15m/30m/1h/2h`）；未处理重复提醒（`repeatPendingSec`，最多 3 次）；最短轮次时长过滤（`minDurationSec`，快捷选项 `0s / 10s / 30s`，仅作用于完成通知） |
 | 子代理出错提醒 | 可选的 DSH 0.4+ 子代理出错提醒（正常完成保持安静） |
-| 离席 Webhook | 默认关闭；仅元数据；8 种模板；3 种触发条件（`away` / `urgent` / `always`）；单源公网 HTTPS + SSRF 契约（`redirect: 'error'`）；有界重试/退避与 `dropped` 可观测性；可选安全自定义请求头（最多 8 个）与仅限 `generic` 的自定义 JSON 模板；非敏感遥测计数器；URL 输入掩码；**测试 Webhook**；绝不发送原始对话/模型正文 |
-| 配置与备份 | 可移植 JSON 配置导出与导入（剥离易变的稍后提醒状态与全部 5 个 Webhook 敏感/自定义字段：`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`） |
-| 语音与音效 | 语音播报开关、朗读语音（`speak.ps1` / `say` / `spd-say` / `espeak-ng`）与语速 `ttsRate` **0.5×–2.0×**；自定义音频选择（`Browse…` / `choose file` / `zenity` / `kdialog`）支持 8 种格式；音量滑块 `0–100%` 与即时试听；系统免打扰时静音语音/自定义音效 |
+| 离席 Webhook | 默认关闭；仅元数据；8 种模板；3 种触发条件（`away` / `urgent` / `always`）；单源公网 HTTPS + DNS 校验 SSRF 契约（`redirect: 'error'`）；有界重试/退避与 `dropped` 可观测性；可选安全自定义请求头（最多 8 个）与仅限 `generic` 的自定义 JSON 模板实时预览；设置页实时非敏感遥测条（`Sent/Failed/Dropped/Retries`）；只写加签密钥（`hasWebhookSecret`）；URL 输入掩码；**测试 Webhook**；支持纯文本或富卡片载荷（卡片适用于 Feishu / DingTalk / WeCom / Discord / Slack，且仅含脱敏元数据）、按事件类型（`success` / `approval` / `needs-input` / `error` / `idle`）筛选与独立静音时段策略（`follow-local` / `allow-urgent` / `allow-all` / `block-all`）；只发送脱敏结构元数据（事件类型、会话标题、耗时/工具摘要、时间戳）——绝不发送 AI 回复正文、聊天内容、审批命令预览或原始报错；常见令牌/密钥模式掩码为 `***`；地址、加签密钥、自定义请求头与自定义模板不写入配置导出或诊断报告 |
+| 配置与备份 | 可移植 JSON 配置导出与导入（剥离易变的稍后提醒状态、`mutedWorkspaces` 与全部 5 个 Webhook 敏感/自定义字段：`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`） |
+| 语音与音效 | 语音播报开关、朗读语音（`speak.ps1` / `say` / `spd-say` / `espeak-ng`）、语速 `ttsRate` **0.5×–2.0×** 与实时语音/语速试听；自定义音频选择（`Browse…` / `choose file` / `zenity` / `kdialog`）支持 8 种格式；音量滑块 `0–100%` 与即时试听；系统免打扰时静音语音/自定义音效 |
 | macOS 音效 | 14 种 macOS 原生系统音效、`say -v` 语音与即时试听 |
 | 投递与反馈 | 投递通道（`DSH_NOTIFICATION_CHANNEL`，含 `macos-native`）；失焦标签页标题标记；App Badge；投递失败状态条 |
-| 历史 | 记录通知开关；History v2 稳定 ID；总数显示；一键复制；按类型/会话/Webhook 结果筛选；`result` 与 `dropped` 徽章；刷新；单条删除；脱敏导出；搜索；清空 |
-| 诊断 | 一键健康检查；`#3`/`#4` 引导式排查卡片与**复制脱敏诊断报告**（自动移除个人路径、`errorTail` 与全部 Webhook 凭据/请求头/模板） |
-| 会话 | 静音列表按工作区分组、搜索、单会话/整组静音、重命名当前会话 |
+| 历史 | 记录通知开关；History v2 稳定 ID；总数显示；一键复制；按类型/会话/Webhook 结果筛选；`result` 与 `dropped` 徽章；刷新；单条删除；按筛选结果脱敏导出；搜索；清空 |
+| 诊断 | 按类型测试通知（`success`、只读 `approval` 演示、`needs-input`、`error`、`idle`）；一键健康检查；`#3`/`#4` 引导式排查卡片与**复制脱敏诊断报告**（自动移除个人路径、`errorTail`、`mutedWorkspaces` 与全部 Webhook 凭据/请求头/模板） |
+| 会话 | 静音列表按工作区分组、搜索、单会话/整组静音、持久化工作区级静音（`mutedWorkspaces`，上限 50，支持离线管理，仅存本地）、重命名当前会话 |
 | 语言 | 自动（跟随 DSH）或六语之一 |
 
 ### 隐私与诊断
@@ -491,7 +513,7 @@ dsh-notification-focus@0.7.3
 - 「批准一次」令牌随通知保存在 Windows 通知记录里；同账号下同等权限的进程在 120 秒内可能读取并重放。所以它默认关闭，重要操作仍建议回 DSH 卡片确认。
 - 复用 DSH 身份意味着通知以 **DeepSeek Harness** 名义发出，与 DSH 自己的通知共用系统条数上限和“清除全部”。插件不会借用其它应用的身份。
 - 导出的诊断与引导式排查卡片的一键**复制脱敏诊断报告**只含通知状态、探针结果和最近报错，不含通知正文、不含会话 id，也不发网络请求；Windows 与 POSIX 个人路径（`/Users/<name>`、`/home/<name>`）与 `errorTail` 全部脱敏，且全部 5 个 Webhook 敏感/自定义字段（`webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate`）都会从诊断与配置备份/导出/导入中自动剥离（报告只显示非敏感标记如 `signed=yes`、`customHeaders=N`、`customTemplate=yes`）。
-- **默认零对外网络请求；只有在你显式启用并配置 Webhook 时才会发出公网 HTTPS 请求。** 若你显式开启可选的离席 Webhook，只有元数据会离开本机：支持 8 种模板（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`）与 3 种触发条件（`away`、`urgent`、`always`），强制单源公网 HTTPS + SSRF 契约（`redirect: 'error'`）、有界重试/退避、URL 输入掩码显示，且**绝不发送原始对话/模型正文**。
+- **默认零对外网络请求；只有在你显式启用并配置 Webhook 时才会发出公网 HTTPS 请求。** 若你显式开启可选的离席 Webhook（8 种模板：`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`；3 种触发：`away`、`urgent`、`always`；单源公网 HTTPS + SSRF 契约与 `redirect: 'error'`；有界重试/退避；仅含元数据的纯文本或富卡片载荷；按事件类型筛选与独立静音时段策略），它**只发送脱敏后的结构元数据**——事件类型、会话标题、回合耗时/工具计数与时间戳——且**绝不发送 AI 回复正文、聊天内容、审批命令预览或原始报错信息**，常见令牌/密钥模式会在发送前自动掩码为 `***`；Webhook 地址、加签密钥、自定义请求头与自定义 JSON 模板不会写入配置导出或诊断报告。
 
 ### 平台已知限制与常见问题
 

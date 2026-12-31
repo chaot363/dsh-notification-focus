@@ -14,7 +14,10 @@
 # falls back to None) exits non-zero with a clear stderr reason. Never silent exit 0.
 #
 # Exit codes: 0 = played or intentionally silent (None), 2 = unknown sound, 3 = playback failed.
-param([Parameter(Mandatory = $true)][string]$Sound)
+param(
+  [Parameter(Mandatory = $true)][string]$Sound,
+  [int]$Volume = 100
+)
 
 function Write-PreviewError([string]$code, [string]$detail) {
   try { [Console]::Error.WriteLine('preview-sound: ' + $code + ': ' + $detail) } catch { }
@@ -32,6 +35,9 @@ if ($allowed -notcontains $Sound) {
   Write-PreviewError 'UNKNOWN_SOUND' ('not in allowed list: ' + $Sound)
   exit 2
 }
+
+$vol = [Math]::Max(0, [Math]::Min(100, $Volume))
+if ($vol -le 0) { exit 0 }
 
 # The four Looping* sources are toast-only: MediaPlayer accepts the URI but reports
 # PlaybackState=None and stays silent (measured 2026-11-26). For those, fall back to the
@@ -69,6 +75,7 @@ try {
   [void][Windows.Media.Playback.MediaPlayer, Windows.Media.Playback, ContentType = WindowsRuntime]
   [void][Windows.Media.Core.MediaSource, Windows.Media.Core, ContentType = WindowsRuntime]
   $player = New-Object Windows.Media.Playback.MediaPlayer
+  try { $player.Volume = [double]$vol / 100.0 } catch { }
   $script:PreviewMediaFailed = ''
   $mediaFailedHandler = $null
   try {
@@ -89,7 +96,7 @@ try {
   $sawPlayback = $false
   $failure = ''
   $firstSeen = [DateTime]::UtcNow
-  $deadline = $firstSeen.AddMilliseconds(2600)
+  $deadline = $firstSeen.AddMilliseconds(5000)
   while ([DateTime]::UtcNow -lt $deadline) {
     $stateName = ''
     try { $stateName = [string]$session.PlaybackState } catch { }

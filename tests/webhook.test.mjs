@@ -5,6 +5,10 @@ import assert from 'node:assert/strict'
 import {
   WEBHOOK_TEMPLATES,
   WEBHOOK_TRIGGERS,
+  WEBHOOK_EVENT_KINDS,
+  WEBHOOK_PAYLOAD_FORMATS,
+  WEBHOOK_QUIET_POLICIES,
+  validateWebhookKinds,
   MAX_WEBHOOK_URL_LEN,
   MAX_WEBHOOK_SECRET_LEN,
   validateWebhookUrl,
@@ -666,7 +670,11 @@ test('sendWebhookNotification uses globalThis.fetch when fetchFn is not provided
     return { ok: true, status: 200 }
   }
   try {
-    const res = await sendWebhookNotification({ url: 'https://example.com/hook', title: 'T' })
+    const res = await sendWebhookNotification({
+      url: 'https://example.com/hook',
+      title: 'T',
+      dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+    })
     assert.equal(res.ok, true)
     assert.equal(calls.length, 1)
     assert.equal(calls[0].url, 'https://example.com/hook')
@@ -771,7 +779,7 @@ test('createWebhookSender enforces bounded concurrency and bounded queue', async
   assert.equal(sender.pendingCount(), 0)
 })
 
-test('createWebhookSender clear() drops queued tasks but lets active finish', async () => {
+test('createWebhookSender clear() drops queued tasks and aborts active fetch', async () => {
   const d = deferred()
   let calls = 0
   const fetchFn = () => {
@@ -793,11 +801,12 @@ test('createWebhookSender clear() drops queued tasks but lets active finish', as
   assert.deepEqual(await p3, {
     ok: false, dropped: true, dropReason: 'cleared', status: 0, host: 'example.com', error: 'cleared', timeout: false,
   })
-  assert.equal(sender.pendingCount(), 1)
+  assert.deepEqual(await p1, {
+    ok: false, status: 0, host: 'example.com', error: 'aborted', timeout: false, aborted: true,
+  })
   assert.equal(calls, 1)
 
   d.resolve({ ok: true, status: 200 })
-  assert.deepEqual(await p1, { ok: true, status: 200, host: 'example.com', error: '', timeout: false })
   await tick()
   assert.equal(sender.pendingCount(), 0)
   assert.equal(sender.clear(), 0)
@@ -1351,8 +1360,17 @@ test('v2 dropped results carry queue-full/cleared with dropReason, safe host and
     error: 'cleared',
     timeout: false,
   })
+  // 0.7.4 F-07: clear() aborts the already-reserved active task before its
+  // first fetch is dispatched, so the pre-aborted signal skips fetch entirely.
   pending.resolve({ ok: true, status: 200 })
-  assert.equal((await active).ok, true)
+  assert.deepEqual(await active, {
+    ok: false,
+    status: 0,
+    host: 'example.com',
+    error: 'aborted',
+    timeout: false,
+    aborted: true,
+  })
 
   assert.equal(sender.clear(), 1)
   const cleared = await p2
@@ -1368,8 +1386,15 @@ test('v2 dropped results carry queue-full/cleared with dropReason, safe host and
   assert.ok(!JSON.stringify(cleared).includes('SECRET') && !JSON.stringify(cleared).includes('queued'))
   d.resolve({ ok: true, status: 200 })
   const r1 = await p1
-  assert.equal(r1.ok, true)
-  assert.equal(r1.host, 'example.com')
+  assert.deepEqual(r1, {
+    ok: false,
+    status: 0,
+    host: 'example.com',
+    error: 'aborted',
+    timeout: false,
+    aborted: true,
+  })
+  assert.equal(sender.pendingCount(), 0)
 })
 
 test('v2 retry: 5xx retries with bounded backoff 300/900ms then succeeds; jitter injectable', async () => {
@@ -1768,6 +1793,82 @@ test('v2 sender clear()/dispose() abort in-flight retry sleeps promptly and drop
   assert.equal(clearSender.pendingCount(), 0)
 })
 
+test('0.7.4 F-07: pre-aborted signal returns aborted result without calling fetch', async () => {
+  const controller = new AbortController()
+  controller.abort()
+  let calls = 0
+  const res = await sendWebhookNotification({
+    url: 'https://example.com/hook?token=SECRET',
+    title: 'T',
+    signal: controller.signal,
+    fetchFn: async () => {
+      calls += 1
+      return { ok: true, status: 200 }
+    },
+  })
+  assert.equal(calls, 0, 'pre-aborted signal must not issue the first fetch')
+  assert.deepEqual(res, {
+    ok: false,
+    status: 0,
+    host: 'example.com',
+    error: 'aborted',
+    timeout: false,
+    aborted: true,
+  })
+  assert.ok(!JSON.stringify(res).includes('SECRET'))
+})
+
+test('0.7.4 F-07: sender clear()/dispose() aborts in-flight fetch signal and settles cleanly', async () => {
+  const unhandled = []
+  const onUnhandled = (reason) => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    for (const method of ['dispose', 'clear']) {
+      let fetchCalls = 0
+      let seenSignal = null
+      const keepalives = []
+      const fetchFn = (url, init) => {
+        fetchCalls += 1
+        seenSignal = init.signal
+        return new Promise((resolve, reject) => {
+          const keepalive = setTimeout(() => {}, 5000)
+          keepalives.push(keepalive)
+          init.signal.addEventListener('abort', () => {
+            clearTimeout(keepalive)
+            reject(new Error('AbortError'))
+          }, { once: true })
+        })
+      }
+      const sender = createWebhookSender({ maxConcurrent: 1, maxQueue: 1 })
+      const pending = sender.send({ url: 'https://example.com/in-flight?token=SECRET', fetchFn })
+      assert.equal(await waitUntil(() => fetchCalls >= 1), true, method + ': fetch should start')
+      assert.ok(seenSignal instanceof AbortSignal)
+      assert.equal(seenSignal.aborted, false)
+
+      const droppedCount = method === 'dispose' ? sender.dispose() : sender.clear()
+      assert.equal(droppedCount, 0)
+      const res = await pending
+      assert.equal(seenSignal.aborted, true, method + ' must abort the in-flight fetch signal')
+      assert.deepEqual(res, {
+        ok: false,
+        status: 0,
+        host: 'example.com',
+        error: 'aborted',
+        timeout: false,
+        aborted: true,
+      })
+      assert.ok(!JSON.stringify(res).includes('SECRET'))
+      assert.equal(fetchCalls, 1, method + ' must not retry after abort')
+      assert.equal(sender.pendingCount(), 0)
+      for (const keepalive of keepalives) clearTimeout(keepalive)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.deepEqual(unhandled, [])
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled)
+  }
+})
+
 test('v2 sender retry defaults apply to queued tasks and task options override them', async () => {
   const sleeps = []
   let calls = 0
@@ -1812,6 +1913,8 @@ test('v2 createWebhookTelemetry: normalized counters, sanitized discrete reasons
       skippedNoUrl: 0,
       skippedTrigger: 0,
       skippedNotAway: 0,
+      skippedKind: 0,
+      skippedQuiet: 0,
     },
     lastDecision: null,
   })
@@ -1824,6 +1927,8 @@ test('v2 createWebhookTelemetry: normalized counters, sanitized discrete reasons
   telemetry.recordDecision('skipped_no_url', '', 1005)
   telemetry.recordDecision('SKIPPEDTRIGGER', '', 1006)
   telemetry.recordDecision('skippedNotAway', 'focus_fresh', 1007)
+  telemetry.recordDecision('skipped-kind', 'kind', 1008)
+  telemetry.recordDecision('skipped_quiet', 'quiet', 1009)
 
   const snap = telemetry.snapshot()
   assert.deepEqual(snap.counters, {
@@ -1835,13 +1940,15 @@ test('v2 createWebhookTelemetry: normalized counters, sanitized discrete reasons
     skippedNoUrl: 1,
     skippedTrigger: 1,
     skippedNotAway: 1,
+    skippedKind: 1,
+    skippedQuiet: 1,
   })
-  assert.deepEqual(snap.lastDecision, { kind: 'skippedNotAway', at: 1007, reason: 'focus_fresh' })
+  assert.deepEqual(snap.lastDecision, { kind: 'skippedQuiet', at: 1009, reason: 'quiet' })
 
   // Unknown kinds are ignored; no arbitrary counter keys or lastDecision overwrite.
   assert.equal(telemetry.recordDecision('bogus', 'whatever', 2000), null)
   assert.equal(telemetry.recordDecision('', '', 2000), null)
-  assert.deepEqual(telemetry.snapshot().lastDecision, { kind: 'skippedNotAway', at: 1007, reason: 'focus_fresh' })
+  assert.deepEqual(telemetry.snapshot().lastDecision, { kind: 'skippedQuiet', at: 1009, reason: 'quiet' })
 
   // Reasons are sanitized discrete codes only: URLs/secrets/control text never enter telemetry.
   const hostile = [
@@ -1875,4 +1982,310 @@ test('v2 createWebhookTelemetry: normalized counters, sanitized discrete reasons
   assert.equal(reset.counters.sent, 0)
   assert.equal(reset.lastDecision, null)
   assert.deepEqual(telemetry.snapshot().counters, initial.counters)
+})
+
+// ── 0.7.4 W1: event kinds, quiet policy, payload formats (card engine) ──
+
+test('0.7.4: WEBHOOK_EVENT_KINDS / PAYLOAD_FORMATS / QUIET_POLICIES are frozen and exact', () => {
+  assert.ok(Object.isFrozen(WEBHOOK_EVENT_KINDS))
+  assert.ok(Object.isFrozen(WEBHOOK_PAYLOAD_FORMATS))
+  assert.ok(Object.isFrozen(WEBHOOK_QUIET_POLICIES))
+  assert.deepEqual([...WEBHOOK_EVENT_KINDS], ['success', 'approval', 'needs-input', 'error', 'idle'])
+  assert.deepEqual([...WEBHOOK_PAYLOAD_FORMATS], ['text', 'card'])
+  assert.deepEqual([...WEBHOOK_QUIET_POLICIES], ['follow-local', 'allow-urgent', 'allow-all', 'block-all'])
+  assert.equal(typeof validateWebhookKinds, 'function')
+})
+
+test('0.7.4: validateWebhookKinds matrix (empty/undefined/null, type, unknown, dedupe/canonical order)', () => {
+  assert.deepEqual(validateWebhookKinds(undefined), { ok: true, kinds: [], error: '' })
+  assert.deepEqual(validateWebhookKinds(null), { ok: true, kinds: [], error: '' })
+  assert.deepEqual(validateWebhookKinds([]), { ok: true, kinds: [], error: '' })
+
+  for (const bad of ['success', 42, true, {}, { kinds: ['error'] }, () => {}]) {
+    assert.deepEqual(validateWebhookKinds(bad), { ok: false, kinds: [], error: 'invalid-type' }, String(bad))
+  }
+  for (const bad of [['bogus'], ['success', 'bogus'], ['error', 42], ['success', null], ['approval', 'APPROVAL']]) {
+    assert.deepEqual(validateWebhookKinds(bad), { ok: false, kinds: [], error: 'invalid-kind' }, JSON.stringify(bad))
+  }
+
+  assert.deepEqual(validateWebhookKinds(['success']), { ok: true, kinds: ['success'], error: '' })
+  // Deduplicates and preserves canonical WEBHOOK_EVENT_KINDS order regardless of input order.
+  assert.deepEqual(validateWebhookKinds(['idle', 'error', 'success', 'error', 'idle']), {
+    ok: true, kinds: ['success', 'error', 'idle'], error: '',
+  })
+  assert.deepEqual(validateWebhookKinds(['needs-input', 'approval', 'success', 'idle', 'error', 'approval']), {
+    ok: true,
+    kinds: ['success', 'approval', 'needs-input', 'error', 'idle'],
+    error: '',
+  })
+})
+
+test('0.7.4: shouldSendWebhook quiet-hours policies gate correctly', () => {
+  const base = { enabled: true, url: 'https://example.com/hook', trigger: 'always', kind: 'success' }
+
+  // Quiet inactive: all policies pass.
+  for (const policy of WEBHOOK_QUIET_POLICIES) {
+    assert.equal(shouldSendWebhook({ ...base, quietActive: false, quietPolicy: policy }), true, policy)
+  }
+
+  // Quiet active + follow-local/block-all: nothing is sent.
+  for (const policy of ['follow-local', 'block-all']) {
+    for (const kind of WEBHOOK_EVENT_KINDS) {
+      assert.equal(shouldSendWebhook({ ...base, kind, quietActive: true, quietPolicy: policy }), false, policy + ' ' + kind)
+    }
+  }
+
+  // Quiet active + allow-urgent: only approval / error / needs-input.
+  for (const kind of ['approval', 'error', 'needs-input']) {
+    assert.equal(shouldSendWebhook({ ...base, kind, quietActive: true, quietPolicy: 'allow-urgent' }), true, kind)
+  }
+  for (const kind of ['success', 'idle']) {
+    assert.equal(shouldSendWebhook({ ...base, kind, quietActive: true, quietPolicy: 'allow-urgent' }), false, kind)
+  }
+
+  // Quiet active + allow-all: everything passes.
+  for (const kind of WEBHOOK_EVENT_KINDS) {
+    assert.equal(shouldSendWebhook({ ...base, kind, quietActive: true, quietPolicy: 'allow-all' }), true, kind)
+  }
+
+  // Unknown/missing policy falls back to follow-local (block).
+  for (const quietPolicy of ['bogus', '', undefined, null, 42]) {
+    assert.equal(shouldSendWebhook({ ...base, quietActive: true, quietPolicy }), false, JSON.stringify(quietPolicy))
+  }
+  // quietActive must be strictly true.
+  assert.equal(shouldSendWebhook({ ...base, quietActive: 1, quietPolicy: 'block-all' }), true)
+  assert.equal(shouldSendWebhook({ ...base, quietActive: 'true', quietPolicy: 'block-all' }), true)
+})
+
+test('0.7.4: shouldSendWebhook event-kind filter composes with trigger and quiet gates', () => {
+  const base = { enabled: true, url: 'https://example.com/hook', trigger: 'always', isAway: true }
+
+  // Empty/absent list = no filtering.
+  assert.equal(shouldSendWebhook({ ...base, kind: 'success', kinds: [] }), true)
+  assert.equal(shouldSendWebhook({ ...base, kind: 'success', kinds: undefined }), true)
+  assert.equal(shouldSendWebhook({ ...base, kind: 'success', kinds: 'not-array' }), true)
+
+  // Matching kind passes, non-matching fails.
+  const kinds = ['error', 'approval']
+  assert.equal(shouldSendWebhook({ ...base, kind: 'error', kinds }), true)
+  assert.equal(shouldSendWebhook({ ...base, kind: 'approval', kinds }), true)
+  for (const kind of ['success', 'needs-input', 'idle']) {
+    assert.equal(shouldSendWebhook({ ...base, kind, kinds }), false, kind)
+  }
+
+  // Kind filter AND trigger gate: away trigger only sends idle/away, so error while focused is blocked.
+  assert.equal(shouldSendWebhook({
+    enabled: true, url: 'https://example.com/hook', trigger: 'away', kind: 'error', isAway: false, kinds: ['error'],
+  }), false)
+  assert.equal(shouldSendWebhook({
+    enabled: true, url: 'https://example.com/hook', trigger: 'away', kind: 'error', isAway: true, kinds: ['error'],
+  }), true)
+
+  // Quiet gate applies before kind filter (block-all wins even if kind matches).
+  assert.equal(shouldSendWebhook({
+    ...base, kind: 'error', kinds: ['error'], quietActive: true, quietPolicy: 'block-all',
+  }), false)
+  // allow-urgent + matching kind + quiet active passes.
+  assert.equal(shouldSendWebhook({
+    ...base, kind: 'error', kinds: ['error'], quietActive: true, quietPolicy: 'allow-urgent',
+  }), true)
+  // Disabled / missing URL still win over everything.
+  assert.equal(shouldSendWebhook({ ...base, enabled: false, kinds: ['error'] }), false)
+  assert.equal(shouldSendWebhook({ ...base, url: '  ', kinds: ['error'] }), false)
+})
+
+test('0.7.4: buildWebhookPayload card format - Feishu interactive card colors, content and signing', () => {
+  const ts = '2026-01-01T00:00:00.000Z'
+  const colors = {
+    success: 'green', approval: 'orange', 'needs-input': 'orange', error: 'red', idle: 'grey',
+  }
+  for (const [kind, color] of Object.entries(colors)) {
+    const payload = buildWebhookPayload({
+      template: 'feishu', payloadFormat: 'card', kind,
+      title: 'Build done', subtitle: 'Session A', body: 'All tests pass', timestamp: ts,
+    })
+    assert.equal(payload.method, 'POST')
+    assert.deepEqual(payload.headers, { 'content-type': 'application/json' })
+    const parsed = JSON.parse(payload.body)
+    assert.equal(parsed.msg_type, 'interactive')
+    assert.equal(parsed.card.config.wide_screen_mode, true)
+    assert.equal(parsed.card.header.template, color, kind)
+    assert.deepEqual(parsed.card.header.title, { tag: 'plain_text', content: 'Build done' })
+    const elements = parsed.card.elements
+    assert.equal(elements[0].tag, 'div')
+    assert.ok(elements[0].text.content.includes('Session A'))
+    assert.ok(elements[0].text.content.includes('All tests pass'))
+    assert.equal(elements[1].tag, 'note')
+    assert.equal(elements[1].elements[0].tag, 'plain_text')
+    assert.equal(elements[1].elements[0].content, `DSH Notification · ${kind} · ${ts}`)
+  }
+
+  // Empty title falls back to DSH Notification; no raw control chars leak.
+  const clean = JSON.parse(buildWebhookPayload({
+    template: 'feishu', payloadFormat: 'card', kind: 'success',
+    title: 'A\u0000B\nC', subtitle: '', body: '', timestamp: ts,
+  }).body)
+  assert.ok(!/[\u0000-\u001F\u007F-\u009F]/.test(clean.card.header.title.content))
+  const untitled = JSON.parse(buildWebhookPayload({
+    template: 'feishu', payloadFormat: 'card', timestamp: ts,
+  }).body)
+  assert.equal(untitled.card.header.title.content, 'DSH Notification')
+  assert.equal(untitled.card.header.template, 'green')
+
+  // Signing fields preserved at the top level alongside msg_type/card.
+  const signed = JSON.parse(buildWebhookPayload({
+    template: 'feishu', payloadFormat: 'card', kind: 'error', title: 'T', timestamp: ts,
+    secret: 'SECtest-secret-123', nowMs: 1700000000123,
+  }).body)
+  assert.equal(signed.timestamp, '1700000000')
+  assert.equal(signed.sign, 'QoYX4FZW4G1EXK2I7ralnC+a8vFNj8k//bUsu4yvLR8=')
+  assert.equal(signed.msg_type, 'interactive')
+  assert.equal(signed.card.header.template, 'red')
+  // Invalid secret is ignored in card mode too (never embedded).
+  const bogusSecret = JSON.parse(buildWebhookPayload({
+    template: 'feishu', payloadFormat: 'card', secret: 'bad\nkey', nowMs: 1700000000123,
+  }).body)
+  assert.ok(!('sign' in bogusSecret) && !('timestamp' in bogusSecret))
+})
+
+test('0.7.4: buildWebhookPayload card format - DingTalk / WeCom / Discord / Slack shape', () => {
+  const ts = '2026-01-01T00:00:00.000Z'
+  const args = {
+    payloadFormat: 'card', kind: 'error',
+    title: 'Alert', subtitle: 'Session S', body: 'Something failed', timestamp: ts,
+  }
+
+  const dingtalk = JSON.parse(buildWebhookPayload({ ...args, template: 'dingtalk' }).body)
+  assert.equal(dingtalk.msgtype, 'markdown')
+  assert.equal(dingtalk.markdown.title, 'Alert')
+  assert.ok(dingtalk.markdown.text.includes('Alert'))
+  assert.ok(dingtalk.markdown.text.includes('error'))
+  assert.ok(dingtalk.markdown.text.includes('Session S'))
+  assert.ok(dingtalk.markdown.text.includes('Something failed'))
+  assert.ok(dingtalk.markdown.text.includes(ts))
+
+  const wecom = JSON.parse(buildWebhookPayload({ ...args, template: 'wecom' }).body)
+  assert.equal(wecom.msgtype, 'markdown')
+  assert.match(wecom.markdown.content, /<font color="warning">/)
+  assert.ok(wecom.markdown.content.includes('Alert'))
+  assert.ok(wecom.markdown.content.includes('Something failed'))
+  assert.ok(wecom.markdown.content.includes(ts))
+  assert.match(JSON.parse(buildWebhookPayload({ ...args, kind: 'success', template: 'wecom' }).body).markdown.content, /<font color="info">/)
+  assert.match(JSON.parse(buildWebhookPayload({ ...args, kind: 'idle', template: 'wecom' }).body).markdown.content, /<font color="comment">/)
+
+  const discord = JSON.parse(buildWebhookPayload({ ...args, template: 'discord' }).body)
+  assert.equal(Array.isArray(discord.embeds), true)
+  assert.equal(discord.embeds.length, 1)
+  assert.equal(discord.embeds[0].title, 'Alert')
+  assert.equal(discord.embeds[0].description, 'Session S\nSomething failed')
+  assert.equal(discord.embeds[0].color, 0xef4444)
+  assert.deepEqual(discord.embeds[0].footer, { text: 'DSH Notification · error' })
+  assert.equal(discord.embeds[0].timestamp, ts)
+  // Color mapping per kind.
+  for (const [kind, color] of [['success', 0x22c55e], ['approval', 0xf59e0b], ['needs-input', 0xf59e0b], ['error', 0xef4444], ['idle', 0x64748b]]) {
+    const emb = JSON.parse(buildWebhookPayload({ template: 'discord', payloadFormat: 'card', kind, title: 'T', timestamp: ts }).body).embeds[0]
+    assert.equal(emb.color, color, kind)
+  }
+  // Description falls back to safeTitle when subtitle/body empty.
+  const discordTitleOnly = JSON.parse(buildWebhookPayload({
+    template: 'discord', payloadFormat: 'card', title: 'OnlyTitle', timestamp: ts,
+  }).body).embeds[0]
+  assert.equal(discordTitleOnly.description, 'OnlyTitle')
+
+  const slack = JSON.parse(buildWebhookPayload({ ...args, template: 'slack' }).body)
+  assert.equal(slack.text, 'Alert\nSession S\nSomething failed')
+  assert.equal(slack.blocks[0].type, 'header')
+  assert.deepEqual(slack.blocks[0].text, { type: 'plain_text', text: 'Alert' })
+  assert.equal(slack.blocks[1].type, 'section')
+  assert.equal(slack.blocks[1].text.type, 'mrkdwn')
+  assert.equal(slack.blocks[slack.blocks.length - 1].type, 'context')
+  assert.equal(
+    slack.blocks[slack.blocks.length - 1].elements[0].text,
+    'DSH Notification · `error` · ' + ts,
+  )
+  // Header plain_text is capped at 150 chars; mrkdwn section escapes Slack control chars.
+  const longSlack = JSON.parse(buildWebhookPayload({
+    template: 'slack', payloadFormat: 'card', title: 'T'.repeat(200),
+    subtitle: 'a <b> & <!channel>', timestamp: ts,
+  }).body)
+  assert.equal(longSlack.blocks[0].text.text.length, 140, 'sanitized title is capped at 140 chars')
+  assert.ok(longSlack.blocks[1].text.text.includes('&lt;b&gt; &amp; &lt;!channel&gt;'))
+  assert.ok(!longSlack.blocks[1].text.text.includes('<b>'))
+})
+
+test('0.7.4: payloadFormat invalid/unknown falls back to text; bark/ntfy/generic preserve native payloads', () => {
+  const args = { kind: 'error', title: 'T', subtitle: 'S', body: 'B', timestamp: 'fixed' }
+
+  // Text output is byte-identical to pre-0.7.4 for every template.
+  for (const template of WEBHOOK_TEMPLATES) {
+    const text = buildWebhookPayload({ ...args, template, payloadFormat: 'text' })
+    const omitted = buildWebhookPayload({ ...args, template })
+    const bogus = buildWebhookPayload({ ...args, template, payloadFormat: 'bogus' })
+    const nonString = buildWebhookPayload({ ...args, template, payloadFormat: 42 })
+    assert.equal(omitted.body, text.body, template + ' default = text')
+    assert.equal(bogus.body, text.body, template + ' bogus = text')
+    assert.equal(nonString.body, text.body, template + ' non-string = text')
+  }
+
+  // Bark / ntfy / generic keep their existing native structured payloads in card mode.
+  for (const template of ['bark', 'ntfy', 'generic']) {
+    const text = buildWebhookPayload({ ...args, template, payloadFormat: 'text' })
+    const card = buildWebhookPayload({ ...args, template, payloadFormat: 'card' })
+    assert.deepEqual(card, text, template + ' card must preserve native payload')
+  }
+})
+
+test('0.7.4: sendWebhookNotification passes payloadFormat through and generic customTemplate still wins', async () => {
+  let seenCard = null
+  const res = await sendWebhookNotification({
+    url: 'https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN',
+    template: 'feishu',
+    kind: 'error',
+    title: 'Alert',
+    subtitle: 'Sub',
+    body: 'Body',
+    timestamp: '2026-01-01T00:00:00.000Z',
+    payloadFormat: 'card',
+    fetchFn: async (url, init) => {
+      seenCard = init
+      return { ok: true, status: 200, text: async () => '{"code":0}' }
+    },
+  })
+  assert.equal(res.ok, true)
+  assert.equal(seenCard.headers['content-type'], 'application/json')
+  const cardBody = JSON.parse(seenCard.body)
+  assert.equal(cardBody.msg_type, 'interactive')
+  assert.equal(cardBody.card.header.template, 'red')
+  assert.equal(cardBody.card.header.title.content, 'Alert')
+
+  // Default (no payloadFormat) stays text for backwards compatibility.
+  let seenText = null
+  await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    template: 'slack',
+    title: 'T',
+    fetchFn: async (url, init) => {
+      seenText = init
+      return { ok: true, status: 200 }
+    },
+  })
+  assert.deepEqual(JSON.parse(seenText.body), { text: 'T' })
+
+  // Generic + customTemplate still renders the custom JSON template even with card format.
+  let seenCustom = null
+  const template = '{"title":"{{title}}","kind":"{{type}}"}'
+  const custom = await sendWebhookNotification({
+    url: 'https://example.com/hook',
+    template: 'generic',
+    kind: 'approval',
+    title: 'Custom',
+    payloadFormat: 'card',
+    customTemplate: template,
+    fetchFn: async (url, init) => {
+      seenCustom = init
+      return { ok: true, status: 200 }
+    },
+  })
+  assert.equal(custom.ok, true)
+  assert.deepEqual(JSON.parse(seenCustom.body), { title: 'Custom', kind: 'approval' })
 })

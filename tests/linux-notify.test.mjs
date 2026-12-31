@@ -98,7 +98,7 @@ async function waitFor(predicate, timeoutMs = 500) {
 const MONITOR_ENV_OPTS = {
   env: BUS_ENV,
   whichFn: whichSet(['gdbus']),
-  fsExistsFn: () => false,
+  fsExistsFn: (p) => p === '/run/user/1000/bus',
   getuidFn: () => 1000,
 }
 
@@ -161,7 +161,7 @@ test('formatGVariantString: strips NUL and non-tab/newline ASCII control chars',
 
 test('detectLinuxEnv: DBUS_SESSION_BUS_ADDRESS present + all binaries', () => {
   const whichFn = whichSet(['gdbus', 'notify-send', 'pw-play', 'paplay', 'gsettings', 'dunstctl'])
-  const info = detectLinuxEnv({ env: BUS_ENV, whichFn, fsExistsFn: () => false, getuidFn: () => 1000 })
+  const info = detectLinuxEnv({ env: BUS_ENV, whichFn, fsExistsFn: (p) => p === '/run/user/1000/bus', getuidFn: () => 1000 })
   assert.equal(info.hasSessionBus, true)
   assert.equal(info.busAddress, BUS_ENV.DBUS_SESSION_BUS_ADDRESS)
   assert.equal(info.backend, 'gdbus')
@@ -403,7 +403,7 @@ test('deliverLinuxNotification: bus present but no backend returns no-backend un
     env: BUS_ENV,
     spawnFn,
     whichFn: whichSet([]),
-    fsExistsFn: () => false,
+    fsExistsFn: (p) => p === '/run/user/1000/bus',
     getuidFn: () => 1000,
   })
   assert.equal(res.ok, false)
@@ -908,6 +908,7 @@ test('playLinuxAudio: ffplay volume + args', async () => {
     'error',
     '-volume',
     '50',
+    '--',
     '/music/song.flac',
   ])
 })
@@ -1153,7 +1154,7 @@ test('detectLinuxEnv: exposes ttsBackend, pickerBackend and hasDisplay', () => {
   const full = detectLinuxEnv({
     env: { ...BUS_ENV, DISPLAY: ':0' },
     whichFn: whichSet(['gdbus', 'spd-say', 'espeak-ng', 'espeak', 'zenity', 'kdialog']),
-    fsExistsFn: () => false,
+    fsExistsFn: (p) => p === '/run/user/1000/bus',
     getuidFn: () => 1000,
   })
   assert.equal(full.ttsBackend, 'spd-say')
@@ -1436,9 +1437,9 @@ test('speakLinuxText: spd-say lang allowlist and rate clamp', async () => {
     '--',
     'hi',
   ])
-  for (const lang of ['en', 'eng', 'zh-Hant', 'pt-BR']) {
+  for (const [lang, expected] of [['en', 'en'], ['eng', 'eng'], ['zh-Hant', 'zh-TW'], ['pt-BR', 'pt-BR']]) {
     const args = await run({ lang })
-    assert.equal(args[args.indexOf('-l') + 1], lang, `lang=${lang}`)
+    assert.equal(args[args.indexOf('-l') + 1], expected, `lang=${lang}`)
   }
   for (const lang of ['e', 'english', 'en_US', 'en-USA1', 'en-', '-US', 'en-US;rm -rf /']) {
     const args = await run({ lang })
@@ -2083,7 +2084,7 @@ test('createLinuxActionMonitor: start fails cleanly without session bus or gdbus
     env: BUS_ENV,
     spawnFn: noGdbusSpawn.spawnFn,
     whichFn: whichSet(['notify-send']),
-    fsExistsFn: () => false,
+    fsExistsFn: (p) => p === '/run/user/1000/bus',
     getuidFn: () => 1000,
   })
   assert.deepEqual(noGdbusMon.start(), {
@@ -2211,12 +2212,19 @@ test('createLinuxActionMonitor: chunked ActionInvoked fires once with exact meta
     action: null,
     meta,
   })
+  // Non-terminal 'default' action keeps tracked entry alive for resident notifications.
+  assert.equal(mon.status().trackedCount, 1)
+
+  // Terminal action consumes entry; duplicate terminal signal cannot double-fire.
+  child.stdout.write("/org/freedesktop/Notifications: org.freedesktop.Notifications.ActionInvoked (uint32 7, 'reject')\n")
+  await flush()
+  assert.equal(events.length, 2)
+  assert.equal(events[1].actionKey, 'reject')
   assert.equal(mon.status().trackedCount, 0)
 
-  // Duplicate signal cannot double-fire (single-shot consumption).
   child.stdout.write(actionLine(7))
   await flush()
-  assert.equal(events.length, 1)
+  assert.equal(events.length, 2)
   mon.stop()
 })
 
@@ -2249,6 +2257,9 @@ test('createLinuxActionMonitor: untracked ids are ignored for both signals', asy
   await flush()
   assert.equal(actions.length, 1)
   assert.equal(actions[0].id, 7)
+  assert.equal(mon.status().trackedCount, 1)
+  child.stdout.write(closedLine(7))
+  await flush()
   assert.equal(mon.status().trackedCount, 0)
   mon.stop()
 })
@@ -2315,7 +2326,7 @@ test('createLinuxActionMonitor: multi-line dbus-monitor ActionInvoked block trig
   assert.deepEqual(actions, [
     { id: 55, notificationId: 55, actionKey: 'default', action: null, meta },
   ])
-  assert.equal(mon.status().trackedCount, 0)
+  assert.equal(mon.status().trackedCount, 1)
 
   // A blank-line separated block also works even when split mid-line.
   mon.track(56, meta)
@@ -2365,7 +2376,7 @@ test('createLinuxActionMonitor: TTL expiration via injected nowFn prunes entries
   assert.equal(actions.length, 1)
   assert.equal(actions[0].id, 2)
   assert.equal(actions[0].meta, metaB)
-  assert.equal(mon.status().trackedCount, 0)
+  assert.equal(mon.status().trackedCount, 1)
 
   // Expired entry is also prune-on-track and ignored by NotificationClosed.
   now = 1002001
@@ -2414,7 +2425,7 @@ test('createLinuxActionMonitor: maxTracked FIFO eviction and re-track refresh or
   assert.equal(actions[0].meta.n, 4)
   assert.equal(actions[1].id, 2)
   assert.equal(actions[1].meta.n, 22)
-  assert.equal(mon.status().trackedCount, 0)
+  assert.equal(mon.status().trackedCount, 2)
   mon.stop()
 })
 
@@ -2456,7 +2467,7 @@ test('createLinuxActionMonitor: unexpected exit/error restarts are bounded by ma
   assert.equal(mon.status().running, true)
   assert.equal(mon.status().restarts, 2)
 
-  children[2].emit('exit', 2, null)
+  children[2].emit('close', 2, null)
   assert.equal(mon.status().running, false)
   assert.equal(mon.status().restarts, 2)
   assert.match(String(mon.status().lastError), /exit-2/)
@@ -2523,14 +2534,14 @@ test('createLinuxActionMonitor: throwing callbacks and logger never crash the mo
   await flush()
   assert.equal(actionCalls, 1)
   assert.equal(mon.status().running, true)
-  assert.equal(mon.status().trackedCount, 0)
+  assert.equal(mon.status().trackedCount, 1)
 
   mon.track(6, { sessionId: 'b' })
   assert.doesNotThrow(() => child.stdout.write(closedLine(6, 2)))
   await flush()
   assert.equal(closeCalls, 1)
   assert.equal(mon.status().running, true)
-  assert.equal(mon.status().trackedCount, 0)
+  assert.equal(mon.status().trackedCount, 1)
 
   // Still processes subsequent signals after callback failures.
   mon.track(7, { sessionId: 'c' })
@@ -2563,7 +2574,7 @@ test('createLinuxActionMonitor: oversized stdout line buffer stays bounded and s
   assert.deepEqual(actions, [
     { id: 8, notificationId: 8, actionKey: 'default', action: null, meta },
   ])
-  assert.equal(mon.status().trackedCount, 0)
+  assert.equal(mon.status().trackedCount, 1)
   mon.stop()
 })
 
@@ -2614,7 +2625,7 @@ test('probeLinuxCapabilities: parses server info, capabilities, tools and DND fi
   const caps = await probeLinuxCapabilities({
     env: { ...BUS_ENV, PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'GNOME' },
     whichFn: whichSet(['gdbus', 'gsettings', 'pw-play', 'spd-say', 'zenity']),
-    fsExistsFn: () => false,
+    fsExistsFn: (p) => p === '/run/user/1000/bus',
     getuidFn: () => 1000,
     runnerFn,
     includeDnd: true,
@@ -2653,7 +2664,7 @@ test('probeLinuxCapabilities: caches results, supports refresh/cache:false/reset
   const base = {
     env: { ...BUS_ENV, PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'KDE' },
     whichFn: whichSet(['gdbus']),
-    fsExistsFn: () => false,
+    fsExistsFn: (p) => p === '/run/user/1000/bus',
     getuidFn: () => 1000,
     runnerFn,
     includeDnd: false,
@@ -2683,7 +2694,7 @@ test('probeLinuxCapabilities: fail-open on errors/timeouts/no bus', async () => 
   const throwing = await probeLinuxCapabilities({
     env: { ...BUS_ENV, PATH: '/usr/bin' },
     whichFn: whichSet(['gdbus']),
-    fsExistsFn: () => false,
+    fsExistsFn: (p) => p === '/run/user/1000/bus',
     getuidFn: () => 1000,
     runnerFn: async () => {
       throw new Error('runner-boom')
@@ -2700,7 +2711,7 @@ test('probeLinuxCapabilities: fail-open on errors/timeouts/no bus', async () => 
   const timedOut = await probeLinuxCapabilities({
     env: { ...BUS_ENV, PATH: '/usr/bin' },
     whichFn: whichSet(['gdbus']),
-    fsExistsFn: () => false,
+    fsExistsFn: (p) => p === '/run/user/1000/bus',
     getuidFn: () => 1000,
     runnerFn: async () => ({ timeout: true }),
     includeDnd: false,
@@ -2769,7 +2780,7 @@ test('deliverLinuxNotification: rich hints (category/desktop-entry/resident/soun
   assert.ok(sfHints.includes("'sound-file': <'/tmp/alert.opus'>"))
   assert.equal(sfHints.includes('desktop-entry'), false)
 
-  // Host Windows-style sound name is NOT leaked as freedesktop sound-name
+  // Host Windows-style sound name maps to Freedesktop sound-name via WIN_TO_LINUX_SOUND; 'None' omits sound-name
   const winSound = makeSpawn({ stdout: '(uint32 5,)' })
   await deliverLinuxNotification({
     title: 't',
@@ -2779,8 +2790,19 @@ test('deliverLinuxNotification: rich hints (category/desktop-entry/resident/soun
     spawnFn: winSound.spawnFn,
     whichFn: whichSet(['gdbus']),
   })
-  assert.equal(winSound.calls[0].args[15].includes('sound-name'), false)
+  assert.ok(winSound.calls[0].args[15].includes("'sound-name': <'message-new-instant'>"))
   assert.ok(winSound.calls[0].args[15].includes("'category': <'presence.online'>"))
+
+  const silentSound = makeSpawn({ stdout: '(uint32 55,)' })
+  await deliverLinuxNotification({
+    title: 't',
+    kind: 'success',
+    sound: 'None',
+    env: BUS_ENV,
+    spawnFn: silentSound.spawnFn,
+    whichFn: whichSet(['gdbus']),
+  })
+  assert.equal(silentSound.calls[0].args[15].includes('sound-name'), false)
 })
 
 test('deliverLinuxNotification: sound hints suppressed when plugin audio/TTS is playing', async () => {
@@ -3119,9 +3141,9 @@ test('probeLinuxDnd: Inhibited failure falls through to GNOME gsettings', async 
   assert.equal(res.ok, true)
   assert.equal(res.active, false)
   assert.equal(res.source, 'gsettings')
-  assert.equal(calls.length, 2)
-  assert.ok(calls[0].args.includes('org.freedesktop.DBus.Properties.Get'))
-  assert.deepEqual(calls[1].args, ['get', 'org.gnome.desktop.notifications', 'show-banners'])
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].cmd, 'gsettings')
+  assert.deepEqual(calls[0].args, ['get', 'org.gnome.desktop.notifications', 'show-banners'])
 })
 
 test('probeLinuxDnd: SwayNC / XFCE / Mako sources and argv', async () => {
@@ -3185,7 +3207,7 @@ test('probeLinuxDnd: first definitive boolean wins and failures fall through', a
   assert.equal(res.ok, true)
   assert.equal(res.active, true)
   assert.equal(res.source, 'mako')
-  assert.deepEqual(calls.map((c) => c.cmd), ['dunstctl', 'makoctl'])
+  assert.deepEqual(calls.map((c) => c.cmd), ['makoctl'])
 
   const allFail = await probeLinuxDnd({
     env: { PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'sway' },
@@ -3194,8 +3216,8 @@ test('probeLinuxDnd: first definitive boolean wins and failures fall through', a
   })
   assert.equal(allFail.ok, false)
   assert.equal(allFail.active, null)
-  assert.equal(allFail.source, 'mako')
-  assert.match(allFail.error, /makoctl-boom/)
+  assert.equal(allFail.source, 'dunstctl')
+  assert.match(allFail.error, /dunstctl-boom/)
 })
 
 test('probeLinuxDnd: timeout on one source falls through to next; runnerFn injectable', async () => {
@@ -3215,7 +3237,7 @@ test('probeLinuxDnd: timeout on one source falls through to next; runnerFn injec
   assert.equal(res.ok, true)
   assert.equal(res.active, false)
   assert.equal(res.source, 'mako')
-  assert.deepEqual(calls, ['dunstctl', 'makoctl'])
+  assert.deepEqual(calls, ['makoctl'])
 
   const injected = await probeLinuxDnd({
     env: { PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'GNOME' },
@@ -3340,8 +3362,19 @@ test('previewLinuxSound: validation, canberra-gtk-play --id, synthesized WAV fal
   assert.equal(synth.calls[0].options.shell, false)
   assert.equal(synth.calls[0].args[0], '--volume')
 
+  const noneSpawn = makeSpawn({ stdout: '', code: 0 })
+  const rNone = await previewLinuxSound('None', {
+    env: { PATH: '/usr/bin' },
+    spawnFn: noneSpawn.spawnFn,
+    whichFn: whichSet(['aplay']),
+  })
+  assert.equal(rNone.ok, true)
+  assert.equal(rNone.skipped, true)
+  assert.equal(rNone.backend, 'none')
+  assert.equal(noneSpawn.calls.length, 0)
+
   const aplay = makeSpawn({ stdout: '', code: 0 })
-  const r3 = await previewLinuxSound('bell', {
+  const r3 = await previewLinuxSound('dialog-warning', {
     env: { PATH: '/usr/bin' },
     spawnFn: aplay.spawnFn,
     whichFn: whichSet(['aplay']),
@@ -3351,7 +3384,7 @@ test('previewLinuxSound: validation, canberra-gtk-play --id, synthesized WAV fal
   assert.equal(aplay.calls[0].args[0], '-q')
   assert.equal(existsSync(aplay.calls[0].args[aplay.calls[0].args.length - 1]), false)
 
-  const noPlayer = await previewLinuxSound('bell', {
+  const noPlayer = await previewLinuxSound('dialog-warning', {
     env: {},
     spawnFn: makeSpawn({ stdout: '' }).spawnFn,
     whichFn: whichSet([]),
@@ -3364,7 +3397,7 @@ test('previewLinuxSound: validation, canberra-gtk-play --id, synthesized WAV fal
     hangPath = call.args[call.args.length - 1]
     return makeChild({ neverClose: true })
   })
-  const timed = await previewLinuxSound('bell', {
+  const timed = await previewLinuxSound('dialog-warning', {
     env: {},
     spawnFn: hang.spawnFn,
     whichFn: whichSet(['ffplay']),

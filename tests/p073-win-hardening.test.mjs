@@ -39,6 +39,14 @@ test('p073 BOM rule: ASCII scripts stay pure ASCII without BOM; diagnose.ps1 kee
   }
 })
 
+const sandbox = mkdtempSync(join(tmpdir(), 'dsh-p073-handler-'))
+const psLocalAppData = join(sandbox, 'localappdata')
+mkdirSync(psLocalAppData, { recursive: true })
+const psEnv = (extra = {}) => ({ ...process.env, LOCALAPPDATA: psLocalAppData, ...extra })
+const actionFile = join(sandbox, 'dsh-notify-action.json')
+const handlerPath = resolve(root, 'notify-action-handler.ps1')
+after(() => { try { rmSync(sandbox, { recursive: true, force: true }) } catch { } })
+
 test('p073 PowerShell 5.1 parser accepts all touched scripts', { skip: !psAvailable }, () => {
   const files = [...ASCII_SCRIPTS, ...CHINESE_SCRIPTS].map((n) => resolve(root, n))
   const quote = (s) => "'" + s.replace(/'/g, "''") + "'"
@@ -52,7 +60,7 @@ test('p073 PowerShell 5.1 parser accepts all touched scripts', { skip: !psAvaila
     '}',
     'exit $bad',
   ].join('\n')
-  const r = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', timeout: 30000, windowsHide: true })
+  const r = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-Command', cmd], { env: psEnv(), encoding: 'utf8', timeout: 30000, windowsHide: true })
   assert.equal(r.status, 0, 'PS 5.1 parse failed: ' + String(r.stderr).slice(0, 600) + String(r.stdout).slice(0, 600))
 })
 
@@ -79,15 +87,10 @@ test('p073 pause-actions token shape strictly matches approval-actions 16..128',
   assert.equal(approval.buildActionXml([{ op: 'approve', token: 'A'.repeat(32), key: 'asked-1', label: 'x' }]), '')
 })
 
-const sandbox = mkdtempSync(join(tmpdir(), 'dsh-p073-handler-'))
-const actionFile = join(sandbox, 'dsh-notify-action.json')
-const handlerPath = resolve(root, 'notify-action-handler.ps1')
-after(() => { try { rmSync(sandbox, { recursive: true, force: true }) } catch { } })
-
 function runHandler(url) {
   try { unlinkSync(actionFile) } catch { }
   const r = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', handlerPath, url], {
-    env: { ...process.env, TEMP: sandbox, TMP: sandbox },
+    env: psEnv({ TEMP: sandbox, TMP: sandbox }),
     encoding: 'utf8',
     timeout: 30000,
     windowsHide: true,
@@ -162,14 +165,14 @@ test('p073 diagnose.ps1: emits identityMode=host|own with rationale and inspects
 
 test('p073 speak.ps1: -Rate is optional, clamped, applied to synth.Rate; empty text exits 0', { skip: !psAvailable }, () => {
   const r = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', resolve(root, 'speak.ps1'), '-Rate', '99'], {
-    env: { ...process.env, DSH_NOTIFICATION_TTS_TEXT: '' },
+    env: psEnv({ DSH_NOTIFICATION_TTS_TEXT: '' }),
     encoding: 'utf8',
     timeout: 30000,
     windowsHide: true,
   })
   assert.equal(r.status, 0, 'empty text with out-of-range rate must still exit 0: ' + String(r.stderr))
   const r2 = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', resolve(root, 'speak.ps1'), '-Rate', '-99'], {
-    env: { ...process.env, DSH_NOTIFICATION_TTS_TEXT: '' },
+    env: psEnv({ DSH_NOTIFICATION_TTS_TEXT: '' }),
     encoding: 'utf8',
     timeout: 30000,
     windowsHide: true,
@@ -189,7 +192,7 @@ test('p073 play-file.ps1: .ogg/.opus accepted; decode failure emits structured s
     writeFileSync(badOgg, Buffer.from([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]))
     const started = Date.now()
     const r = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', resolve(root, 'play-file.ps1')], {
-      env: { ...process.env, DSH_NOTIFICATION_AUDIO_FILE: badOgg },
+      env: psEnv({ DSH_NOTIFICATION_AUDIO_FILE: badOgg }),
       encoding: 'utf8',
       timeout: 20000,
       windowsHide: true,
@@ -203,7 +206,7 @@ test('p073 play-file.ps1: .ogg/.opus accepted; decode failure emits structured s
     const badExt = join(tmpDir, 'note.txt')
     writeFileSync(badExt, 'x')
     const r2 = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', resolve(root, 'play-file.ps1')], {
-      env: { ...process.env, DSH_NOTIFICATION_AUDIO_FILE: badExt },
+      env: psEnv({ DSH_NOTIFICATION_AUDIO_FILE: badExt }),
       encoding: 'utf8',
       timeout: 20000,
       windowsHide: true,
@@ -216,6 +219,7 @@ test('p073 play-file.ps1: .ogg/.opus accepted; decode failure emits structured s
 
 test('p073 preview-sound.ps1: unknown sound writes stderr and exits 2; None exits 0', { skip: !psAvailable }, () => {
   const r = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', resolve(root, 'preview-sound.ps1'), '-Sound', 'Notification.Nope'], {
+    env: psEnv(),
     encoding: 'utf8',
     timeout: 20000,
     windowsHide: true,
@@ -223,6 +227,7 @@ test('p073 preview-sound.ps1: unknown sound writes stderr and exits 2; None exit
   assert.equal(r.status, 2)
   assert.ok(String(r.stderr).includes('preview-sound:'), 'stderr should explain unknown sound: ' + String(r.stderr))
   const silent = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', resolve(root, 'preview-sound.ps1'), '-Sound', 'None'], {
+    env: psEnv(),
     encoding: 'utf8',
     timeout: 20000,
     windowsHide: true,

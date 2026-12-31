@@ -299,9 +299,9 @@ try {
   $r.protocolTargetExists = $null
   $r.protocolTargetCurrent = $null
   if ($r.protocolCommand) {
-    $targetMatch = [regex]::Match($r.protocolCommand, '"([^"]*notify-action-(?:hidden\.vbs|handler\.ps1))"')
+    $targetMatch = [regex]::Match($r.protocolCommand, '"([^"]*notify-action-(?:hidden\.vbs|handler\.ps1))"', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     if (-not $targetMatch.Success) {
-      $targetMatch = [regex]::Match($r.protocolCommand, '([A-Za-z]:\\[^"]*notify-action-(?:hidden\.vbs|handler\.ps1))')
+      $targetMatch = [regex]::Match($r.protocolCommand, '([A-Za-z]:\\[^"]*notify-action-(?:hidden\.vbs|handler\.ps1))', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     }
     if ($targetMatch.Success) {
       $targetPath = $targetMatch.Groups[1].Value
@@ -338,8 +338,8 @@ try {
     if (Test-Path $root) { $r.dshOpenCommand = [string](Get-Item $root).GetValue(''); break }
   }
   if ($r.dshOpenCommand) {
-    $dshMatch = [regex]::Match($r.dshOpenCommand, '"([^"]+\.exe)"')
-    if (-not $dshMatch.Success) { $dshMatch = [regex]::Match($r.dshOpenCommand, '([A-Za-z]:\\[^\s"]+\.exe)') }
+    $dshMatch = [regex]::Match($r.dshOpenCommand, '"([^"]+\.exe)"', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if (-not $dshMatch.Success) { $dshMatch = [regex]::Match($r.dshOpenCommand, '([A-Za-z]:\\[^\s"]+\.exe)', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase) }
     if ($dshMatch.Success) { $r.dshOpenTargetExists = [bool](Test-Path -LiteralPath $dshMatch.Groups[1].Value) }
   }
 } catch { $r.dshOpenTargetExists = $null }

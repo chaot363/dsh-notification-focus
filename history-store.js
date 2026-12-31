@@ -26,7 +26,14 @@ export const ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/
 export const VALID_RESULTS = Object.freeze(['delivered', 'suppressed', 'failed', 'timeout'])
 // Webhook 投递结果（0.7.2+，可选字段，向后兼容）：只存离散状态，绝不存 URL/主机/错误体/密钥。
 export const VALID_WEBHOOK_RESULTS = Object.freeze(['sent', 'failed', 'timeout', 'dropped'])
-export const ALLOWED_KEYS = Object.freeze(['id', 'ts', 'kind', 'title', 'subtitle', 'sessionId', 'result', 'webhookResult'])
+// 0.8.0: 抑制原因离散白名单（可选字段，向后兼容）：仅用于本地洞察统计。
+export const VALID_SUPPRESSED_REASONS = Object.freeze([
+  'focus', 'quiet', 'snooze', 'muted', 'dnd', 'rate', 'kind', 'workspace-urgent-only', 'min-duration',
+])
+export const MAX_RESPONSE_MS = DAY_MS
+export const ALLOWED_KEYS = Object.freeze([
+  'id', 'ts', 'kind', 'title', 'subtitle', 'sessionId', 'result', 'webhookResult', 'responseMs', 'suppressedReason',
+])
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -89,6 +96,12 @@ function sanitizeItem(item, upperTs) {
   if (typeof item.webhookResult === 'string' && VALID_WEBHOOK_RESULTS.includes(item.webhookResult)) {
     out.webhookResult = item.webhookResult
   }
+  if (typeof item.responseMs === 'number' && Number.isFinite(item.responseMs) && item.responseMs >= 0) {
+    out.responseMs = Math.min(MAX_RESPONSE_MS, Math.round(item.responseMs))
+  }
+  if (typeof item.suppressedReason === 'string' && VALID_SUPPRESSED_REASONS.includes(item.suppressedReason)) {
+    out.suppressedReason = item.suppressedReason
+  }
   // 只输出白名单键，天然挡掉 token / apiKey / password / __proto__ 等。
   for (const k of Object.keys(out)) {
     if (!ALLOWED_KEYS.includes(k)) delete out[k]
@@ -131,6 +144,161 @@ function assignLegacyIds(rawItems) {
 
 function sortTruncate(arr, maxItems) {
   return arr.slice().sort((a, b) => b.ts - a.ts).slice(0, maxItems)
+}
+
+function filterAndSortItems(rawItems, opts) {
+  let out = rawItems.slice().sort((a, b) => b.ts - a.ts)
+  if (isPlainObject(opts)) {
+    if (typeof opts.before === 'number' && Number.isFinite(opts.before)) {
+      const before = opts.before
+      out = out.filter((it) => it.ts < before)
+    }
+    if (typeof opts.kind === 'string' && opts.kind.length > 0) {
+      out = out.filter((it) => VALID_KINDS.includes(opts.kind) && it.kind === opts.kind)
+    }
+    if (typeof opts.sessionId === 'string' && opts.sessionId.length > 0) {
+      out = out.filter((it) => it.sessionId === opts.sessionId)
+    }
+    if (typeof opts.webhookResult === 'string' && opts.webhookResult.length > 0) {
+      out = out.filter((it) => VALID_WEBHOOK_RESULTS.includes(opts.webhookResult) && it.webhookResult === opts.webhookResult)
+    }
+    if (typeof opts.q === 'string' && opts.q.length > 0) {
+      const q = opts.q.toLowerCase()
+      out = out.filter((it) => {
+        const fields = [it.title, it.subtitle, it.sessionId]
+        return fields.some((f) => typeof f === 'string' && f.toLowerCase().includes(q))
+      })
+    }
+    if (Number.isInteger(opts.limit) && opts.limit > 0) {
+      out = out.slice(0, opts.limit)
+    }
+  }
+  return out
+}
+
+function pickWhitelistedEntry(it) {
+  const out = {}
+  for (const k of ALLOWED_KEYS) {
+    if (it[k] !== undefined) out[k] = it[k]
+  }
+  return out
+}
+
+function escapeMarkdownCell(raw) {
+  return String(raw ?? '')
+    .replace(/\r\n|\r|\n/g, ' ')
+    .replace(/\|/g, '\\|')
+    .trim()
+}
+
+// 0.8.0: 纯函数计算本地 N 天通知洞察（零敏感字段外泄，中位数对奇/偶样本精确取整）。
+export function computeHistoryInsights(rawItems, { now = Date.now(), windowDays = DEFAULT_RETENTION_DAYS } = {}) {
+  const days = Number.isFinite(Number(windowDays)) && Number(windowDays) > 0
+    ? Number(windowDays)
+    : DEFAULT_RETENTION_DAYS
+  const nowTs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
+  const minTs = nowTs - days * DAY_MS
+  const maxTs = nowTs + TS_FUTURE_SLACK
+
+  const byKind = { success: 0, approval: 0, 'needs-input': 0, error: 0, idle: 0 }
+  const suppressedByReason = {}
+  let total = 0
+  let delivered = 0
+  let suppressed = 0
+  let failed = 0
+  let timeout = 0
+  let webhookSent = 0
+  let webhookFailed = 0
+  let webhookTimeout = 0
+  let webhookDropped = 0
+  const approvalResponseSamples = []
+
+  const list = Array.isArray(rawItems) ? rawItems : []
+  for (const raw of list) {
+    const it = sanitizeItem(raw, maxTs)
+    if (!it || it.ts < minTs) continue
+
+    total += 1
+    byKind[it.kind] += 1
+
+    if (it.result === 'delivered') delivered += 1
+    else if (it.result === 'suppressed') suppressed += 1
+    else if (it.result === 'failed') failed += 1
+    else if (it.result === 'timeout') timeout += 1
+
+    if (it.suppressedReason) {
+      suppressedByReason[it.suppressedReason] = (suppressedByReason[it.suppressedReason] || 0) + 1
+    }
+
+    if (it.webhookResult === 'sent') webhookSent += 1
+    else if (it.webhookResult === 'failed') webhookFailed += 1
+    else if (it.webhookResult === 'timeout') webhookTimeout += 1
+    else if (it.webhookResult === 'dropped') webhookDropped += 1
+
+    if (it.kind === 'approval' && typeof it.responseMs === 'number') {
+      approvalResponseSamples.push(it.responseMs)
+    }
+  }
+
+  approvalResponseSamples.sort((a, b) => a - b)
+  const approvalResponseCount = approvalResponseSamples.length
+  let medianApprovalResponseMs = null
+  if (approvalResponseCount > 0) {
+    const mid = Math.floor(approvalResponseCount / 2)
+    medianApprovalResponseMs = approvalResponseCount % 2 === 1
+      ? approvalResponseSamples[mid]
+      : Math.round((approvalResponseSamples[mid - 1] + approvalResponseSamples[mid]) / 2)
+  }
+
+  return {
+    windowDays: days,
+    total,
+    delivered,
+    suppressed,
+    failed,
+    timeout,
+    byKind,
+    suppressedByReason,
+    webhookSent,
+    webhookFailed,
+    webhookTimeout,
+    webhookDropped,
+    approvalResponseCount,
+    medianApprovalResponseMs,
+  }
+}
+
+// 0.8.0: 纯函数导出脱敏 Markdown 表格（复用严格白名单与过滤规则，绝不泄露 URL/密钥/路径/正文）。
+export function exportHistoryMarkdown(rawItems, opts = {}) {
+  const safeOpts = isPlainObject(opts) ? opts : {}
+  const days = Number.isFinite(Number(safeOpts.windowDays)) && Number(safeOpts.windowDays) > 0
+    ? Number(safeOpts.windowDays)
+    : DEFAULT_RETENTION_DAYS
+  const cleaned = []
+  if (Array.isArray(rawItems)) {
+    for (const raw of rawItems) {
+      const it = sanitizeItem(raw, Number.MAX_SAFE_INTEGER)
+      if (it) cleaned.push(pickWhitelistedEntry(it))
+    }
+  }
+  const rows = filterAndSortItems(cleaned, safeOpts)
+  const lines = [
+    `# Notification History (${rows.length} items, last ${days}d)`,
+    '',
+    '| Time | Kind | Result | Webhook | Title |',
+    '| --- | --- | --- | --- | --- |',
+  ]
+  for (const it of rows) {
+    const timeCell = new Date(it.ts).toISOString()
+    const kindCell = escapeMarkdownCell(it.kind)
+    const resultCell = it.result
+      ? escapeMarkdownCell(it.result === 'suppressed' && it.suppressedReason ? `${it.result} (${it.suppressedReason})` : it.result)
+      : '-'
+    const webhookCell = it.webhookResult ? escapeMarkdownCell(it.webhookResult) : '-'
+    const titleCell = escapeMarkdownCell(it.title) || '-'
+    lines.push(`| ${timeCell} | ${kindCell} | ${resultCell} | ${webhookCell} | ${titleCell} |`)
+  }
+  return lines.join('\n')
 }
 
 export function createHistoryStore(options = {}) {
@@ -336,6 +504,7 @@ export function createHistoryStore(options = {}) {
     if (typeof id !== 'string' || !ID_RE.test(id)) {
       return Promise.resolve({ removed: false, count: activeCount() })
     }
+    if (!everLoaded && !loadInFlight) void load()
     const job = queue.then(async () => {
       try {
         if (readFailed) {
@@ -382,6 +551,7 @@ export function createHistoryStore(options = {}) {
     if (!VALID_RESULTS.includes(String(result))) return Promise.resolve(false)
     const m = buildMatcher(match)
     if (!m) return Promise.resolve(false)
+    if (!everLoaded && !loadInFlight) void load()
     const job = queue.then(async () => {
       if (readFailed) {
         await readFromDisk() // 与 add 同口径：读失败时绝不用空基线覆盖磁盘历史
@@ -405,6 +575,7 @@ export function createHistoryStore(options = {}) {
     if (!VALID_WEBHOOK_RESULTS.includes(String(webhookResult))) return Promise.resolve(false)
     const m = buildMatcher(match)
     if (!m) return Promise.resolve(false)
+    if (!everLoaded && !loadInFlight) void load()
     const job = queue.then(async () => {
       if (readFailed) {
         await readFromDisk()
@@ -427,45 +598,13 @@ export function createHistoryStore(options = {}) {
   // 条目本身也浅拷贝：调用方改 it.title 之类的字段不能污染内部账本。
   // opts 可选过滤：limit / before / kind / sessionId / webhookResult / q（不区分大小写子串）。
   function list(opts) {
-    let out = activeItems().slice().sort((a, b) => b.ts - a.ts)
-    if (isPlainObject(opts)) {
-      if (typeof opts.before === 'number' && Number.isFinite(opts.before)) {
-        const before = opts.before
-        out = out.filter((it) => it.ts < before)
-      }
-      if (typeof opts.kind === 'string' && opts.kind.length > 0) {
-        out = out.filter((it) => VALID_KINDS.includes(opts.kind) && it.kind === opts.kind)
-      }
-      if (typeof opts.sessionId === 'string' && opts.sessionId.length > 0) {
-        out = out.filter((it) => it.sessionId === opts.sessionId)
-      }
-      if (typeof opts.webhookResult === 'string' && opts.webhookResult.length > 0) {
-        out = out.filter((it) => VALID_WEBHOOK_RESULTS.includes(opts.webhookResult) && it.webhookResult === opts.webhookResult)
-      }
-      if (typeof opts.q === 'string' && opts.q.length > 0) {
-        const q = opts.q.toLowerCase()
-        out = out.filter((it) => {
-          const fields = [it.title, it.subtitle, it.sessionId, it.body]
-          return fields.some((f) => typeof f === 'string' && f.toLowerCase().includes(q))
-        })
-      }
-      if (Number.isInteger(opts.limit) && opts.limit > 0) {
-        out = out.slice(0, opts.limit)
-      }
-    }
-    return out.map((it) => ({ ...it }))
+    return filterAndSortItems(activeItems(), opts).map((it) => ({ ...it }))
   }
 
   // 导出：内部走 list(opts)，只输出白名单字段的新副本，并包成稳定 JSON 信封。
   // 绝不含 URL / 密钥 / 请求头 / 原始错误 / 用户路径。
   function exportEntries(opts) {
-    const exported = list(opts).map((it) => {
-      const out = {}
-      for (const k of ALLOWED_KEYS) {
-        if (it[k] !== undefined) out[k] = it[k]
-      }
-      return out
-    })
+    const exported = list(opts).map(pickWhitelistedEntry)
     return {
       v: SCHEMA_VERSION,
       exportedAt: new Date(currentTime()).toISOString(),
@@ -474,8 +613,52 @@ export function createHistoryStore(options = {}) {
     }
   }
 
+  // 0.8.0: 导出脱敏 Markdown 表格（与 exportEntries 共享白名单与过滤规则）。
+  function exportMarkdown(opts) {
+    const exported = exportEntries(opts)
+    const windowDays = isPlainObject(opts) && Number.isFinite(Number(opts.windowDays)) && Number(opts.windowDays) > 0
+      ? Number(opts.windowDays)
+      : retention
+    return exportHistoryMarkdown(exported.items, { windowDays })
+  }
+
+  // 0.8.0: 补录审批响应耗时（毫秒，0..MAX_RESPONSE_MS），定位最近一条未记录 responseMs 的审批条目。
+  function updateResponseMs(opts) {
+    if (!opts || typeof opts !== 'object') return Promise.resolve(false)
+    const raw = opts.responseMs
+    if (typeof raw !== 'number' && typeof raw !== 'string') return Promise.resolve(false)
+    const num = Number(raw)
+    if (!Number.isFinite(num) || num < 0) return Promise.resolve(false)
+    const clamped = Math.round(Math.min(MAX_RESPONSE_MS, Math.max(0, num)))
+    const sessionId = typeof opts.sessionId === 'string' && opts.sessionId ? opts.sessionId : undefined
+    if (!everLoaded && !loadInFlight) void load()
+    const job = queue.then(async () => {
+      if (readFailed) {
+        await readFromDisk()
+        if (readFailed) return false
+      }
+      let bestIdx = -1
+      let bestTs = -1
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i]
+        if (!it || it.kind !== 'approval' || it.responseMs !== undefined) continue
+        if (sessionId !== undefined && it.sessionId !== sessionId) continue
+        const ts = Number.isFinite(it.ts) ? it.ts : 0
+        if (ts >= bestTs) { bestTs = ts; bestIdx = i }
+      }
+      if (bestIdx < 0) return false
+      const next = items.slice()
+      next[bestIdx] = { ...next[bestIdx], responseMs: clamped }
+      const ok = await writeItems(next)
+      if (ok) items = next
+      return ok
+    })
+    queue = job.catch(() => true)
+    return job
+  }
+
   return {
-    filePath: target, load, add, clear, list, remove, exportEntries, updateResult, updateWebhookResult,
+    filePath: target, load, add, clear, list, remove, exportEntries, exportMarkdown, updateResult, updateWebhookResult, updateResponseMs,
     // 诊断用：最近一次读盘是否失败（损坏/被锁）。调用方据此把"空历史"与"读失败"分开显示。
     get readFailed() { return readFailed },
   }

@@ -1,15 +1,16 @@
 // origin: lead/deepseek-v4.1-flash | 2026-12-13T11:10:00+08:00 | B5 DND Host 接线行为测试（注入假 watcher 工厂）：跟随设置启停、config 切换、卸载守卫
 process.env.DSH_NOTIFICATION_NO_TOAST = '1'
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const stateDir = mkdtempSync(join(tmpdir(), 'dshnotify-wiring-'))
+after(() => { try { rmSync(stateDir, { recursive: true, force: true }) } catch { /* ignore */ } })
 process.env.DSH_NOTIFICATION_STATE_DIR = stateDir
 // 启动设置带 respectSystemDnd=true，验证 Host 会跟着设置起 watcher
 writeFileSync(join(stateDir, 'settings.json'), JSON.stringify({ version: 1, respectSystemDnd: true }), 'utf8')

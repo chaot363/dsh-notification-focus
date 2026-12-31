@@ -104,7 +104,11 @@ test('自绘下拉：role=listbox/option 与 aria 属性齐备（可被读屏识
 
 test('自绘下拉：两处原生 select 都换成 selectControl（提示音 + TTS 语音）', () => {
   assert.ok(client.includes("const TTS_SELECT = 'tts'"), '缺少 TTS 下拉的 kind 常量')
-  assert.ok(client.includes('selectControl(k, { label: KIND_LABELS[k] || k })'), '每类提示音下拉没有换成自绘')
+  assert.ok(
+    client.includes('selectControl(k, { label: KIND_LABELS[k] || k })') ||
+    client.includes('selectControl(k, { label: KIND_LABELS[k] || k, disabled: !kindOn })'),
+    '每类提示音下拉没有换成自绘',
+  )
   assert.ok(client.includes('selectControl(TTS_SELECT, {'), '朗读语音下拉没有换成自绘')
   // 数据源不变：提示音 = state.choices + SOUND_LABELS；TTS = 系统默认 + state.voices
   assert.ok(client.includes('state.choices.map(c => ({ value: c, label: SOUND_LABELS[c] || c }))'), '提示音选项数据源丢失')
@@ -112,12 +116,11 @@ test('自绘下拉：两处原生 select 都换成 selectControl（提示音 + T
   assert.ok(client.includes('state.voices.map(v => ({ value: v, label: v }))'), 'TTS 选项没有用 state.voices')
 })
 
-test('自绘下拉：TTS 关闭语音播报时保持禁用 + 原提示文案', () => {
-  assert.ok(client.includes('disabled: !state.ttsEnabled'), '语音播报关闭时下拉必须禁用')
-  assert.ok(client.includes('先开启「语音播报」'), '禁用时必须说明原因')
-  assert.ok(client.includes('opacity: 0.55'), '禁用态要置灰')
-  // 语音播报两处入口的文案仍在
-  assert.ok(client.includes("'朗读语音'"), 'TTS 行标题丢失')
+test('自绘下拉：TTS 关闭语音播报时隐藏朗读语音与语速控件（严格渐进披露）', () => {
+  assert.ok(client.includes("ttsEffectiveAvailable && state.ttsEnabled && h('div', { className: 'dshnotify-row' }"), '朗读语音与语速控件必须受 ttsEnabled 门控')
+  assert.ok(!client.includes('disabled: !state.ttsEnabled'), 'TTS 关闭时不再渲染禁用的下拉/滑杆')
+  assert.ok(!client.includes("tUi('ui.voice.disabledHint')"), '不再重复渲染「先开启语音播报」提示')
+  assert.ok(client.includes("tUi('ui.tts.desc')"), 'TTS 开关必须保留一句话说明')
 })
 
 test('自绘下拉：提示音选中仍触发 previewSound，且不阻塞 UI / 不额外保存', () => {

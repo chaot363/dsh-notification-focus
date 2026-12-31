@@ -385,7 +385,7 @@ test('P1 pick-audio: script is pure ASCII no BOM, parses in PS 5.1, and is in pa
   assert.equal(buf.filter((b) => b > 127).length, 0)
   const text = buf.toString('utf8')
   assert.ok(text.includes('OpenFileDialog'))
-  assert.ok(text.includes('Audio Files (*.wav;*.mp3;*.m4a;*.wma;*.aac;*.flac)|*.wav;*.mp3;*.m4a;*.wma;*.aac;*.flac'))
+  assert.ok(text.includes('Audio Files (*.wav;*.mp3;*.m4a;*.wma;*.aac;*.flac;*.ogg;*.opus)|*.wav;*.mp3;*.m4a;*.wma;*.aac;*.flac;*.ogg;*.opus'))
   assertPs51Parses(file)
 
   const pubPath = resolve(root, 'package.publish.json')

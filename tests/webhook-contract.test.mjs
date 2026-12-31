@@ -265,13 +265,16 @@ test('validateWebhookCustomHeaders: accepts up to 8 safe headers preserving name
   assert.deepEqual(res.headers, input)
   assert.equal(JSON.stringify(input), before, 'input must not be mutated')
 
-  // Exact value preserved (no trimming), empty value allowed, unicode allowed.
-  const exact = validateWebhookCustomHeaders({ 'X-Space': '  keep spaces  ', 'X-Empty': '', 'X-Uni': '值' })
+  // Exact value preserved (no trimming), empty value allowed, Latin-1 allowed; non-Latin-1 rejected.
+  const exact = validateWebhookCustomHeaders({ 'X-Space': '  keep spaces  ', 'X-Empty': '', 'X-Token': 'abc-123' })
   assert.deepEqual(exact, {
     ok: true,
-    headers: { 'X-Space': '  keep spaces  ', 'X-Empty': '', 'X-Uni': '值' },
+    headers: { 'X-Space': '  keep spaces  ', 'X-Empty': '', 'X-Token': 'abc-123' },
     error: '',
   })
+  const nonLatin1 = validateWebhookCustomHeaders({ 'X-Uni': '值' })
+  assert.equal(nonLatin1.ok, false)
+  assert.equal(nonLatin1.error, 'invalid-header-value')
 
   const nine = { ...input, 'X-Custom-8': 'value-8' }
   assert.equal(validateWebhookCustomHeaders(nine).error, 'too-many-headers')

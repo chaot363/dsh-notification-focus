@@ -630,7 +630,7 @@ const VOICE_LIST_FAILED = '未能读取已安装的语音列表（可能没有�
 
 async function mountWithVoiceFetch(voiceFetch) {
   const calls = []
-  const base = makeFetch({ ...BASE_CONFIG }, calls)
+  const base = makeFetch({ ...BASE_CONFIG, ttsEnabled: true }, calls)
   globalThis.fetch = async (url, opts) => {
     const u = String(url)
     if (u.includes('/voices')) {

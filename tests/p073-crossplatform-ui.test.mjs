@@ -466,6 +466,7 @@ const pure = new Function(
   extractFn(clientSrc, 'validateWebhookCustomTemplateClient') + '\n' +
   'const WEBHOOK_FORBIDDEN_HEADER_SET = new Set(["host","content-length","transfer-encoding","connection","keep-alive","cookie","set-cookie","proxy-authorization","proxy-authenticate","proxy-connection","upgrade","te","trailer","x-forwarded-for","x-forwarded-host","x-forwarded-proto","x-real-ip","origin","referer","content-type"]);\n' +
   'const WEBHOOK_TEMPLATE_PLACEHOLDER_SET = new Set(["title","body","type","session","timestamp","host","event"]);\n' +
+  'const WEBHOOK_TEMPLATE_SAMPLE_VARS = { title: "title", body: "body", type: "success", session: "session", timestamp: "2026-01-01T00:00:00.000Z", host: "example.com", event: "notification" };\n' +
   'return { normalizeTtsRate, hintInitialPlatform, deliveryStateLine, buildTroubleshootingGuide, webhookHeaderNameError, webhookHeaderValueError, validateWebhookCustomTemplateClient };'
 )()
 
@@ -555,7 +556,8 @@ test('winrt: delivers full Windows controls, capability strip, Windows codec not
     assert.ok(strip && strip.props.role === 'list' && strip.props['aria-label'] === '平台能力摘要')
     assert.equal(capPillOf(tree, 'backend').props['data-state'], 'ok')
     assert.ok(collectText(capPillOf(tree, 'backend')).join('').includes('WinRT'))
-    assert.ok(findOne(tree, (h) => h.props && h.props['data-role'] === 'win-codec-note'), 'Windows 显示 .ogg/.opus 解码器提示')
+    const audioNote = findOne(tree, (h) => h.props && h.props['data-role'] === 'custom-audio-note')
+    assert.ok(audioNote && collectText(audioNote).join('').includes('.ogg/.opus'), 'Windows 统一自定义音频说明含 .ogg/.opus 解码器提示')
     assert.ok(findOne(tree, (h) => h.props && h.props['data-role'] === 'dnd-web-unavailable') === null)
   } finally { m.root.unmount() }
 })
@@ -692,7 +694,7 @@ test('ttsRate: slider 0.5..2.0 step 0.1 default 1.0, live save, reset button, di
     assert.equal(range.props.step, 0.1)
     assert.equal(range.props.value, 1.0)
     assert.equal(range.props['aria-valuetext'], '1.0×')
-    assert.equal(range.props.disabled, false)
+    assert.notEqual(range.props.disabled, true, 'TTS 开启时语速滑杆可用')
     let reset = buttonByAction(tree, 'reset-tts-rate')
     assert.ok(reset && isClass(reset, 'dshnotify-mini'), '缺 1.0× 重置按钮')
     assert.equal(reset.props.disabled, true, '1.0× 时重置按钮禁用')
@@ -715,9 +717,11 @@ test('ttsRate: slider 0.5..2.0 step 0.1 default 1.0, live save, reset button, di
     const off = await mountSettings('panel', { config: { ttsEnabled: false, ttsRate: 1.2 } })
     try {
       const offTree = await off.root.settle()
-      assert.equal(ttsRateInputOf(offTree).props.value, 1.2, 'GET 回填 ttsRate')
-      assert.equal(ttsRateInputOf(offTree).props.disabled, true, 'TTS 关闭时滑杆禁用')
-      assert.ok(collectText(offTree).join('\n').includes('先开启「语音播报」'), '复用 calm disabled hint')
+      assert.equal(ttsRateInputOf(offTree), null, 'TTS 关闭时隐藏语速滑杆')
+      assert.equal(voiceSelectOf(offTree), null, 'TTS 关闭时隐藏朗读语音下拉')
+      const offText = collectText(offTree).join('\n')
+      assert.ok(offText.includes('通知时读出摘要'), 'TTS 关闭时保留一句话说明')
+      assert.ok(!offText.includes('先开启「语音播报」'), 'TTS 关闭时不再重复禁用提示')
     } finally { off.root.unmount() }
   } finally { m.root.unmount() }
 })
@@ -726,14 +730,21 @@ test('audio 8 formats: regex + copy list all 8, Windows codec note only on Windo
   const win = await mountSettings('panel')
   try {
     const tree = await win.root.settle()
-    assert.ok(findOne(tree, (h) => h.props && h.props['data-role'] === 'win-codec-note'), 'Windows 显示解码器说明')
-    const text = collectText(tree).join('\n')
+    const note = findOne(tree, (h) => h.props && h.props['data-role'] === 'custom-audio-note')
+    assert.ok(note, 'Windows 显示统一自定义音频说明')
+    const text = collectText(note).join('\n')
     assert.ok(text.includes('.wav/.mp3/.m4a/.wma/.aac/.flac/.ogg/.opus') || text.includes('.ogg/.opus'), '文案列全 8 种格式')
+    assert.ok(!text.includes('Windows'), '通用格式说明不得写死 Windows 编解码器提示')
+    const winCodec = findOne(tree, (h) => h.props && h.props['data-role'] === 'win-codec-note')
+    assert.ok(winCodec && collectText(winCodec).join('\n').includes('Windows'), 'Windows 必须显示独立解码器提示')
   } finally { win.root.unmount() }
   const mac = await mountSettings('panel', { status: { platform: 'darwin', channel: 'macos-native', ttsAvailable: true, macosEnv: { backend: 'terminal-notifier', clickCapability: 'terminal-notifier' } } })
   try {
     const tree = await mac.root.settle()
-    assert.equal(findOne(tree, (h) => h.props && h.props['data-role'] === 'win-codec-note'), null, 'macOS 不显示 Windows 解码器提示')
+    assert.equal(findOne(tree, (h) => h.props && h.props['data-role'] === 'win-codec-note'), null, 'macOS 不得显示 Windows 解码器提示')
+    const macNote = findOne(tree, (h) => h.props && h.props['data-role'] === 'custom-audio-note')
+    assert.ok(macNote, 'macOS 仍显示统一自定义音频说明')
+    assert.ok(!collectText(macNote).join('\n').includes('Windows'), 'macOS 不得泄漏 Windows 解码器文案')
   } finally { mac.root.unmount() }
 })
 
@@ -774,7 +785,9 @@ test('Webhook v2: Advanced disclosure collapsed by default, opens with stats/cap
     const text = collectText(body).join('\n')
     assert.ok(text.includes('成功 3') && text.includes('失败 1') && text.includes('超时 2') && text.includes('丢弃 4'), '非敏感投递统计：' + text)
     assert.ok(text.includes('最近决策：离席条件未满足'), 'lastDecision 映射：' + text)
-    assert.ok(text.includes('安全提示：Webhook 地址、加签密钥') && text.includes('不会写入配置备份或诊断报告'), '安全微说明')
+    const privacyNote = findOne(tree, (h) => h.props && h.props['data-role'] === 'webhook-privacy')
+    assert.ok(privacyNote && collectText(privacyNote).join('').includes('隐私说明') && collectText(privacyNote).join('').includes('不会进入配置导出或诊断报告'), '统一隐私说明保留在启用开关下方')
+    assert.equal(text.includes('安全提示：'), false, '高级选项内不再重复渲染安全提示框（0.7.4 Round-06B）')
     const rows = webhookRowsOf(tree)
     assert.equal(rows.length, 1)
     const nameInput = findOne(rows[0], (h) => h.type === 'input' && h.props && h.props['aria-label'] === '自定义请求头名称')
@@ -824,6 +837,7 @@ test('Webhook v2 replace-only: unrelated save never sends headers/template; stor
     assert.ok(posts.length > 0, '无关设置应触发保存')
     for (const p of posts) {
       assert.equal('webhookCustomHeaders' in p, false, '无关保存绝不能带 webhookCustomHeaders：' + JSON.stringify(p))
+      assert.equal('webhookCustomHeadersPatch' in p, false, '无关保存绝不能带 webhookCustomHeadersPatch：' + JSON.stringify(p))
       assert.equal('webhookCustomTemplate' in p, false, '无关保存绝不能带 webhookCustomTemplate：' + JSON.stringify(p))
     }
   } finally { m.root.unmount() }
@@ -846,9 +860,9 @@ test('Webhook v2 headers: edit saves replace map, invalid stays local with role=
     tree = await m.root.settle()
     await delay(650)
     tree = await m.root.settle()
-    let saved = configPosts().filter((p) => 'webhookCustomHeaders' in p)
+    let saved = configPosts().filter((p) => 'webhookCustomHeadersPatch' in p)
     assert.equal(saved.length, 1, '编辑头值后只应保存一次')
-    assert.deepEqual(saved[0].webhookCustomHeaders, { 'X-Stored': 'new-secret-value' })
+    assert.deepEqual(saved[0].webhookCustomHeadersPatch, { keep: [], set: { 'X-Stored': 'new-secret-value' } })
     assert.equal('webhookCustomTemplate' in saved[0], false)
 
     // invalid protected header name stays local and never enters save diff
@@ -921,7 +935,7 @@ test('Webhook v2 headers: edit saves replace map, invalid stays local with role=
     let tree = await nonGeneric.root.settle()
     click(advToggleOf(tree))
     tree = await nonGeneric.root.settle()
-    assert.ok(collectText(tree).join('\n').includes('仅适用于「通用 JSON」模板'), '非 generic 显示 1 行提示')
+    assert.equal(collectText(tree).join('\n').includes('仅适用于「通用 JSON」模板'), false, '非 generic 完全隐藏自定义 JSON 模板区块（0.7.4 Round-06B）')
     assert.equal(findOne(tree, (h) => h.type === 'textarea'), null)
   } finally { nonGeneric.root.unmount() }
 })
@@ -1230,15 +1244,21 @@ test('a11y: tablist ArrowLeft/Right/Home/End selects and focuses tabs; collapsib
     tree = await m.root.settle()
     assert.equal(tabBtn(tree, 'general').props['aria-selected'], 'true')
 
-    // collapsible headers aria-controls + matching body ids (all open by default)
+    // collapsible headers aria-controls + matching body ids (customAudio / approvalActions default collapsed)
     const heads = findAll(tree, (h) => h.type === 'button' && isClass(h, 'dshnotify-collapsible-head'))
     assert.ok(heads.length >= 6)
+    const defaultClosed = new Set(['customAudio', 'approvalActions'])
     for (const head of heads) {
       const sec = head.props['data-section']
       assert.equal(head.props['aria-controls'], 'dshnotify-sec-' + sec, sec + ' aria-controls')
-      assert.equal(head.props['aria-expanded'], 'true')
+      assert.equal(head.props['aria-expanded'], defaultClosed.has(sec) ? 'false' : 'true', sec + ' default expanded')
       assert.ok(findOne(tree, (h) => h.props && h.props.id === 'dshnotify-sec-' + sec), sec + ' 缺受控容器 id')
     }
+    const customHead = heads.find((h) => h.props['data-section'] === 'customAudio')
+    click(customHead)
+    tree = await m.root.settle()
+    assert.equal(findOne(tree, (h) => h.type === 'button' && h.props['data-section'] === 'customAudio').props['aria-expanded'], 'true', 'customAudio 可展开')
+    assert.equal(findOne(tree, (h) => h.props && h.props.id === 'dshnotify-sec-customAudio').props.hidden, false, 'customAudio 展开后 hidden=false')
     // collapse webhook -> body id disappears
     const webhookHead = heads.find((h) => h.props['data-section'] === 'webhook')
     click(webhookHead)
@@ -1246,4 +1266,59 @@ test('a11y: tablist ArrowLeft/Right/Home/End selects and focuses tabs; collapsib
     assert.equal(findOne(tree, (h) => h.props && h.props.id === 'dshnotify-sec-webhook'), null)
     assert.equal(findOne(tree, (h) => h.type === 'button' && h.props['data-section'] === 'webhook').props['aria-expanded'], 'false')
   } finally { m.root.unmount() }
+})
+
+test('Webhook v2 headers patch: preserves untouched stored headers via keep[], scrubs saved rows and resets dirty', async () => {
+  const m = await mountSettings('panel', {
+    config: {
+      webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: 'generic',
+      webhookCustomHeadersCount: 1, webhookCustomHeaderNames: ['X-Existing'],
+    },
+  })
+  try {
+    let tree = await m.root.settle()
+    click(advToggleOf(tree))
+    tree = await m.root.settle()
+    const addBtn = buttonByAction(tree, 'add-webhook-header')
+    click(addBtn)
+    tree = await m.root.settle()
+    const rows = webhookRowsOf(tree)
+    assert.equal(rows.length, 2)
+    findOne(rows[1], (h) => h.props && h.props['aria-label'] === '自定义请求头名称').props.onChange({ target: { value: 'X-Added' } })
+    tree = await m.root.settle()
+    const rows2 = webhookRowsOf(tree)
+    findOne(rows2[1], (h) => h.props && h.props['aria-label'] === '自定义请求头值').props.onChange({ target: { value: 'secret-v2' } })
+    tree = await m.root.settle()
+    await delay(650)
+    tree = await m.root.settle()
+    const patchPosts = configPosts().filter((p) => 'webhookCustomHeadersPatch' in p)
+    assert.equal(patchPosts.length, 1, '新增请求头应以 patch 保存')
+    assert.deepEqual(patchPosts[0].webhookCustomHeadersPatch, { keep: ['X-Existing'], set: { 'X-Added': 'secret-v2' } })
+    // Saved row values must be scrubbed back to empty & masked
+    const scrubbedRows = webhookRowsOf(tree)
+    assert.equal(scrubbedRows.length, 2)
+    const addedVal = findOne(scrubbedRows[1], (h) => h.props && h.props['aria-label'] === '自定义请求头值')
+    assert.equal(addedVal.props.value, '', '保存成功后明文请求头值必须清空')
+    // Subsequent unrelated save must not re-send webhookCustomHeadersPatch
+    const hist = findAll(tree, (h) => h.type === 'input' && h.props && h.props['aria-label'] === '记录通知')[0]
+    hist.props.onChange({ target: { checked: false } })
+    tree = await m.root.settle()
+    await delay(650)
+    tree = await m.root.settle()
+    assert.equal(configPosts().filter((p) => 'webhookCustomHeadersPatch' in p).length, 1, '后续无关保存不得重发 webhookCustomHeadersPatch')
+  } finally { m.root.unmount() }
+})
+
+test('Audio tab: omits TTS cardGroup on headless Linux and splits systemDnd into its own cardGroup', async () => {
+  const headless = await mountSettings('panel', {
+    status: { platform: 'linux', channel: 'linux-freedesktop', ttsAvailable: false, linuxEnv: { sessionBus: true, backend: 'dbus' } },
+  })
+  try {
+    const tree = await headless.root.settle()
+    const audio = findOne(tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'audio')
+    assert.ok(audio)
+    assert.equal(findOne(audio, (h) => h.props && h.props['data-group'] === 'tts'), null, 'Linux 无 TTS 时不得渲染空 TTS 卡片')
+    assert.ok(findOne(audio, (h) => h.props && h.props['data-group'] === 'custom'), '自定义本地音频卡片必须存在')
+    assert.ok(findOne(audio, (h) => h.props && h.props['data-group'] === 'systemDnd'), '系统免打扰必须独立成卡片分组')
+  } finally { headless.root.unmount() }
 })

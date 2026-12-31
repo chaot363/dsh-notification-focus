@@ -209,7 +209,9 @@ test('退出码 3 = 系统明确拒发的确定性失败（deliver 不回退兜�
   // （P2-2 改版：zh 字面量移入 i18n.js 词表，index.js 按生效语言取词，见报告偏离）
   const i18nSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'i18n.js'), 'utf8').replace(/\r\n/g, '\n')
   assert.ok(i18nSrc.includes('Windows 明确拒绝了通知'), '/test 的 note 要说明是系统拒发（zh 词表逐字保留）')
-  const routesSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'routes.js'), 'utf8').replace(/\r\n/g, '\n')
+  const routesSrc = ['routes.js', 'routes/health.js']
+    .map((f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', f), 'utf8').replace(/\r\n/g, '\n'))
+    .join('\n')
   assert.ok(routesSrc.includes("'host.test.noteRejected'"), "/test 的 note 应按生效语言取词")
 })
 

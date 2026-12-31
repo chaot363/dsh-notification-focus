@@ -6,7 +6,7 @@
 
 | Version | Supported |
 |---|---|
-| `0.7.x` (current; release install pin `0.7.2`) | ✅ |
+| `0.7.x` (current; release install pin `0.7.4`) | ✅ |
 | `0.6.x` and earlier | ❌ (unsupported; upgrade to `0.7.x` with DSH Desktop `>=0.3.0-rc.1`) |
 
 ### Security model
@@ -17,7 +17,7 @@
 - **Approval actions are opt-in and never bypass DSH.** `approvalButtons` defaults to `false` and `approveEnabled` defaults to `false`. The advanced "Approve once" button appears only when a command preview exists, uses a **single-use token valid for at most 120 seconds bound to the actual tool call and its arguments**, and **never calls `ctx.approval.decide` or `ctx.approval.request`**. The "Reject" token is also single-use (30 minutes). Linux L8 D-Bus approval actions are opt-in and default off, enabled only when the notification daemon advertises the `actions` capability. DSH's in-app approval card remains authoritative.
 - **Known token exposure trade-off.** Because "Approve once" tokens travel in the notification payload, they are stored by Windows in notification records (and may be exposed to the desktop notification daemon on Linux when L8 actions are enabled); a process running under the same user account with equal rights could read and replay one within its 120-second lifetime. This is exactly why the feature is off by default and why important approvals should be confirmed in the DSH card.
 - **Minimised toast content.** Completion toasts contain only a short, sanitized excerpt of the reply (≤ 140 Unicode codepoints, with emoji, markdown emphasis and illegal XML characters stripped) — never full raw transcripts. This is a display limit, not a secret-redaction guarantee.
-- **Scrubbed diagnostics and backups.** Export Diagnostics, `/export`, `/report` and the guided `#3`/`#4` troubleshooting card's one-click scrubbed diagnostic report remove Windows and POSIX user paths (`C:\Users\<name>`, `%USERPROFILE%`, `/Users/<name>`, `/home/<name>`) and scrub `errorTail` (URLs/credentials/assignment-style secrets), and never include notification bodies or session ids. All **5 Webhook sensitive/custom fields** — `webhookUrl`, `webhookEnabled`, `webhookSecret`, `webhookCustomHeaders`, `webhookCustomTemplate` — are automatically stripped from config backups/exports/imports and diagnostics (reports expose only non-sensitive flags such as `signed=yes`, `customHeaders=N`, `customTemplate=yes`).
+- **Scrubbed diagnostics and backups.** Export Diagnostics, `/export`, `/report` and the guided `#3`/`#4` troubleshooting card's one-click scrubbed diagnostic report remove Windows and POSIX user paths (`C:\Users\<name>`, `%USERPROFILE%`, `/Users/<name>`, `/home/<name>`) and scrub `errorTail` (URLs/credentials/assignment-style secrets), and never include notification bodies or session ids. All sensitive Webhook fields — `webhookUrl`, `webhookEnabled`, `webhookSecret`, `webhookCustomHeaders`, `webhookCustomTemplate`, and multi-target `webhookTargets` — as well as local workspace path rules (`mutedWorkspaces` / `workspaceRules`) are automatically stripped from config backups/exports/imports and diagnostics (reports expose only non-sensitive flags such as `signed=yes`, `customHeaders=N`, `customTemplate=yes`).
 
 ### Reporting a vulnerability
 
@@ -37,7 +37,7 @@ You should receive an acknowledgement and a fix timeline once the report is tria
 
 | 版本 | 是否支持 |
 |---|---|
-| `0.7.x`（当前；发布安装固定 `0.7.2`） | ✅ |
+| `0.7.x`（当前；发布安装固定 `0.7.4`） | ✅ |
 | `0.6.x` 及更早 | ❌（不再支持；请升级到 `0.7.x` 并搭配 DSH Desktop `>=0.3.0-rc.1`） |
 
 ### 安全模型
@@ -48,7 +48,7 @@ You should receive an acknowledgement and a fix timeline once the report is tria
 - **审批操作需手动开启，绝不绕过 DSH。** `approvalButtons` 默认 `false`，`approveEnabled` 默认 `false`。高级「批准一次」按钮仅在存在命令预览时出现，使用**一次性、最多 120 秒、绑定真实工具调用及其参数的令牌**，且**绝不调用 `ctx.approval.decide` 或 `ctx.approval.request`**。「拒绝」令牌同样一次性（30 分钟）。Linux L8 D-Bus 审批动作需手动开启且默认关闭，仅在通知守护进程声明 `actions` 能力时启用。DSH 应用内审批卡片仍是权威流程。
 - **已知令牌暴露取舍。** 「批准一次」令牌随通知载荷传递，会被 Windows 写入通知记录（启用 Linux L8 动作时也可能暴露给桌面通知守护进程）；同账号下同等权限的进程理论上可在 120 秒有效期内读取并重放。这正是该功能默认关闭、重要审批仍建议在 DSH 卡片内确认的原因。
 - **精简通知内容。** 任务完成通知只包含一小段经过清洗的回复摘要（≤ 140 个 Unicode 码点，剔除表情符号、Markdown 强调符与非法 XML 字符），绝不包含完整原始对话；这是展示层面的长度限制，并非额外的敏感信息脱敏保证。
-- **脱敏诊断与备份。** 导出诊断、`/export`、`/report` 以及 `#3`/`#4` 引导式排查卡片的一键脱敏诊断报告会移除 Windows 与 POSIX 用户路径（`C:\Users\<name>`、`%USERPROFILE%`、`/Users/<name>`、`/home/<name>`）并脱敏 `errorTail`（URL/凭据/赋值式密钥），不包含通知正文与会话 id。全部 **5 个 Webhook 敏感/自定义字段** —— `webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate` —— 都会从配置备份/导出/导入与诊断中自动剥离（报告只显示 `signed=yes`、`customHeaders=N`、`customTemplate=yes` 等非敏感标记）。
+- **脱敏诊断与备份。** 导出诊断、`/export`、`/report` 以及 `#3`/`#4` 引导式排查卡片的一键脱敏诊断报告会移除 Windows 与 POSIX 用户路径（`C:\Users\<name>`、`%USERPROFILE%`、`/Users/<name>`、`/home/<name>`）并脱敏 `errorTail`（URL/凭据/赋值式密钥），不包含通知正文与会话 id。全部敏感 Webhook 字段 —— `webhookUrl`、`webhookEnabled`、`webhookSecret`、`webhookCustomHeaders`、`webhookCustomTemplate` 及多目标 `webhookTargets` —— 以及本地工作区路径规则（`mutedWorkspaces` / `workspaceRules`）都会从配置备份/导出/导入与诊断中自动剥离（报告只显示 `signed=yes`、`customHeaders=N`、`customTemplate=yes` 等非敏感标记）。
 
 ### 如何报告安全问题
 

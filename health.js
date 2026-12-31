@@ -98,14 +98,20 @@ export function scrubUserPaths(text) {
       s = s.replace(new RegExp(escaped, 'gi'), '<USERPROFILE>')
     } catch { /* ignore：非法正则绝不阻断报告 */ }
   }
-  // Windows 用户目录：只吃用户名段，保留后面的 \AppData\... 子路径与标点终止符。
-  s = s.replace(/[A-Za-z]:[\\/]Users[\\/][^\\/"'\s():,\r\n\t]+/gi, '<USERPROFILE>')
-  s = s.replace(/[A-Za-z]:[\\/]Documents and Settings[\\/][^\\/"'\s():,\r\n\t]+/gi, '<USERPROFILE>')
+  // Windows 用户目录：只吃用户名段（允许带空格，如 C:\Users\John Doe\...），
+  // 保留后面的 \AppData\... 子路径与标点终止符（0.7.4：带空格用户名不得残留 " Doe"）。
+  s = s.replace(/[A-Za-z]:[\\/]Users[\\/](?:[^\\/\s"'(),:;]+(?: +[^\\/\s"'(),:;]+)*)/gi, '<USERPROFILE>')
+  s = s.replace(/[A-Za-z]:[\\/]Documents and Settings[\\/](?:[^\\/\s"'(),:;]+(?: +[^\\/\s"'(),:;]+)*)/gi, '<USERPROFILE>')
+  // UNC 路径 \\server\Users\<name>（含带空格用户名）：整段替换成 <USERPROFILE>。
+  s = s.replace(/\\\\[^\\/\s"'(),:;]+[\\/]+Users[\\/](?:[^\\/\s"'(),:;]+(?: +[^\\/\s"'(),:;]+)*)/gi, '<USERPROFILE>')
   // POSIX macOS：/Users/<name> -> <USERPROFILE>，但保留系统共享目录 /Users/Shared。
   s = s.replace(/\/Users\/(?!Shared(?:[\/\s"'),:;]|$))[^\/\\\s"'():,\r\n\t]+/g, '<USERPROFILE>')
   // POSIX Linux：/home/<name> -> <USERPROFILE>；裸 /home（无用户名段）不动，
   // /usr /var /opt /etc /tmp 等系统目录不在匹配范围内。
   s = s.replace(/\/home\/[^\/\\\s"'():,\r\n\t]+/g, '<USERPROFILE>')
+  // POSIX root 家目录 /root/... 与波浪线家目录 ~/...（0.7.4）：系统目录白名单仍保留。
+  s = s.replace(/(?<![A-Za-z0-9_.-])\/root(?=\/|$|[\s"'(),:;])/g, '<USERPROFILE>')
+  s = s.replace(/(?<![A-Za-z0-9_.-])~(?=[\\/])/g, '<USERPROFILE>')
   return s.replace(/\s+/g, ' ').trim()
 }
 
@@ -141,8 +147,15 @@ export function scrubDiagnosticText(text) {
     const authOut = hasCreds ? '<redacted>@' + hostPort : authority
     const host = hostPort.toLowerCase().replace(/^\[|\]$/g, '').split(':')[0]
     const pathLower = pathPart.toLowerCase()
+    // 0.7.4：不透明长路径段（如 /hooks/opaque/<token> 或 /<base64-ish>）也按 Webhook URL 整段隐藏。
+    const hasOpaqueSegment = pathPart.split('/').filter(Boolean).some((seg) =>
+      seg.length >= 24 && /^[A-Za-z0-9._~-]+$/.test(seg) && /[A-Za-z]/.test(seg) && /[0-9]/.test(seg))
     const webhookLike =
+      hasCreds ||
       host === 'hooks.slack.com' ||
+      host === 'ntfy.sh' ||
+      host.endsWith('.ntfy.sh') ||
+      /(^|\.)ntfy\./i.test(host) ||
       (/(^|\.)discord(app)?\.com$/.test(host) && pathLower.includes('/api/webhooks')) ||
       (host === 'oapi.dingtalk.com' && pathLower.includes('/robot/send')) ||
       ((host === 'open.feishu.cn' || host === 'open.larksuite.com') && pathLower.includes('/open-apis/bot')) ||
@@ -151,22 +164,86 @@ export function scrubDiagnosticText(text) {
       host === 'api.telegram.org' ||
       /\/webhook(?:\/|$)/i.test(pathLower) ||
       /\/hooks?\//i.test(pathLower) ||
-      /\/services\//i.test(pathLower)
+      /\/services\//i.test(pathLower) ||
+      hasOpaqueSegment
     if (webhookLike) return '<WEBHOOK_URL>'
-    const sensitiveQuery = Boolean(query) &&
-      /(?:^|[?&])(?:token|secret|sign|signature|key|apikey|api_key|api-key|password|passwd|pwd|sig|auth|authorization|webhook|webhooksecret|webhook_secret|access_token|accesstoken|bearer|code)=/i.test(query)
+    // 查询串逐参数检查（0.7.4 补齐 access_key / client_secret / x-api-key 等带前缀的参数名）。
+    const sensitiveQuery = Boolean(query) && query.slice(1).split('#')[0].split('&').some((pair) => {
+      const name = pair.split('=')[0].toLowerCase()
+      if (!name) return false
+      return /(?:token|secret|key|sign|signature|password|passwd|pwd|auth|authorization|sig|webhook|bearer|credential|cookie)/.test(name)
+    })
     const queryOut = query ? (sensitiveQuery ? '?<redacted>' : query) : ''
     return scheme + authOut + pathPart + queryOut + hash
   })
+  // 0.7.4：JSON 形态敏感键（引号键）值级擦除（"webhookSecret":"..." / "webhookUrl":"..." /
+  // "customHeaders":{...} / "headers":{...} 等），对象/数组值按括号配对整体替换。
+  {
+    const isSensitiveJsonKey = (key) => /^(?:webhook(?:url|secret|customheaders|customtemplate)|customheaders|customtemplate|headers|authorization|proxy-authorization|cookie|set-cookie|access[_-]?key|access[_-]?token|client[_-]?secret|api[_-]?key|apikey|x-api-key|password|passwd|pwd|secret|token|signature|sign|auth)$/i.test(String(key || ''))
+    let out = ''
+    let last = 0
+    let idx = 0
+    for (;;) {
+      const re = /(["'])([A-Za-z0-9_-]{2,64})\1(\s*:\s*)/g
+      re.lastIndex = idx
+      const m = re.exec(s)
+      if (!m) break
+      if (!isSensitiveJsonKey(m[2])) { idx = m.index + 1; continue }
+      const valStart = m.index + m[0].length
+      let end = valStart
+      const ch = s[valStart]
+      if (ch === '"' || ch === "'") {
+        const q = ch
+        end = valStart + 1
+        while (end < s.length) {
+          const c = s[end]
+          if (c === '\\') { end += 2; continue }
+          if (c === q) { end += 1; break }
+          end += 1
+        }
+        out += s.slice(last, valStart) + q + '<redacted>' + q
+        last = end
+        idx = end
+      } else if (ch === '{' || ch === '[') {
+        let depth = 0
+        let quote = ''
+        end = valStart
+        while (end < s.length) {
+          const c = s[end]
+          if (quote) {
+            if (c === '\\') { end += 2; continue }
+            if (c === quote) quote = ''
+          } else if (c === '"' || c === "'") quote = c
+          else if (c === '{' || c === '[') depth++
+          else if (c === '}' || c === ']') { depth--; if (depth === 0) { end += 1; break } }
+          end += 1
+        }
+        out += s.slice(last, valStart) + '"<redacted>"'
+        last = end
+        idx = end
+      } else {
+        let rawEnd = valStart
+        while (rawEnd < s.length && !/[,}\]\r\n]/.test(s[rawEnd])) rawEnd += 1
+        const rawVal = s.slice(valStart, rawEnd)
+        const trimmed = rawVal.replace(/\s+$/, '')
+        out += s.slice(last, valStart) + '<redacted>' + rawVal.slice(trimmed.length)
+        last = rawEnd
+        idx = rawEnd
+      }
+    }
+    s = out + s.slice(last)
+  }
   // Authorization / Proxy-Authorization 头
   s = s.replace(/\b((?:proxy-)?authorization\s*:\s*)(?:(?:bearer|basic|digest|token)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1<redacted>')
+  // 0.7.4：Cookie / Set-Cookie 头（值到下一个已知头、URL 占位或行尾为止）。
+  s = s.replace(/\b((?:set-)?cookie\s*:\s*)[^\r\n]*?(?=(?:\s+(?:(?:proxy-)?authorization|x-[a-z0-9-]+|(?:set-)?cookie|webhookurl)\s*:|\s+https?:\/\/|\s+<WEBHOOK_URL>|\s+<redacted>|\r?\n|$))/gi, '$1<redacted>')
   // 裸 Bearer / Basic token
   s = s.replace(/\b(Bearer)\s+[A-Za-z0-9._~+\/=-]+/gi, '$1 <redacted>')
   s = s.replace(/\b(Basic)\s+[A-Za-z0-9._~+\/=-]+/gi, '$1 <redacted>')
   // X-*-Token / X-*-Key / X-*-Secret / X-*-Auth / X-*-Sign 头
   s = s.replace(/\b(x-[a-z0-9-]*(?:token|key|secret|auth|sign)[a-z0-9-]*\s*:\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1<redacted>')
-  // secret= / token= / webhookSecret= / password= / apiKey= 等赋值
-  s = s.replace(/\b([A-Za-z0-9_-]*(?:secret|token|password|passwd|api[_-]?key|apikey|signature|webhooksecret)[A-Za-z0-9_-]*\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,&;]+)/gi, '$1<redacted>')
+  // secret= / token= / webhookSecret= / webhookUrl= / password= / apiKey= / access_key= 等赋值
+  s = s.replace(/\b([A-Za-z0-9_-]*(?:secret|token|password|passwd|api[_-]?key|apikey|access[_-]?key|signature|webhooksecret|webhookurl|customheaders|cookie)[A-Za-z0-9_-]*\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,&;]+)/gi, '$1<redacted>')
   return scrubUserPaths(s)
 }
 
@@ -698,6 +775,10 @@ export function buildDiagnosticReport({
   settingsSummary, lastClickAction, identity, dnd,
   channel, linuxEnv, macosEnv, webhookStats, webhookTelemetry, audioExtCount, ttsAvailable,
   fallbackReason, webFallbackReason, lastDecision,
+  configSummary, enabled, typesMode, types, alwaysNotify, minDurationSec,
+  quietNow, quietStart, quietEnd, snoozeActive, respectSystemDnd, mutedSessionsCount, lastSuppressed,
+  webhookTargetsEnabledCount, digestWindowSec, autoDismissToasts, workspaceRulesCount,
+  sensitiveValues, redactValues, knownSensitiveValues, sensitiveValueList,
 }, locale = 'zh') {
   const lines = []
   // 中文是双宽字符，padEnd 按字符数会在终端里歪掉；直接 key: value 最稳
@@ -707,8 +788,21 @@ export function buildDiagnosticReport({
   // 没有这个时间点就看不出「探针 Unknown」和「投递被拒」的时间错位。
   const fmtTime = (v) => {
     if (v === null || v === undefined || v === '') return 'unknown'
-    const d = new Date(v)
-    return Number.isNaN(d.getTime()) ? String(v) : d.toISOString()
+    let d
+    try { d = new Date(v) } catch { return 'invalid' }
+    if (Number.isNaN(d.getTime())) return safe(v, 40) || 'invalid'
+    try { return d.toISOString() } catch { return 'invalid' }
+  }
+  const cfgObj = (o) => (o && typeof o === 'object' && !Array.isArray(o)) ? o : {}
+  const cfgSummary = { ...cfgObj(settingsSummary), ...cfgObj(configSummary) }
+  const cfgTop = {
+    enabled, typesMode, types, alwaysNotify, minDurationSec, quietNow, quietStart, quietEnd,
+    snoozeActive, respectSystemDnd, mutedSessionsCount, lastSuppressed,
+    webhookTargetsEnabledCount, digestWindowSec, autoDismissToasts, workspaceRulesCount,
+  }
+  const cfgVal = (k) => {
+    if (Object.prototype.hasOwnProperty.call(cfgSummary, k) && cfgSummary[k] !== undefined) return cfgSummary[k]
+    return cfgTop[k]
   }
   const VALID_REPORT_CHANNELS = ['winrt', 'macos-native', 'linux-freedesktop', 'web']
   const platformText = String(platform || '')
@@ -732,6 +826,15 @@ export function buildDiagnosticReport({
   put(th(locale, 'host.health.report.statusCode'), health?.code || 'unknown')
   put(th(locale, 'host.health.report.level'), health?.level || 'unknown')
   put(th(locale, 'host.health.report.description'), safe(health?.title || '', 400))
+  // 0.7.4：安全排障字段（只输出脱敏后的 hint 与白名单动作；不含 sessionId/token/正文/窗口标题）。
+  put('health.hint', safe(health?.hint || '', 400))
+  {
+    const allowedActions = Object.values(ACTIONS)
+    const acts = Array.isArray(health?.actions)
+      ? health.actions.filter((a) => typeof a === 'string' && allowedActions.includes(a)).slice(0, 12)
+      : []
+    put('health.actions', acts.join(',') || 'none')
+  }
   lines.push('')
   lines.push(th(locale, 'host.health.report.environment'))
   put(th(locale, 'host.health.report.pluginVersion'), pluginVersion || 'unknown')
@@ -796,6 +899,11 @@ export function buildDiagnosticReport({
     }
     const probeErr = localizeProbeError(probe?.error || '', locale)
     put(th(locale, 'host.health.report.probeError'), probeErr ? safe(probeErr, 300) : '')
+    // 0.7.4：Windows 探针环境安全字段（只允许短 token / 布尔三态，绝不输出未知字符串）。
+    put('probe.psVersion', probe?.psVersion ? safe(probe.psVersion, 40) : 'unknown')
+    put('probe.languageMode', probe?.languageMode ? safe(probe.languageMode, 40) : 'unknown')
+    put('probe.shortcutConflict', typeof probe?.shortcutConflict === 'boolean' ? (probe.shortcutConflict ? 'yes' : 'no') : 'unknown')
+    put('probe.explorerInSession', typeof probe?.explorerInSession === 'boolean' ? (probe.explorerInSession ? 'yes' : 'no') : 'unknown')
   } else if (effectiveChannel === 'macos-native') {
     // macOS 分区：只输出 macOS 原生通知相关字段，绝不夹带 Windows AUMID/注册表/VBScript/QUNS/ShowBanner/PowerShell。
     lines.push(th(locale, 'host.health.report.macosSection'))
@@ -924,7 +1032,7 @@ export function buildDiagnosticReport({
           ? whStats
           : (whSummary.webhookCounters && typeof whSummary.webhookCounters === 'object' ? whSummary.webhookCounters : null))
       if (counterSrc) {
-        for (const k of ['sent', 'failed', 'timeout', 'dropped', 'skippedDisabled', 'skippedNoUrl', 'skippedTrigger', 'skippedNotAway']) {
+        for (const k of ['sent', 'failed', 'timeout', 'dropped', 'skippedDisabled', 'skippedNoUrl', 'skippedTrigger', 'skippedNotAway', 'skippedKind', 'skippedQuiet']) {
           if (!Object.prototype.hasOwnProperty.call(counterSrc, k)) continue
           const n = counterSrc[k]
           if (typeof n === 'number' && Number.isFinite(n) && n >= 0) extras.push(k + '=' + Math.floor(n))
@@ -938,6 +1046,95 @@ export function buildDiagnosticReport({
   }
   if (settingsSummary?.notifySubagentErrors === true) {
     put('subagentErrors', 'on')
+  }
+  // 0.7.4：配置与抑制摘要（全部枚举/数字/脱敏三态；绝不输出会话 id、正文或凭据）。
+  {
+    const triState = (v) => (v === true ? 'on' : v === false ? 'off' : 'unknown')
+    put('enabled', triState(cfgVal('enabled')))
+    const mode = cfgVal('typesMode')
+    put('typesMode', mode === 'custom' || mode === 'all' ? mode : 'unknown')
+    const validTypes = ['success', 'approval', 'needs-input', 'error', 'idle']
+    const rawTypes = cfgVal('types')
+    if (Array.isArray(rawTypes)) {
+      const list = [...new Set(rawTypes.filter((k) => typeof k === 'string' && validTypes.includes(k)))]
+      put('types', list.length ? list.join(',') : 'none')
+    } else {
+      put('types', 'unknown')
+    }
+    put('alwaysNotify', triState(cfgVal('alwaysNotify')))
+    const md = Number(cfgVal('minDurationSec'))
+    put('minDurationSec', Number.isFinite(md) && md >= 0 && md <= 3600 ? String(Math.round(md)) : 'unknown')
+    put('quietNow', triState(cfgVal('quietNow')))
+    const safeClock = (v) => {
+      if (typeof v === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v)) return v
+      if (v === '' || v === null || v === undefined) return 'none'
+      return safe(v, 16) || 'none'
+    }
+    put('quietStart', safeClock(cfgVal('quietStart')))
+    put('quietEnd', safeClock(cfgVal('quietEnd')))
+    put('snoozeActive', triState(cfgVal('snoozeActive')))
+    put('respectSystemDnd', triState(cfgVal('respectSystemDnd')))
+    const mcRaw = cfgVal('mutedSessionsCount')
+    const mc = Number(mcRaw)
+    const mutedCount = (mcRaw !== undefined && mcRaw !== null && Number.isFinite(mc) && mc >= 0)
+      ? Math.floor(mc)
+      : (Array.isArray(cfgVal('mutedSessions')) ? cfgVal('mutedSessions').length : null)
+    put('mutedSessionsCount', mutedCount === null ? 'unknown' : String(mutedCount))
+    const mwcRaw = cfgVal('mutedWorkspacesCount')
+    const mwc = Number(mwcRaw)
+    const mutedWsCount = (mwcRaw !== undefined && mwcRaw !== null && Number.isFinite(mwc) && mwc >= 0)
+      ? Math.floor(mwc)
+      : (Array.isArray(cfgVal('mutedWorkspaces')) ? cfgVal('mutedWorkspaces').length : null)
+    if (mutedWsCount !== null) put('mutedWorkspacesCount', String(mutedWsCount))
+    // 0.8.0 非敏感配置摘要：仅输出纯数字/布尔，绝不输出目标 URL、密钥、名称或工作区路径。
+    const wtRaw = cfgVal('webhookTargetsEnabledCount')
+    const wtNum = Number(wtRaw)
+    const wtEnabledCount = (wtRaw !== undefined && wtRaw !== null && wtRaw !== '' && Number.isFinite(wtNum) && wtNum >= 0)
+      ? Math.min(99, Math.floor(wtNum))
+      : (Array.isArray(cfgVal('webhookTargets'))
+        ? Math.min(99, cfgVal('webhookTargets').filter((t) => t && typeof t === 'object' && t.enabled === true).length)
+        : null)
+    if (wtEnabledCount !== null) put('webhookTargetsEnabledCount', String(wtEnabledCount))
+    const dwRaw = cfgVal('digestWindowSec')
+    if (typeof dwRaw === 'number' && Number.isFinite(dwRaw) && dwRaw >= 0 && dwRaw <= 60) {
+      put('digestWindowSec', String(Math.round(dwRaw)))
+    }
+    const adt = cfgVal('autoDismissToasts')
+    if (typeof adt === 'boolean') {
+      put('autoDismissToasts', adt ? 'on' : 'off')
+    }
+    const wrcRaw = cfgVal('workspaceRulesCount')
+    const wrcNum = Number(wrcRaw)
+    const wsRulesCount = (wrcRaw !== undefined && wrcRaw !== null && wrcRaw !== '' && Number.isFinite(wrcNum) && wrcNum >= 0)
+      ? Math.min(999, Math.floor(wrcNum))
+      : (cfgVal('workspaceRules') && typeof cfgVal('workspaceRules') === 'object' && !Array.isArray(cfgVal('workspaceRules'))
+        ? Math.min(999, Object.keys(cfgVal('workspaceRules')).length)
+        : null)
+    if (wsRulesCount !== null) put('workspaceRulesCount', String(wsRulesCount))
+    const suppressedEntries = []
+    const addSuppressed = (reason, count) => {
+      const r = String(reason == null ? '' : reason)
+      if (!/^[a-z][a-z0-9-]{0,32}$/i.test(r)) return
+      const n = Number(count)
+      if (!Number.isFinite(n) || n < 0) return
+      suppressedEntries.push(r.toLowerCase() + '=' + Math.floor(n))
+    }
+    const sup = cfgVal('lastSuppressed')
+    if (Array.isArray(sup)) {
+      for (const item of sup.slice(0, 20)) {
+        if (item && typeof item === 'object') addSuppressed(item.reason ?? item.result ?? item.kind ?? '', item.count ?? item.n ?? 0)
+      }
+    } else if (sup && typeof sup === 'object' && typeof sup.reason === 'string') {
+      addSuppressed(sup.reason, sup.count ?? sup.n ?? 0)
+    } else if (sup && typeof sup === 'object') {
+      for (const [k, v] of Object.entries(sup).slice(0, 20)) addSuppressed(k, v)
+    } else if (typeof sup === 'string') {
+      for (const part of sup.split(/[,;\s]+/).slice(0, 40)) {
+        const m = part.match(/^([a-z][a-z0-9-]{0,32})=(\d+)$/i)
+        if (m) addSuppressed(m[1], m[2])
+      }
+    }
+    put('lastSuppressed', suppressedEntries.length ? [...new Set(suppressedEntries)].sort().slice(0, 20).join(', ') : 'none')
   }
   if (isWin || identity != null) {
     const id = identity && typeof identity === 'object' ? identity : {}
@@ -995,7 +1192,7 @@ export function buildDiagnosticReport({
     }
     put(th(locale, 'host.health.report.timeout15s'), lastDelivery.timeout ? 'yes' : 'no')
     if (isWin) put(th(locale, 'host.health.report.fallbackScript'), lastDelivery.fallback ? 'yes' : 'no')
-    put(th(locale, 'host.health.report.time'), new Date(lastDelivery.at).toISOString())
+    put(th(locale, 'host.health.report.time'), fmtTime(lastDelivery.at))
     if (isWin) {
       put(th(locale, 'host.health.report.deliveryAumid'), safe(lastDelivery.aumid || probe?.aumid || 'unknown', 120))
       put(th(locale, 'host.health.report.deliverySuppressedSetting'), parseSuppressedSetting(lastDelivery.stderr || lastDelivery.stderrTail || '')
@@ -1014,7 +1211,23 @@ export function buildDiagnosticReport({
     lines.push(th(locale, 'host.health.report.notDeliveredYet'))
   }
   put(th(locale, 'host.health.report.consecutiveFailures'), String(failStreak || 0))
-  return lines.join('\n')
+  let reportText = lines.join('\n')
+  // 0.7.4：可选的值级精确擦除（已知敏感值清单，如 Webhook URL/密钥/自定义头/模板）。
+  // 过滤短串、普通版本号与系统目录，避免误删 0.7.4、/usr/bin/env 等无害内容。
+  {
+    const known = []
+    for (const list of [sensitiveValues, redactValues, knownSensitiveValues, sensitiveValueList]) {
+      if (!Array.isArray(list)) continue
+      for (const raw of list) if (typeof raw === 'string' && raw) known.push(raw)
+    }
+    const safeToErase = (v) => v.length >= 4 &&
+      !v.includes('<redacted>') &&
+      !/^v?\d+(?:\.\d+)+(?:[-+][A-Za-z0-9.-]+)?$/.test(v) &&
+      !/^\/(?:usr|var|opt|etc|tmp|bin|sbin|lib|lib64|proc|sys|dev)(?:\/|$)/.test(v)
+    const unique = [...new Set(known)].filter(safeToErase).sort((a, b) => b.length - a.length)
+    for (const v of unique) reportText = reportText.split(v).join('<redacted>')
+  }
+  return reportText
 }
 /**
  * 生成"一键报错"的 GitHub issue 链接：把诊断摘要塞进 body，用户点一下就到作者仓库。

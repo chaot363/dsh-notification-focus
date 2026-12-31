@@ -146,7 +146,9 @@ test('历史禁用等其它分支形状兼容：enabled 仍如实回显，响应
 })
 
 test('B4 诊断：失败分支写 actionDiag 且只含条数、不泄露标题/会话 id/正文', () => {
-  const src = readSource(fileURLToPath(new URL('../routes.js', import.meta.url)), 'utf8')
+  const src = ['../routes.js', '../routes/history.js']
+    .map((p) => readSource(fileURLToPath(new URL(p, import.meta.url)), 'utf8'))
+    .join('\n')
   assert.ok(src.includes("h.actionDiag('history clear failed: persisted=false kept=' + kept.length)"), '失败必须写 actionDiag 诊断（只拼 kept.length，不含任何记录内容）')
   assert.ok(src.includes('cleared = (await h.historyStore.clear()) === true'), '路由必须 await historyStore.clear() 并检查 boolean 返回值')
   assert.ok(!src.includes("void historyStore.clear()"), '旧的 void clear 不等待写法必须消失')

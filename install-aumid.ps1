@@ -214,6 +214,8 @@ try {
   New-ItemProperty -Path $key -Name 'ShowInSettings' -Value 1 -PropertyType DWord -Force | Out-Null
   # 🔴 IconUri 必须是纯本地路径：file:/// 和 ?v=2 查询串都会让图标加载器放弃
   New-ItemProperty -Path $key -Name 'IconUri' -Value $iconPath -PropertyType String -Force | Out-Null
+  # 透明背景色 "0"，避免 Windows 10/11 通知中心给透明鲸鱼图标套一层不透明主题色底块
+  New-ItemProperty -Path $key -Name 'IconBackgroundColor' -Value '0' -PropertyType String -Force | Out-Null
 
   # 3) 建/覆盖快捷方式（只动上面选定的那一个路径）
   # -Command exit：旧参数会留下一个隐藏的僵尸 powershell 进程（P2-1）。

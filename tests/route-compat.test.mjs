@@ -10,7 +10,8 @@ import { ALLOWED_OPS as PAUSE_OPS } from '../pause-actions.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
-const src = ['index.js', 'routes.js', 'approval-flow.js', 'delivery.js'].map((f) => readFileSync(resolve(root, f), 'utf8').replace(/\r\n/g, '\n')).join('\n')
+const ROUTE_FILES = ['routes.js', 'routes/presence.js', 'routes/config.js', 'routes/health.js', 'routes/media.js', 'routes/history.js']
+const src = ['index.js', ...ROUTE_FILES, 'approval-flow.js', 'delivery.js'].map((f) => readFileSync(resolve(root, f), 'utf8').replace(/\r\n/g, '\n')).join('\n')
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
 const PUBLISH_MANIFEST = resolve(root, 'package.publish.json')
 // 公开仓里没有 package.publish.json（它只存在于源码仓），缺失时跳过与之相关的断言。

@@ -42,6 +42,17 @@ if ([string]::IsNullOrWhiteSpace($env:TEMP)) { exit 0 }
 $ActionFile = Join-Path $env:TEMP 'dsh-notify-action.json'
 $TempFile = $ActionFile + '.tmp.' + $PID
 
+function Test-IsReparsePoint {
+  param([string]$TargetPath)
+  try {
+    if (-not (Test-Path -LiteralPath $TargetPath)) { return $false }
+    $attr = [System.IO.File]::GetAttributes($TargetPath)
+    return (($attr -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+  } catch {
+    return $true
+  }
+}
+
 # Duplicate keys are ambiguous (which one wins?): reject the whole URL instead of
 # silently taking the first. The flag is checked once after all values are parsed.
 $script:QueryDuplicate = $false
@@ -158,11 +169,13 @@ $json = $payload | ConvertTo-Json -Compress
 
 $written = $false
 try {
+  if ((Test-IsReparsePoint $TempFile) -or (Test-IsReparsePoint $ActionFile)) { exit 0 }
   [System.IO.File]::WriteAllText($TempFile, $json, (New-Object System.Text.UTF8Encoding($false)))
   # Single-slot mailbox: if the previous click has not been consumed by the Host yet,
   # wait briefly before overwriting it, otherwise the earlier action is lost (C1-1).
   $deadline = (Get-Date).AddSeconds(3)
   while ((Test-Path -LiteralPath $ActionFile) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 100 }
+  if (Test-IsReparsePoint $ActionFile) { throw 'ActionFile is a reparse point' }
   # Atomic swap when the slot already exists (File.Replace is a single rename);
   # Move-Item -Force covers the empty-slot / race-with-Host case.
   $placed = $false

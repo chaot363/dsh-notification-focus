@@ -239,7 +239,7 @@ test('源码守卫：P0 双修、pick-audio 路由、角标、滑杆接线、字
   assert.ok(src.includes('s.soundVolume'), '自动保存指纹必须含 soundVolume')
   assert.ok(src.includes('nav.setAppBadge'), '角标必须走 navigator.setAppBadge')
   assert.ok(src.includes('closeSharedAudioContext()'), 'AudioContext 必须在 dispose/cleanup 关闭')
-  assert.ok(/\.dshnotify-session-chip\{[^}]*max-width:160px/.test(src), '会话筛选 chip 须限制 max-width:160px')
+  assert.ok(/\.dshnotify-session-chip\{[^}]*max-width:220px/.test(src), '会话筛选 chip 须限制 max-width:220px')
   assert.ok(/\.dshnotify-session-chip\{[^}]*text-overflow:ellipsis/.test(src), '会话筛选 chip 须启用 ellipsis 截断')
   assert.ok(/\.dshnotify-session-chip\{[^}]*white-space:nowrap/.test(src), '会话筛选 chip 须单行不换行')
   assert.ok(src.includes("inject: ['sessions', 'slots', 'locale']"), 'inject 数组红线')
@@ -509,13 +509,13 @@ async function mount(which = 'panel') {
   const tree = await root.settle()
   return { root, tree, text: collectText(tree).join('\n') }
 }
-const THIRTEEN_LABELS = [
+const FOURTEEN_LABELS = [
   '启用通知提醒', '任务完成', '需要批准', '等你回答', '出错', '在场也提醒', '启用空闲提醒',
   '点通知回到 DSH', '审批通知显示操作按钮', '允许通知内批准一次', '语音播报',
-  '系统免打扰时静音语音/自定义提示音', '记录通知',
+  '系统免打扰时静音语音/自定义提示音', '记录通知', '自动清除已处理的系统通知',
 ]
 
-test('渲染：13 个开关齐备、预设条三钮在位、折叠分区默认展开', async () => {
+test('渲染：14 个开关齐备、预设条三钮在位、折叠分区默认展开', async () => {
   configVar = { ...BASE_CONFIG }
   statusVar = { health: { level: 'ok', code: 'ok', title: '通知正常', hint: '', actions: [] }, text: '通知正常' }
   historyVar = []
@@ -523,7 +523,7 @@ test('渲染：13 个开关齐备、预设条三钮在位、折叠分区默认�
   try {
     const toggles = findAll(tree, (h) => h.type === 'input' && h.props && h.props.type === 'checkbox')
       .map((h) => h.props['aria-label'])
-    assert.deepEqual([...toggles].sort(), [...THIRTEEN_LABELS].sort(), '13 个开关无障碍名必须全等（实际：' + toggles.join(',') + '）')
+    assert.deepEqual([...toggles].sort(), [...FOURTEEN_LABELS].sort(), '14 个开关无障碍名必须全等（实际：' + toggles.join(',') + '）')
     for (const p of ['standard', 'always', 'approvalsOnly']) {
       assert.ok(findOne(tree, (h) => h.type === 'button' && h.props && h.props['data-preset'] === p), '预设钮缺失：' + p)
     }
@@ -586,7 +586,8 @@ test('渲染：投递失败时两处入口都显示 chip 且可跳转状态区�
       const chip = findOne(tree, (h) => String(h.props && h.props.className || '').includes('dshnotify-delivery-chip'))
       assert.ok(chip, which + ' 必须显示投递失败 chip')
       assert.ok(text.includes('通知发不出去'), which + ' chip 必须带简洁原因：' + text.slice(0, 200))
-      const statusRow = findOne(tree, (h) => h.props && h.props.id === 'dshnotify-status-section')
+      const expectedStatusId = which === 'bundle' ? 'dshnotify-status-section-base' : 'dshnotify-status-section'
+      const statusRow = findOne(tree, (h) => h.props && h.props.id === expectedStatusId)
       assert.ok(statusRow, which + ' 状态行必须有可跳转的 id')
     } finally { root.unmount() }
   }

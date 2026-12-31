@@ -1,10 +1,10 @@
 // origin: deepseek-v4.1-flash/w073-w2b-host | 2026-12-27T00:00:00+08:00 | 0.7.3 Wave 2B Host approval flow module: waiters, tokens, pendingApprovals, lazy toast actions, waterfall interception, Linux L8 actions
 import { randomUUID } from 'node:crypto'
-import { watchFile, unwatchFile, readFileSync, unlinkSync } from 'node:fs'
+import { watchFile, unwatchFile, readFileSync, unlinkSync, lstatSync } from 'node:fs'
 import { th, LOCALES } from './i18n.js'
-import { isQuietNow, isSnoozed, isFocusSuppressed, isTypeAllowed, monotonicNow } from './gating-policy.js'
+import { isQuietNow, isSnoozed, isFocusSuppressed, isTypeAllowed, isFocusFresh, shouldNotifyNow, monotonicNow } from './gating-policy.js'
 import { sliceUtf16Safe } from './toast-text.js'
-import { actionFilePath, parseActionFile, validateAction } from './pause-actions.js'
+import { actionFilePath, parseActionFile, validateAction, resolveActionTempDir } from './pause-actions.js'
 import { APPROVE_OP, APPROVE_TOKEN_TTL_MS, validateRejectAction, validateApproveAction, buildDecisionActionXml, buildFocusActionXml } from './approval-actions.js'
 
 // 旧实现是 Map<裸 callId, [resolve]>：两会话恰好同 callId 时，两条审批共享同一个数组，
@@ -128,6 +128,159 @@ export const dropPoisonedWaiters = (map, key, poisonOwners, keepUnclaimed = fals
 
 
 
+const MAX_APPROVAL_RESPONSE_MS = 86400000
+
+/**
+ * Compute clamped local approval response latency in milliseconds (0..86400000).
+ * Prefers monotonic delta when atMono is recorded and no explicit wall-clock `now` override is supplied.
+ */
+export function computeApprovalResponseMs(pending, opts = {}) {
+  if (!pending || typeof pending !== 'object') return 0
+  const o = opts && typeof opts === 'object' ? opts : {}
+  const hasExplicitNowMono = o.nowMono !== undefined && o.nowMono !== null
+  const hasExplicitNow = o.now !== undefined && o.now !== null
+  let rawDelta = 0
+  if (hasExplicitNowMono && Number.isFinite(Number(pending.atMono)) && Number.isFinite(Number(o.nowMono))) {
+    rawDelta = Number(o.nowMono) - Number(pending.atMono)
+  } else if (hasExplicitNow && Number.isFinite(Number(pending.at)) && Number.isFinite(Number(o.now))) {
+    rawDelta = Number(o.now) - Number(pending.at)
+  } else if (Number.isFinite(Number(pending.atMono))) {
+    rawDelta = monotonicNow() - Number(pending.atMono)
+  } else if (Number.isFinite(Number(pending.at))) {
+    rawDelta = Date.now() - Number(pending.at)
+  }
+  if (!Number.isFinite(rawDelta)) return 0
+  return Math.max(0, Math.min(MAX_APPROVAL_RESPONSE_MS, Math.round(rawDelta)))
+}
+
+export function createPendingRepeatController(host) {
+  const h = host
+  const REPEAT_PENDING_MAX = 3
+  const pendingRepeats = new Map() // key -> { key, kind, sid, formatted, count, escalatedWebhook, timer }
+
+  function cancelPendingRepeat(key) {
+    if (typeof key !== 'string' || !key) return
+    const entry = pendingRepeats.get(key)
+    if (!entry) return
+    if (entry.timer) {
+      try { clearTimeout(entry.timer) } catch { /* ignore */ }
+      entry.timer = null
+    }
+    pendingRepeats.delete(key)
+  }
+
+  function cancelPendingRepeatsForSession(sid) {
+    if (typeof sid !== 'string' || !sid) return
+    for (const [k, entry] of [...pendingRepeats]) {
+      if (entry && entry.sid === sid) cancelPendingRepeat(k)
+    }
+  }
+
+  function cancelNeedsInputRepeat(sid, callId) {
+    if (typeof sid !== 'string' || !sid) return
+    const prefix = 'needs-input:' + sid + ':'
+    if (typeof callId === 'string' && callId) {
+      cancelPendingRepeat(prefix + callId)
+      return
+    }
+    for (const k of [...pendingRepeats.keys()]) {
+      if (k.startsWith(prefix)) cancelPendingRepeat(k)
+    }
+  }
+
+  function clearAllPendingRepeats() {
+    for (const k of [...pendingRepeats.keys()]) cancelPendingRepeat(k)
+  }
+
+  function schedulePendingRepeat({ key, kind, sid, formatted }) {
+    if (typeof key !== 'string' || !key) return
+    if (kind !== 'approval' && kind !== 'needs-input') return
+    cancelPendingRepeat(key)
+    if (h.applyDisposed || !h.enabled || h.REPEAT_PENDING_SEC <= 0) return
+    const entry = {
+      key,
+      kind,
+      sid: typeof sid === 'string' ? sid : '',
+      formatted: formatted && typeof formatted === 'object' ? { ...formatted } : { kind, title: 'DSH', subtitle: '', body: '' },
+      count: 0,
+      escalatedWebhook: false,
+      timer: null,
+    }
+    pendingRepeats.set(key, entry)
+    const arm = () => {
+      if (h.applyDisposed || pendingRepeats.get(key) !== entry || h.REPEAT_PENDING_SEC <= 0) {
+        cancelPendingRepeat(key)
+        return
+      }
+      const delayMs = Math.max(1, Number(h.REPEAT_PENDING_SEC)) * 1000
+      const t = setTimeout(() => {
+        entry.timer = null
+        if (h.applyDisposed || pendingRepeats.get(key) !== entry) return
+        if (entry.kind === 'approval' && !h.pendingApprovals.has(entry.key)) {
+          cancelPendingRepeat(key)
+          return
+        }
+        if (!h.enabled || h.REPEAT_PENDING_SEC <= 0) {
+          cancelPendingRepeat(key)
+          return
+        }
+        const now = Date.now()
+        const mono = monotonicNow()
+        const quietActive = isQuietNow(now, h.QUIET_START, h.QUIET_END, h.QUIET_DAYS)
+        if (quietActive || isSnoozed(now, h.snoozeUntil) || h.isSessionOrWorkspaceMuted(entry.sid)) {
+          cancelPendingRepeat(key)
+          return
+        }
+        // 用户已回到该会话并聚焦时立即取消重复提醒
+        if (!shouldNotifyNow(now, h.focusState, false, 0, false, entry.sid, mono)) {
+          cancelPendingRepeat(key)
+          return
+        }
+        entry.count += 1
+        const hint = th(h.effectiveLanguage, 'host.pending.repeatHint', { n: entry.count, max: REPEAT_PENDING_MAX })
+        const baseBody = String(entry.formatted.body || '')
+        const repeatBody = baseBody ? (baseBody + ' · ' + hint) : hint
+        const repeatFormatted = {
+          ...entry.formatted,
+          body: sliceUtf16Safe(repeatBody, 180),
+          webhookBody: hint,
+        }
+        const isUserAway = !isFocusFresh(now, h.focusState, mono) || h.focusState.away === true || h.focusState.sessionId !== entry.sid
+        const shouldEscalate = Boolean(
+          h.ESCALATE_PENDING_TO_WEBHOOK === true
+          && entry.count === 1
+          && !entry.escalatedWebhook
+          && isUserAway
+          && h.WEBHOOK_ENABLED
+          && typeof h.WEBHOOK_URL === 'string' && h.WEBHOOK_URL.trim() !== '',
+        )
+        if (shouldEscalate) entry.escalatedWebhook = true
+        // 仅导航提醒：绝不签发 approve/reject 令牌，绝不附带 actionsXml/approvalActions，绝不调 ctx.approval.*
+        void h.deliveryApi.deliverTyped(repeatFormatted, {
+          sessionId: entry.sid,
+          skipWebhook: !shouldEscalate,
+          escalationAwayOverride: shouldEscalate,
+          quietActive: false,
+        })
+        if (entry.count < REPEAT_PENDING_MAX) arm()
+        else cancelPendingRepeat(key)
+      }, delayMs)
+      try { if (t && typeof t.unref === 'function') t.unref() } catch { /* ignore */ }
+      entry.timer = t
+    }
+    arm()
+  }
+
+  return {
+    pendingRepeats,
+    schedulePendingRepeat,
+    cancelPendingRepeat,
+    cancelPendingRepeatsForSession,
+    cancelNeedsInputRepeat,
+    clearAllPendingRepeats,
+  }
+}
+
 export function createApprovalFlow(host) {
   const h = host
 // B2：按"本会话精确键 → 未知会话键（answerer 先到）→ toolName 兜底"顺序查找 pending 键。
@@ -213,10 +366,10 @@ const parseApproveActionFile = (raw) => {
   // 共享时删（防同 callId 并发误删）。
   const cleanupApprovalWaitersFor = (askedId, bareKeys) => {
     if (typeof askedId === 'string' && askedId) {
-      dropWaitersOwnedBy(h.rejectWaiters, askedId)
-      dropWaitersOwnedBy(h.approveWaiters, askedId)
-      try { h.rejectStore.revokeKey(askedId) } catch { /* ignore */ }
-      try { h.approveStore.revokeKey(askedId) } catch { /* ignore */ }
+      if (h.rejectWaiters) dropWaitersOwnedBy(h.rejectWaiters, askedId)
+      if (h.approveWaiters) dropWaitersOwnedBy(h.approveWaiters, askedId)
+      try { h.rejectStore?.revokeKey(askedId) } catch { /* ignore */ }
+      try { h.approveStore?.revokeKey(askedId) } catch { /* ignore */ }
     }
     for (const wk of bareKeys || []) {
       if (typeof wk !== 'string' || !wk) continue
@@ -225,8 +378,8 @@ const parseApproveActionFile = (raw) => {
         if (q && (q.callId === wk || q.key === wk)) { shared = true; break }
       }
       if (shared) continue
-      h.rejectWaiters.delete(wk)
-      h.approveWaiters.delete(wk)
+      if (h.rejectWaiters) h.rejectWaiters.delete(wk)
+      if (h.approveWaiters) h.approveWaiters.delete(wk)
     }
   }
   // pendingApprovals 的 TTL/容量护栏（Host 加固）：一条审批挂 30 分钟后拒绝票也过期了，
@@ -236,10 +389,79 @@ const parseApproveActionFile = (raw) => {
   const PENDING_APPROVAL_CAP = 512
   const dropPendingApproval = (key, p) => {
     h.pendingApprovals.delete(key)
-    h.suppressedApprovals.delete(key)
-    if (typeof p?.askedId === 'string' && p.askedId) h.pendingToolArgsCapture.delete(p.askedId)
+    if (h.suppressedApprovals) h.suppressedApprovals.delete(key)
+    if (typeof h.cancelPendingRepeat === 'function') h.cancelPendingRepeat(key)
+    if (typeof p?.askedId === 'string' && p.askedId && h.pendingToolArgsCapture) h.pendingToolArgsCapture.delete(p.askedId)
     cleanupApprovalWaitersFor(p?.askedId, [p?.callId, p?.key])
   }
+  // Settle a pending approval on approval/decided: compute clamped local responseMs,
+  // clean up pending state, fire toast dismissal hook (fire-and-forget), and record timing.
+  const settlePending = (target, opts = {}) => {
+    let matchedKey = null
+    let pending = null
+    let lookupId = ''
+    let lookupKey = ''
+    if (typeof target === 'string' && target) {
+      if (h.pendingApprovals.has(target)) {
+        matchedKey = target
+        pending = h.pendingApprovals.get(target)
+      } else {
+        lookupId = target
+        lookupKey = target
+      }
+    } else if (target && typeof target === 'object') {
+      const data = target.data && typeof target.data === 'object' ? target.data : target
+      if (typeof data.id === 'string' && data.id) lookupId = data.id
+      else if (typeof data.askedId === 'string' && data.askedId) lookupId = data.askedId
+      if (typeof data.key === 'string' && data.key) lookupKey = data.key
+    }
+    if (!pending && lookupId) {
+      for (const [k, p] of h.pendingApprovals) {
+        if (p && p.askedId === lookupId) {
+          matchedKey = k
+          pending = p
+          break
+        }
+      }
+    }
+    if (!pending && lookupKey) {
+      const resolved = resolvePendingKey(lookupKey)
+      if (h.pendingApprovals.has(resolved)) {
+        matchedKey = resolved
+        pending = h.pendingApprovals.get(resolved)
+      }
+    }
+    if (!pending || matchedKey === null) {
+      return { settled: false, key: null, pending: null, responseMs: null }
+    }
+    const responseMs = computeApprovalResponseMs(pending, opts)
+    dropPendingApproval(matchedKey, pending)
+    try {
+      const dismissHook = typeof h.dismissToastForApproval === 'function'
+        ? h.dismissToastForApproval
+        : (typeof h.onApprovalDecidedDismiss === 'function' ? h.onApprovalDecidedDismiss : null)
+      if (dismissHook) {
+        const res = dismissHook(matchedKey, pending)
+        if (res && typeof res.catch === 'function') res.catch(() => {})
+      }
+    } catch { /* fail-open */ }
+    try {
+      const payload = {
+        key: matchedKey,
+        sessionId: typeof pending.sessionId === 'string' ? pending.sessionId : '',
+        responseMs,
+      }
+      if (typeof h.recordApprovalResponseMs === 'function') {
+        const res = h.recordApprovalResponseMs(payload)
+        if (res && typeof res.catch === 'function') res.catch(() => {})
+      } else if (h.historyStore && typeof h.historyStore.updateResponseMs === 'function') {
+        const res = h.historyStore.updateResponseMs(payload)
+        if (res && typeof res.catch === 'function') res.catch(() => {})
+      }
+    } catch { /* fail-open */ }
+    return { settled: true, key: matchedKey, pending, responseMs }
+  }
+  const handleApprovalDecided = (eventOrId, opts = {}) => settlePending(eventOrId, opts)
   const prunePendingApprovals = (now = Date.now()) => {
     for (const [key, p] of [...h.pendingApprovals]) {
       const at = Number(p && p.at)
@@ -474,6 +696,7 @@ const parseApproveActionFile = (raw) => {
       toolName: info.toolName || 'tool',
       reason: typeof info.reason === 'string' ? info.reason : '',
       at: Date.now(),
+      atMono: monotonicNow(),
       sessionId: info.sessionId,
       askedId: info.id,
       // P3-5：asked 时的生效语言快照——正文/按钮/补发全程以此取词（中途切语言不串语言）
@@ -494,9 +717,19 @@ const parseApproveActionFile = (raw) => {
       // 必须从 pending 取最新值，否则焦点门控拿到 undefined 会 fail-open（在会话里也弹）。
       const sid = h.pendingApprovals.get(liveKey)?.sessionId ?? info.sessionId
       if (!h.shouldDeliver(sid)) {
+        // 0.7.4：仅因本机静音时段被拦且 Webhook 静音策略允许绕过时，只外发远端 Webhook——
+        // 不弹本机 toast、不签发按钮令牌、不改动 pendingApprovals / suppressedApprovals。
+        if (typeof h.shouldDeliverQuietWebhook === 'function' && h.shouldDeliverQuietWebhook(sid)) {
+          void h.deliverTyped(formatted, {
+            sessionId: sid,
+            quietLocalOnly: true,
+            quietActive: true,
+          })
+          return
+        }
         // 修审计"漏报"：若仅因焦点抑制（用户在场），挂起，等离开后补发；静音抑制不挂起。
         const now = Date.now()
-        const quietActive = isQuietNow(now, h.QUIET_START, h.QUIET_END)
+        const quietActive = isQuietNow(now, h.QUIET_START, h.QUIET_END, h.QUIET_DAYS)
         if (isFocusSuppressed(now, h.focusState, quietActive, h.snoozeUntil, h.ALWAYS_NOTIFY, sid, monotonicNow())) {
           h.suppressedApprovals.set(liveKey, { formatted, sid, at: now, locale: record.locale })
           h.pruneLedger(h.suppressedApprovals, { maxAgeMs: h.SUPPRESSED_APPROVAL_TTL_MS, cap: h.SUPPRESSED_APPROVAL_CAP })
@@ -505,10 +738,10 @@ const parseApproveActionFile = (raw) => {
         return
       }
       // 审批按钮（默认关）：拒绝 + 去 DSH 确认；拿到实际参数时才追加「批准一次」。
-      // 🔔 懒签发：先确认这条不会被按会话免打扰/类型白名单拦截（deliverTyped 会直接丢弃），
+      // 🔔 懒签发：先确认这条不会被按会话/工作区免打扰/类型白名单拦截（deliverTyped 会直接丢弃），
       // 否则会为一条永远不显示的 toast 签发一次性令牌，白占存储还把票烧在无人可见的地方。
-      if (typeof sid === 'string' && h.MUTED_SESSIONS.includes(sid)) {
-        h.diag('approval toast skipped: muted session ' + sid.slice(0, 40))
+      if (typeof sid === 'string' && h.isSessionOrWorkspaceMuted(sid)) {
+        h.diag('approval toast skipped: muted session/workspace ' + sid.slice(0, 40))
         // 早退不留幽灵 pending / 令牌 / waiter（审批已被静音/过滤，绝不会再有可见 toast）。
         dropPendingApproval(liveKey, record)
         return
@@ -530,6 +763,9 @@ const parseApproveActionFile = (raw) => {
         ...(Array.isArray(approvalActions) && approvalActions.length ? { approvalActions } : {}),
         ...(actionsXml ? { actionsXml } : {}),
       })
+      if (typeof h.schedulePendingRepeat === 'function') {
+        h.schedulePendingRepeat({ key: liveKey, kind: 'approval', sid, formatted })
+      }
     }
     if (h.APPROVAL_GRACE_MS > 0) h.scheduleGraceTimer(fire, h.APPROVAL_GRACE_MS)
     else fire()
@@ -604,19 +840,36 @@ const parseApproveActionFile = (raw) => {
 
 
 
-  const createActionChannel = (ctx) => {
-const actionFile = actionFilePath({ temp: process.env.TEMP || process.cwd() })
+  const createActionChannel = (ctx, options = {}) => {
+  const channelOptions = options && typeof options === 'object' ? options : {}
+  const actionPlatform = typeof channelOptions.platform === 'string' && channelOptions.platform
+    ? channelOptions.platform
+    : process.platform
+  const customTemp = typeof channelOptions.temp === 'string' && channelOptions.temp ? channelOptions.temp : ''
+  const customActionFile = typeof channelOptions.actionFile === 'string' && channelOptions.actionFile ? channelOptions.actionFile : ''
+  const actionTempDir = customTemp || resolveActionTempDir({ platform: actionPlatform })
+  // F-15: never fall back to the current working directory; POSIX uses TMPDIR/os.tmpdir().
+  let actionFile = customActionFile || actionFilePath({ temp: actionTempDir })
+  const explicitWatcher = Boolean(customTemp || customActionFile
+    || channelOptions.forceFileWatcher === true || channelOptions.fileWatcher === true)
+  const watchFileImpl = typeof channelOptions.watchFile === 'function' ? channelOptions.watchFile : watchFile
+  const unwatchFileImpl = typeof channelOptions.unwatchFile === 'function' ? channelOptions.unwatchFile : unwatchFile
   // 本实例的动作文件归属 id：带 iid 的动作只由写它的实例处理，其它实例跳过且不删文件。
   const actionInstanceId = randomUUID()
   h.currentActionInstanceId = actionInstanceId
   let lastActionHash = ''
   let actionWatcherDispose = null
+  let watchedActionPath = ''
   // 批准动作的 binding 字段不在 pause-actions 的归一化里，单独严格解析。
   
 const onAction = () => {
     if (!h.PAUSE_BUTTONS && !h.APPROVAL_BUTTONS && !h.CLICK_ENABLED) return // 都关时不消费任何动作文件
     let raw
-    try { raw = readFileSync(actionFile, 'utf8') } catch { return }
+    try {
+      const st = lstatSync(actionFile)
+      if (!st.isFile() || st.isSymbolicLink() || st.size > 2048) return
+      raw = readFileSync(actionFile, 'utf8')
+    } catch { return }
     const hash = raw.length + ':' + raw
     if (hash === lastActionHash) return
     // 多实例归属（可选字段）：动作带 iid/instanceId 且不是本实例写的 → 跳过且**不删文件**
@@ -781,32 +1034,60 @@ const onAction = () => {
     h.persistSettings() // 与设置页共用同一快照，off 才能跨重启真正永久
   }
   
-const syncActionWatcher = () => {
-    const want = (h.PAUSE_BUTTONS || h.APPROVAL_BUTTONS || h.CLICK_ENABLED) && process.env.DSH_NOTIFICATION_NO_TOAST !== '1'
+const syncActionWatcher = (override = {}) => {
+    const syncOptions = override && typeof override === 'object' ? override : {}
+    const effPlatform = typeof syncOptions.platform === 'string' && syncOptions.platform
+      ? syncOptions.platform
+      : actionPlatform
+    const overrideFile = typeof syncOptions.actionFile === 'string' && syncOptions.actionFile ? syncOptions.actionFile : ''
+    const overrideTemp = typeof syncOptions.temp === 'string' && syncOptions.temp ? syncOptions.temp : ''
+    if (overrideFile) actionFile = overrideFile
+    else if (overrideTemp) actionFile = actionFilePath({ temp: overrideTemp })
+    const explicitChannel = explicitWatcher
+      || Boolean(overrideFile || overrideTemp)
+      || syncOptions.forceFileWatcher === true || syncOptions.fileWatcher === true
+    // F-15: the file action mailbox is only written by the Windows protocol handler.
+    // On POSIX do not install a 1s watchFile poll unless a test explicitly overrides
+    // the path or platform.
+    const fileChannelSupported = effPlatform === 'win32' || explicitChannel
+    const want = fileChannelSupported
+      && (h.PAUSE_BUTTONS || h.APPROVAL_BUTTONS || h.CLICK_ENABLED)
+      && process.env.DSH_NOTIFICATION_NO_TOAST !== '1'
     try {
+      if (actionWatcherDispose && watchedActionPath && watchedActionPath !== actionFile) {
+        const disposeOld = actionWatcherDispose
+        actionWatcherDispose = null
+        watchedActionPath = ''
+        try { disposeOld() } catch { /* ignore */ }
+      }
       if (want && !actionWatcherDispose) {
+        const targetFile = actionFile
         actionWatcherDispose = ctx.effect(() => {
           // 只注销自己的监听器：unwatchFile(file) 无 listener 会把别处（其它实例/其它功能）的监听一并摘掉
           const listener = () => onAction()
-          watchFile(actionFile, { interval: 1000 }, listener)
-          return () => { try { unwatchFile(actionFile, listener) } catch { /* ignore */ } }
+          watchFileImpl(targetFile, { interval: 1000 }, listener)
+          return () => { try { unwatchFileImpl(targetFile, listener) } catch { /* ignore */ } }
         })
+        watchedActionPath = targetFile
       } else if (!want && actionWatcherDispose) {
         const dispose = actionWatcherDispose
         actionWatcherDispose = null
+        watchedActionPath = ''
         try { dispose() } catch { /* ignore */ }
       }
     } catch (e) {
       actionWatcherDispose = null // fail-open：监听失败只影响按钮，不影响通知
+      watchedActionPath = ''
       // F10：安装失败不再零留痕——补一行常开诊断，后续按钮点击无反应时能先查到监听没起来。
       try { h.actionDiag('action watcher install failed: ' + String((e && e.message) || e).slice(0, 200)) } catch { /* ignore */ }
     }
     h.syncLinuxActionMonitor()
+    return Boolean(actionWatcherDispose)
   }
-  syncActionWatcher()
+  syncActionWatcher() // 开关变化时立即注册/注销动作文件监听
 
 
-    return { actionInstanceId, actionFile, onAction, syncActionWatcher }
+    return { actionInstanceId, get actionFile() { return actionFile }, onAction, syncActionWatcher }
   }
 
   return {
@@ -814,5 +1095,6 @@ const syncActionWatcher = () => {
     findPendingApprovalKey, resolvePendingKey, buildApprovalToast, fireApprovalNotice, notifyApproval, handleApprovalRequest,
     handleLinuxApprovalAction, createActionChannel,
     hasDeliverableWaiter, waiterKeyFor, findPendingByAskedId, queueNavigationForAsked, cleanupApprovalWaitersFor, dropPendingApproval, prunePendingApprovals,
+    settlePending, handleApprovalDecided, computeApprovalResponseMs,
   }
 }

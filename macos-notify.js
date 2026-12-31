@@ -37,7 +37,10 @@ export const MACOS_DSH_APP_NAMES = Object.freeze([
 const AUDIO_EXT_RE = /\.(?:wav|mp3|m4a|wma|aac|flac|ogg|opus)$/i
 const SYSTEM_SOUND_EXT_RE = /\.aiff$/i
 const SOUND_NAME_RE = /^[A-Za-z0-9 _.-]{1,40}$/
-const VOICE_RE = /^[A-Za-z0-9 _().-]{1,64}$/
+const VOICE_RE = /^(?!-)[\p{L}\p{M}\p{N} ._()+-]{1,100}$/u
+const TN_LEADING_SPECIAL_RE = /^[-[{(]/
+const DSH_OPEN_URL_RE = /^dsh:\/\/open(?:[/?#]|$)/i
+const APPLE_EPOCH_OFFSET_SEC = 978307200
 const SAY_VOICE_LINE_RE = /^(.+?)\s+([a-z]{2,3}[_-][A-Za-z0-9]{2,4})\s+#/
 const CLICK_URL_RE = /^(?:dsh|dshnotify):\/\/[^\s\x00-\x1f\x7f\\"'<>]{1,512}$/
 const BUNDLE_ID_RE = /^[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+$/
@@ -129,6 +132,14 @@ function clampVolume(value) {
 function sanitizeText(str, maxLen) {
   if (str === undefined || str === null) return ''
   const clean = String(str).replace(CONTROL_RE, '').trim()
+  return maxLen > 0 ? clean.slice(0, maxLen) : clean
+}
+
+const GROUP_TOKEN_RE = /[^A-Za-z0-9_.-]/g
+
+function sanitizeGroupToken(str, maxLen) {
+  if (str === undefined || str === null) return ''
+  const clean = String(str).replace(CONTROL_RE, '').replace(GROUP_TOKEN_RE, '')
   return maxLen > 0 ? clean.slice(0, maxLen) : clean
 }
 
@@ -239,6 +250,44 @@ function defaultWhich(env, fsExistsFn) {
     }
     return null
   }
+}
+
+/**
+ * Resolve a macOS binary name to an absolute path by searching STANDARD_BIN_DIRS
+ * (including Apple Silicon Homebrew `/opt/homebrew/bin`) + `env.PATH`.
+ * Keeps bare `name` only when an injected test mock `whichFn` returns boolean `true`.
+ */
+export function resolveMacosBin(name, env = process.env, whichFn, fsExistsFn) {
+  if (typeof name !== 'string' || !name) return null
+  const safeEnv = env && typeof env === 'object' ? env : {}
+  if (typeof whichFn === 'function') {
+    const found = safeCall(() => whichFn(name), null)
+    if (typeof found === 'string' && found.trim()) return found.trim()
+    if (found === true) return name
+    return null
+  }
+  return defaultWhich(safeEnv, fsExistsFn)(name)
+}
+
+/**
+ * Escape leading `-`, `[`, `{`, `(` with `\` for `terminal-notifier` string arguments
+ * so NSUserDefaults never misparses message text as CLI flags.
+ */
+export function escapeTerminalNotifierArg(str) {
+  if (typeof str !== 'string' || !str) return ''
+  return TN_LEADING_SPECIAL_RE.test(str) ? '\\' + str : str
+}
+
+function resolveMacosActivateBundleId(safeEnv) {
+  const candidates = [
+    safeEnv.DSH_NOTIFICATION_MACOS_BUNDLE_ID,
+    safeEnv.__CFBundleIdentifier,
+    MACOS_DSH_BUNDLE_IDS[0],
+  ]
+  for (const candidate of candidates) {
+    if (isValidBundleId(candidate)) return candidate
+  }
+  return ''
 }
 
 /**
@@ -356,19 +405,24 @@ function interpretDeliveryRun(run, backend) {
       error: 'timeout',
       timeout: true,
       unsupported: false,
+      // F-12：瞬时超时（如锁屏/WindowServer 过渡）只回退本次投递，不视为永久不可用
+      transient: true,
       stderrTail: run.stderrTail || '',
     }
   }
   if (run.error || run.code !== 0) {
     const err = run.error || String(run.stderrTail || '').trim().slice(0, 240) || `exit-${run.code === null ? 'null' : run.code}`
-    const unsupported = GUI_DENIED_RE.test(err) || GUI_DENIED_RE.test(String(run.stderrTail || '')) || GUI_DENIED_RE.test(String(run.error || ''))
+    const guiDenied = GUI_DENIED_RE.test(err) || GUI_DENIED_RE.test(String(run.stderrTail || '')) || GUI_DENIED_RE.test(String(run.error || ''))
     return {
       ok: false,
       backend,
       code: typeof run.code === 'number' ? run.code : null,
       error: err,
       timeout: false,
-      unsupported,
+      // 保持既有契约：GUI 拒绝仍标 unsupported（macos-notify.test 兼容）；
+      // 额外标 transient 让 Host 只回退本次投递，不把 activeChannel 永久锁死为 web。
+      unsupported: guiDenied,
+      ...(guiDenied ? { transient: true } : {}),
       stderrTail: run.stderrTail || '',
     }
   }
@@ -552,10 +606,11 @@ export async function deliverMacosNotification({
   env = process.env,
   spawnFn,
   whichFn,
+  fsExistsFn,
   timeoutMs = 8000,
 } = {}) {
   const safeEnv = env && typeof env === 'object' ? env : {}
-  const info = detectMacosEnv({ env: safeEnv, whichFn })
+  const info = detectMacosEnv({ env: safeEnv, whichFn, fsExistsFn })
 
   if (info.headless) {
     return {
@@ -583,34 +638,71 @@ export async function deliverMacosNotification({
   const safeTitle = sanitizeText(title, MAX_TITLE_LEN)
   const safeBody = sanitizeText(body, MAX_BODY_LEN)
   const safeSubtitle = sanitizeText(subtitle, MAX_SUBTITLE_LEN)
-  const safeGroup = sanitizeText(group, MAX_GROUP_LEN) || DEFAULT_SOUND_GROUP
+  const safeGroupBase = sanitizeGroupToken(group, MAX_GROUP_LEN) || DEFAULT_SOUND_GROUP
+  const safeTag = sanitizeGroupToken(tag, MAX_GROUP_LEN)
+  let safeGroup = safeGroupBase
+  if (safeTag) {
+    // 把 tag 拼进 -group，避免同一 group 下跨会话通知互相顶掉（terminal-notifier 同 group 只保留一条）。
+    const maxTagLen = MAX_GROUP_LEN - safeGroupBase.length - 1
+    if (maxTagLen > 0) safeGroup = safeGroupBase + ':' + safeTag.slice(0, maxTagLen)
+  }
   const safeSound = normalizeDeliverSound(soundName)
   const safeClickUrl = isValidMacosClickUrl(clickUrl) ? clickUrl : ''
+  const isDshOpenUrl = Boolean(safeClickUrl && DSH_OPEN_URL_RE.test(safeClickUrl))
   const rawActivate = activateBundleId !== undefined && activateBundleId !== null && activateBundleId !== ''
     ? activateBundleId
     : (activate !== undefined && activate !== null && activate !== '' ? activate : bundleId)
   let safeBundleId = ''
-  if (rawActivate !== undefined && rawActivate !== null && rawActivate !== '') {
+  if (rawActivate === true) {
+    safeBundleId = resolveMacosActivateBundleId(safeEnv)
+  } else if (rawActivate !== undefined && rawActivate !== null && rawActivate !== '' && rawActivate !== false) {
     if (isValidBundleId(rawActivate)) safeBundleId = rawActivate
-  } else if (safeClickUrl) {
-    const envBundle = safeEnv.DSH_NOTIFICATION_MACOS_BUNDLE_ID
-    safeBundleId = isValidBundleId(envBundle) ? envBundle : MACOS_DSH_BUNDLE_IDS[0]
+  } else if (safeClickUrl && !isDshOpenUrl) {
+    safeBundleId = resolveMacosActivateBundleId(safeEnv)
   }
+  // Avoid passing conflicting -open and -activate simultaneously when dsh://open already activates DSH.
+  if (isDshOpenUrl) safeBundleId = ''
+
   const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
   const limitMs = positiveTimeout(timeoutMs, 8000)
 
   if (info.backend === 'terminal-notifier') {
-    const args = ['-title', safeTitle, '-message', safeBody, '-group', safeGroup]
-    if (safeSubtitle) args.push('-subtitle', safeSubtitle)
+    const tnTitle = escapeTerminalNotifierArg(safeTitle)
+    const tnBody = escapeTerminalNotifierArg(safeBody)
+    const tnSubtitle = escapeTerminalNotifierArg(safeSubtitle)
+    const args = ['-title', tnTitle, '-message', tnBody, '-group', safeGroup]
+    if (tnSubtitle) args.push('-subtitle', tnSubtitle)
     if (safeSound) args.push('-sound', safeSound)
     if (safeClickUrl) args.push('-open', safeClickUrl)
     if (safeBundleId) args.push('-activate', safeBundleId)
-    const run = await runChild(doSpawn, 'terminal-notifier', args, { env: safeEnv, timeoutMs: limitMs })
-    return interpretDeliveryRun(run, 'terminal-notifier')
+    const tnBin = resolveMacosBin('terminal-notifier', safeEnv, whichFn, fsExistsFn) || 'terminal-notifier'
+    const run = await runChild(doSpawn, tnBin, args, { env: safeEnv, timeoutMs: limitMs })
+    const primary = interpretDeliveryRun(run, 'terminal-notifier')
+    if (primary.ok) return primary
+
+    const errBlob = `${run.error || ''} ${run.stderrTail || ''}`
+    const isSpawnPermOrMissing = /\b(?:ENOENT|EACCES)\b/i.test(errBlob)
+    const isNonZeroExit = !run.timeout && typeof run.code === 'number' && run.code !== 0
+    if ((isSpawnPermOrMissing || isNonZeroExit) && info.hasOsascript) {
+      const osaBin = resolveMacosBin('osascript', safeEnv, whichFn, fsExistsFn) || '/usr/bin/osascript'
+      const osaArgs = ['-e', APPLESCRIPT_DISPLAY, '--', safeTitle, safeBody, safeSubtitle, safeSound]
+      const osaRun = await runChild(doSpawn, osaBin, osaArgs, { env: safeEnv, timeoutMs: limitMs })
+      const fallbackRes = interpretDeliveryRun(osaRun, 'osascript')
+      const fallbackReason = isSpawnPermOrMissing
+        ? `terminal-notifier-spawn-failed:${primary.error || 'enoent-or-eacces'}`
+        : `terminal-notifier-exit-${run.code}:${primary.error || 'failed'}`
+      return {
+        ...fallbackRes,
+        fallbackFrom: 'terminal-notifier',
+        fallbackReason,
+      }
+    }
+    return primary
   }
 
+  const osaBin = resolveMacosBin('osascript', safeEnv, whichFn, fsExistsFn) || '/usr/bin/osascript'
   const args = ['-e', APPLESCRIPT_DISPLAY, '--', safeTitle, safeBody, safeSubtitle, safeSound]
-  const run = await runChild(doSpawn, 'osascript', args, { env: safeEnv, timeoutMs: limitMs })
+  const run = await runChild(doSpawn, osaBin, args, { env: safeEnv, timeoutMs: limitMs })
   return interpretDeliveryRun(run, 'osascript')
 }
 
@@ -624,6 +716,7 @@ export async function playMacosAudio({
   env = process.env,
   spawnFn,
   whichFn,
+  fsExistsFn,
   statFn,
   timeoutMs = 15000,
 } = {}) {
@@ -644,7 +737,7 @@ export async function playMacosAudio({
   if (volume === 0) return { ok: true, skipped: true }
 
   const safeEnv = env && typeof env === 'object' ? env : {}
-  const info = detectMacosEnv({ env: safeEnv, whichFn })
+  const info = detectMacosEnv({ env: safeEnv, whichFn, fsExistsFn })
   if (info.headless) {
     return {
       ok: false,
@@ -669,8 +762,9 @@ export async function playMacosAudio({
   }
 
   const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
+  const afplayBin = resolveMacosBin('afplay', safeEnv, whichFn, fsExistsFn) || 'afplay'
   const args = ['-v', (volume / 100).toFixed(2), '--', check.path]
-  const run = await runChild(doSpawn, 'afplay', args, {
+  const run = await runChild(doSpawn, afplayBin, args, {
     env: safeEnv,
     timeoutMs: positiveTimeout(timeoutMs, 15000),
   })
@@ -791,10 +885,11 @@ export async function listMacosVoices({
   env = process.env,
   spawnFn,
   whichFn,
+  fsExistsFn,
   timeoutMs = 4000,
 } = {}) {
   const safeEnv = env && typeof env === 'object' ? env : {}
-  const info = detectMacosEnv({ env: safeEnv, whichFn })
+  const info = detectMacosEnv({ env: safeEnv, whichFn, fsExistsFn })
   if (info.headless || !info.hasSay || info.ttsBackend !== 'say') {
     return {
       ok: false,
@@ -805,7 +900,8 @@ export async function listMacosVoices({
     }
   }
   const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
-  const run = await runChild(doSpawn, 'say', ['-v', '?'], {
+  const sayBin = resolveMacosBin('say', safeEnv, whichFn, fsExistsFn) || 'say'
+  const run = await runChild(doSpawn, sayBin, ['-v', '?'], {
     env: safeEnv,
     timeoutMs: positiveTimeout(timeoutMs, 4000),
   })
@@ -850,11 +946,12 @@ export async function speakMacosText({
   env = process.env,
   spawnFn,
   whichFn,
+  fsExistsFn,
   timeoutMs = 15000,
 } = {}) {
   const safeEnv = env && typeof env === 'object' ? env : {}
   const safeText = sanitizeText(text, MAX_TEXT_LEN)
-  const info = detectMacosEnv({ env: safeEnv, whichFn })
+  const info = detectMacosEnv({ env: safeEnv, whichFn, fsExistsFn })
 
   if (info.headless) {
     return {
@@ -904,7 +1001,8 @@ export async function speakMacosText({
   args.push('--', safeText)
 
   const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
-  const run = await runChild(doSpawn, 'say', args, {
+  const sayBin = resolveMacosBin('say', safeEnv, whichFn, fsExistsFn) || 'say'
+  const run = await runChild(doSpawn, sayBin, args, {
     env: safeEnv,
     timeoutMs: positiveTimeout(timeoutMs, 15000),
   })
@@ -986,17 +1084,19 @@ export async function pickMacosAudioFile({
   env = process.env,
   spawnFn,
   whichFn,
+  fsExistsFn,
   timeoutMs = 60000,
 } = {}) {
   const safeEnv = env && typeof env === 'object' ? env : {}
-  const info = detectMacosEnv({ env: safeEnv, whichFn })
+  const info = detectMacosEnv({ env: safeEnv, whichFn, fsExistsFn })
   if (info.headless || !info.hasOsascript) {
     return { ok: false, unsupported: true, error: 'macos-picker-unavailable', errorKind: 'unsupported' }
   }
 
   const safePrompt = sanitizeText(prompt, MAX_PROMPT_LEN) || 'Select an audio file'
   const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
-  const run = await runChild(doSpawn, 'osascript', ['-e', APPLESCRIPT_PICK, '--', safePrompt], {
+  const osaBin = resolveMacosBin('osascript', safeEnv, whichFn, fsExistsFn) || 'osascript'
+  const run = await runChild(doSpawn, osaBin, ['-e', APPLESCRIPT_PICK, '--', safePrompt], {
     env: safeEnv,
     timeoutMs: positiveTimeout(timeoutMs, 60000),
   })
@@ -1082,16 +1182,80 @@ function knownDndResult(active, source, at) {
   }
 }
 
+function unknownDndResult(reason, at) {
+  const safeReason = safeDndReason(reason || 'unsupported')
+  return {
+    ok: false,
+    active: null,
+    unknown: true,
+    source: 'none',
+    reason: safeReason,
+    dndUnknownReason: safeReason,
+    error: safeReason,
+    at,
+  }
+}
+
+function toEpochMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    if (value > 1e12) return value
+    if (value > 1e9) return value * 1000
+    if (value > 0) return (value + APPLE_EPOCH_OFFSET_SEC) * 1000
+    return null
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) return null
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) return toEpochMs(Number(trimmed))
+    const parsed = Date.parse(trimmed)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
+function isAssertionRecordExpired(record, nowMs) {
+  if (!record || typeof record !== 'object') return true
+  const details = record.assertionDetails && typeof record.assertionDetails === 'object'
+    ? record.assertionDetails
+    : record
+  const lifetime = details.assertionDetailsLifetime
+  if (!lifetime || typeof lifetime !== 'object') return false
+  const candidates = [
+    lifetime.endDate,
+    lifetime.expirationDate,
+    lifetime.expiresAt,
+    lifetime.dateInterval && lifetime.dateInterval.endDate,
+    lifetime.assertionDetailsDateInterval && lifetime.assertionDetailsDateInterval.endDate,
+  ]
+  for (const raw of candidates) {
+    const endMs = toEpochMs(raw)
+    if (endMs !== null && endMs <= nowMs) return true
+  }
+  return false
+}
+
 /**
  * Probe macOS Do Not Disturb / Focus state. Strictly fail-open and read-only:
- * 1. Reads the Focus assertion DB (distinguishes TCC denial, missing file and malformed JSON).
- * 2. Safely attempts a read-only ModeConfigurations.json fallback for diagnostics
+ * 1. Reads the Focus assertion DB (distinguishes TCC denial, missing file, malformed JSON,
+ *    and ignores expired assertionDetailsLifetime records).
+ * 2. On TCC denial (EPERM/EACCES), returns tcc-denied immediately without falling through
+ *    to the obsolete Big Sur `defaults` key.
+ * 3. Safely attempts a read-only ModeConfigurations.json fallback for diagnostics
  *    (it does NOT infer live active state; scheduled Focus remains unknown).
- * 3. Falls back to read-only `defaults` where available.
+ * 4. Falls back to read-only `defaults` where available.
  * Never writes files and never opens dialogs. Unknown always returns active: null.
  */
-export async function probeMacosDnd({ env = process.env, fsReadFn, spawnFn, whichFn, timeoutMs = 3000 } = {}) {
-  const at = Date.now()
+export async function probeMacosDnd({
+  env = process.env,
+  fsReadFn,
+  fsExistsFn,
+  spawnFn,
+  whichFn,
+  nowFn,
+  timeoutMs = 3000,
+} = {}) {
+  const at = typeof nowFn === 'function' ? safeCall(() => Number(nowFn()), Date.now()) : Date.now()
+  const nowMs = Number.isFinite(at) ? at : Date.now()
   const safeEnv = env && typeof env === 'object' ? env : {}
   const read = typeof fsReadFn === 'function' ? fsReadFn : readFileSync
   let lastReason = null
@@ -1105,16 +1269,19 @@ export async function probeMacosDnd({ env = process.env, fsReadFn, spawnFn, whic
         let active = false
         for (const entry of parsed.data) {
           const records = entry && Array.isArray(entry.storeAssertionRecords) ? entry.storeAssertionRecords : []
-          if (records.length > 0) {
+          if (records.some((rec) => !isAssertionRecordExpired(rec, nowMs))) {
             active = true
             break
           }
         }
-        return knownDndResult(active, 'focus-db', at)
+        return knownDndResult(active, 'focus-db', nowMs)
       }
       lastReason = 'parse-error'
     } else {
       lastReason = safeDndReason(res.reason)
+      if (lastReason === 'tcc-denied') {
+        return unknownDndResult('tcc-denied', nowMs)
+      }
     }
   } else {
     lastReason = 'unsupported'
@@ -1132,7 +1299,7 @@ export async function probeMacosDnd({ env = process.env, fsReadFn, spawnFn, whic
     } else {
       const mcReason = safeDndReason(mc.reason)
       if (mcReason === 'tcc-denied') {
-        lastReason = 'tcc-denied'
+        return unknownDndResult('tcc-denied', nowMs)
       } else if (lastReason === null || lastReason === 'unsupported' || (lastReason === 'not-found' && mcReason === 'parse-error')) {
         lastReason = mcReason
       }
@@ -1145,7 +1312,8 @@ export async function probeMacosDnd({ env = process.env, fsReadFn, spawnFn, whic
   if (canTryDefaults) {
     try {
       const doSpawn = typeof spawnFn === 'function' ? spawnFn : nodeSpawn
-      const run = await runChild(doSpawn, 'defaults', ['-currentHost', 'read', 'com.apple.notificationcenterui', 'doNotDisturb'], {
+      const defaultsBin = resolveMacosBin('defaults', safeEnv, whichFn, fsExistsFn) || 'defaults'
+      const run = await runChild(doSpawn, defaultsBin, ['-currentHost', 'read', 'com.apple.notificationcenterui', 'doNotDisturb'], {
         env: safeEnv,
         timeoutMs: positiveTimeout(timeoutMs, 3000),
       })
@@ -1164,8 +1332,8 @@ export async function probeMacosDnd({ env = process.env, fsReadFn, spawnFn, whic
         }
       } else {
         const out = String(run.stdout || '').trim().replace(/^['"]|['"]$/g, '')
-        if (out === '1') return knownDndResult(true, 'defaults', at)
-        if (out === '0') return knownDndResult(false, 'defaults', at)
+        if (out === '1') return knownDndResult(true, 'defaults', nowMs)
+        if (out === '0') return knownDndResult(false, 'defaults', nowMs)
         if (!lastReason) lastReason = 'parse-error'
       }
     } catch {
@@ -1173,17 +1341,7 @@ export async function probeMacosDnd({ env = process.env, fsReadFn, spawnFn, whic
     }
   }
 
-  const reason = safeDndReason(lastReason || 'unsupported')
-  return {
-    ok: false,
-    active: null,
-    unknown: true,
-    source: 'none',
-    reason,
-    dndUnknownReason: reason,
-    error: reason,
-    at,
-  }
+  return unknownDndResult(lastReason || 'unsupported', nowMs)
 }
 
 function defaultMacosRunner(spawnFn, env, timeoutMs) {
@@ -1234,6 +1392,7 @@ export async function probeMacosFrontmost({
   runFn,
   spawnFn,
   whichFn,
+  fsExistsFn,
   timeoutMs = 1200,
   isDshAppName,
 } = {}) {
@@ -1250,6 +1409,7 @@ export async function probeMacosFrontmost({
 
     const limitMs = positiveTimeout(timeoutMs, 1200)
     const run = runnerFn || defaultMacosRunner(spawnFn, safeEnv, limitMs)
+    const lsappinfoBin = resolveMacosBin('lsappinfo', safeEnv, whichFn, fsExistsFn) || 'lsappinfo'
 
     const call = async (command, args) => {
       let timer = null
@@ -1278,7 +1438,7 @@ export async function probeMacosFrontmost({
       }
     }
 
-    const frontRun = await call('lsappinfo', ['front'])
+    const frontRun = await call(lsappinfoBin, ['front'])
     const frontReason = resultReason(frontRun, 'error')
     if (frontRun.timeout) return { isDshFront: null, reason: 'timeout' }
     if (frontReason) return { isDshFront: null, reason: frontReason }
@@ -1288,7 +1448,7 @@ export async function probeMacosFrontmost({
       return { isDshFront: null, reason: 'parse-error' }
     }
 
-    const infoRun = await call('lsappinfo', ['info', '-only', 'name', '-app', front])
+    const infoRun = await call(lsappinfoBin, ['info', '-only', 'name', '-app', front])
     if (infoRun.timeout) return { isDshFront: null, reason: 'timeout' }
     const infoReason = resultReason(infoRun, 'error')
     if (infoReason) return { isDshFront: null, reason: infoReason }

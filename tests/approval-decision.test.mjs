@@ -14,7 +14,8 @@ const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
 // 归一化行尾：git 在 Windows 上按 autocrlf 检出 CRLF，会让下面的多行字面量断言假失败。
 const readHost = (name) => readFileSync(resolve(root, name), 'utf8').replace(/\r\n/g, '\n')
-const host = ['index.js', 'approval-flow.js', 'routes.js', 'delivery.js'].map(readHost).join('\n')
+const ROUTE_FILES = ['routes.js', 'routes/presence.js', 'routes/config.js', 'routes/health.js', 'routes/media.js', 'routes/history.js']
+const host = ['index.js', 'approval-flow.js', ...ROUTE_FILES, 'delivery.js'].map(readHost).join('\n')
 
 test('decision XML has exactly two buttons: reject and dsh://open confirm', () => {
   const store = createApprovalActionStore({ now: () => 1000 })

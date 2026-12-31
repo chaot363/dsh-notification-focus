@@ -75,7 +75,11 @@ export function buildRegCommands(mode, { aumid = APP_AUMID, includeApp = true } 
 export function shouldAutoFix(probe, { enabled = true } = {}) {
   if (!enabled) return false
   const setting = String(probe?.setting || '')
-  if (setting === 'DisabledForApplication') return true
+  if (setting === 'DisabledForApplication') {
+    // Issue #5（Win11 wpndatabase.db 脱节）：HKCU 已 Enabled=1 且 ShowBanner=1 时再写注册表无效，避免无限循环写入
+    if (probe?.appEnabled === 1 && probe?.appShowBanner === 1) return false
+    return true
+  }
   // 有的系统不报 DisabledForApplication，而是直接把本应用键写成 Enabled=0
   if (probe && probe.appEnabled === 0) return true
   // 横幅（ShowBanner=0）**故意不在这里自动改**：有人就是只要通知中心、不要横幅，

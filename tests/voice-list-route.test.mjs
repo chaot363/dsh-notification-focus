@@ -96,16 +96,23 @@ test('F12c /voices 路由行为：正常列表无 error 且缓存；退化/空/�
   const timeout = { lines: [], ok: false, code: null, timedOut: true, signal: 'SIGTERM', error: null }
 
   try {
-    // ① 正常路径：-ListCulture 成功带 culture → 列表返回；二次请求走缓存不重复枚举。
+    // ① 正常路径：-ListCulture 成功带 culture → 列表与 voicesMeta 返回；二次请求走缓存不重复枚举。
     __test.resetVoiceCacheForTest(); calls.length = 0
     queue.push(ok(['Microsoft Huihui|zh-CN', 'Microsoft David|en-US']))
+    const expectedOkPayload = {
+      voices: ['Microsoft Huihui', 'Microsoft David'],
+      voicesMeta: [
+        { name: 'Microsoft Huihui', lang: 'zh-CN' },
+        { name: 'Microsoft David', lang: 'en-US' },
+      ],
+    }
     let r = await getVoices()
     assert.equal(r.status, 200)
-    assert.deepEqual(r.json, { voices: ['Microsoft Huihui', 'Microsoft David'] }, '正常路径不应带 error')
+    assert.deepEqual(r.json, expectedOkPayload, '正常路径应返回 voices 与 voicesMeta 且不应带 error')
     assert.deepEqual(calls, ['-ListCulture'])
     r = await getVoices()
     assert.equal(r.status, 200)
-    assert.deepEqual(r.json, { voices: ['Microsoft Huihui', 'Microsoft David'] })
+    assert.deepEqual(r.json, expectedOkPayload)
     assert.deepEqual(calls, ['-ListCulture'], 'TTL 缓存命中不得重复 spawn')
 
     // ② 超时且回退 -List 也超时：仍 200，voices=[] + error=timeout；缓存后继续返回同 error。
@@ -155,7 +162,9 @@ test('F12c 诊断/日志源码守卫：close degraded 写 actionDiag voice list�
   assert.ok(src.includes("' timedOut=' + (result.timedOut === true) + ' signal=' + (result.signal || 'null') + ' lines=' + result.lines.length"), '诊断必须含退出码/超时/信号/行数元数据')
   assert.ok(src.includes("child.on('close', (code, signal) => {"), 'close 回调必须接收 code/signal')
   assert.ok(src.includes('logDegraded(result)'), 'close 必须对 degraded 结果记诊断')
-  const routesSrc = readFileSync(resolve(here, '..', 'routes.js'), 'utf8').replace(/\r\n/g, '\n')
+  const routesSrc = ['routes.js', 'routes/media.js']
+    .map((f) => readFileSync(resolve(here, '..', f), 'utf8').replace(/\r\n/g, '\n'))
+    .join('\n')
   assert.ok(routesSrc.includes('if (h.lastVoiceListError) payload.error = h.lastVoiceListError'), '/voices 必须把枚举 error 透出到响应')
   assert.ok(src.includes('const cultureResult = await runSpeakList(\'-ListCulture\')'), '文化列表仍走 -ListCulture')
   assert.ok(src.includes('const fallbackResult = await listVoices()'), '失败仍回退 -List')

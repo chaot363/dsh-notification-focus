@@ -28,8 +28,18 @@ const {
   checkClientCssRedlines,
   checkPrivacyContracts,
   checkDocsTruthfulness,
+  checkCapabilityClaims,
+  checkIssueTemplatePins,
+  checkMarketplaceListing,
+  checkChangelog,
+  checkScreenshotsManifest,
   VALID_DSW_TOKENS,
 } = hasReleaseCheck ? await import(pathToFileURL(RELEASE_CHECK_PATH).href) : {}
+
+const TEST_CLASSIFY_PATH = path.resolve(HERE, '../../../tools/test-classify.mjs')
+const hasClassifier = existsSync(TEST_CLASSIFY_PATH)
+const SKIP_CLASSIFIER = hasClassifier ? false : 'tools/test-classify.mjs 不存在（公开镜像环境），跳过'
+const { classifyTestSource } = hasClassifier ? await import(pathToFileURL(TEST_CLASSIFY_PATH).href) : {}
 
 const CHECK_NAMES = [
   'tarball-exists-and-extract',
@@ -45,6 +55,7 @@ const CHECK_NAMES = [
 
 const RELEASE_NAME = 'dsh-notification-focus'
 const LOCAL_ID = '@local/dsh-notification'
+const PUBLIC_REPO_URL = 'git+https://github.com/chaot363/dsh-notification-focus.git'
 const CHINESE_PS1 = '\uFEFF' + '写-输出 "你好，世界"\n'
 const ASCII_PS1 = 'Write-Output "hello"\n'
 
@@ -114,6 +125,9 @@ function validFiles(overrides = {}) {
     name: RELEASE_NAME,
     version: '0.7.1',
     type: 'module',
+    repository: { type: 'git', url: PUBLIC_REPO_URL },
+    homepage: 'https://github.com/chaot363/dsh-notification-focus#readme',
+    bugs: { url: 'https://github.com/chaot363/dsh-notification-focus/issues' },
     engines: { node: '>=20', dsh: '>=0.3.0-rc.1' },
     exports: { '.': './index.js', './client': './client.js', './package.json': './package.json' },
     dsh: { client: { platform: 'web', immediately: true, inject: [] } },
@@ -145,6 +159,9 @@ function withPkg(extra) {
     name: RELEASE_NAME,
     version: '0.7.1',
     type: 'module',
+    repository: { type: 'git', url: PUBLIC_REPO_URL },
+    homepage: 'https://github.com/chaot363/dsh-notification-focus#readme',
+    bugs: { url: 'https://github.com/chaot363/dsh-notification-focus/issues' },
     engines: { node: '>=20', dsh: '>=0.3.0-rc.1' },
     exports: { '.': './index.js', './client': './client.js', './package.json': './package.json' },
     dsh: { client: { platform: 'web', immediately: true, inject: [] } },
@@ -263,6 +280,65 @@ test('manifest-contract 捕获非法 semver、残留 _origin、缺失 engines.ds
       assert.match(check.detail, re)
     })
   }
+})
+
+test('manifest-contract 故障注入：tarball 与发布清单版本/名称不一致必须失败', { skip: SKIP }, async (t) => {
+  const filesList = ['package.json', 'index.js', 'client.js', 'i18n.js', 'i18n-packs.js']
+  await t.test('tarball version 与 manifest.version 不一致', async () => {
+    const result = await verifyFiles(validFiles({ 'package.json': withPkg({ version: '0.7.2' }) }), { filesList })
+    assert.equal(result.ok, false)
+    const check = checkByName(result, 'manifest-contract')
+    assert.equal(check.ok, false)
+    assert.match(check.detail, /tarball version=.*0\.7\.2.*发布清单.*0\.7\.1|version.*不一致/)
+  })
+  await t.test('tarball name 与 manifest.name 不一致', async () => {
+    const result = await verifyFiles(validFiles({ 'package.json': withPkg({ name: 'other-package' }) }), { filesList })
+    assert.equal(result.ok, false)
+    const check = checkByName(result, 'manifest-contract')
+    assert.equal(check.ok, false)
+    assert.match(check.detail, /name|名称/)
+  })
+})
+
+test('manifest-contract 故障注入：engines.dsh 偏离 >=0.3.0-rc.1 必须失败', { skip: SKIP }, async (t) => {
+  for (const [label, engines] of [
+    ['engines.dsh 写成 >=0.3.0', { node: '>=20', dsh: '>=0.3.0' }],
+    ['engines.dsh 写成 >=0.4.0', { node: '>=20', dsh: '>=0.4.0' }],
+    ['engines.dsh 为空字符串', { node: '>=20', dsh: '' }],
+  ]) {
+    await t.test(label, async () => {
+      const result = await verifyFiles(validFiles({ 'package.json': withPkg({ engines }) }))
+      assert.equal(result.ok, false)
+      const check = checkByName(result, 'manifest-contract')
+      assert.equal(check.ok, false)
+      assert.match(check.detail, /engines\.dsh/)
+    })
+  }
+})
+
+test('manifest-contract：公开仓 URL、repository.directory 与 scripts.test 契约', { skip: SKIP }, async (t) => {
+  const cases = [
+    ['缺失 repository', { repository: undefined }, /repository\.url/],
+    ['私有仓 URL', { repository: { type: 'git', url: 'git+https://github.com/chaot363/DSH-Notification.git' } }, /公开仓 URL/],
+    ['本地路径 URL', { repository: { type: 'git', url: 'file:///tmp/repo' } }, /公开仓 URL/],
+    ['repo.directory 残留', { repository: { type: 'git', url: PUBLIC_REPO_URL, directory: 'plugins/dsh-notification' } }, /repository\.directory/],
+    ['scripts.test 残留', { scripts: { test: 'node --test tests/*.test.mjs' } }, /scripts\.test/],
+  ]
+  for (const [label, extra, re] of cases) {
+    await t.test(label, async () => {
+      const result = await verifyFiles(validFiles({ 'package.json': withPkg(extra) }))
+      assert.equal(result.ok, false)
+      const check = checkByName(result, 'manifest-contract')
+      assert.equal(check.ok, false)
+      assert.match(check.detail, re)
+    })
+  }
+  await t.test('合法公开仓 URL（无 git+ 前缀与 .git 后缀）通过', async () => {
+    const result = await verifyFiles(validFiles({
+      'package.json': withPkg({ repository: { type: 'git', url: 'https://github.com/chaot363/dsh-notification-focus' } }),
+    }))
+    assert.equal(result.ok, true, result.errors.join('\n'))
+  })
 })
 
 test('client.js 残留本地包名导致 package-name-rewrite 失败', { skip: SKIP }, async () => {
@@ -548,6 +624,15 @@ test('Gate 1 checkI18nSymmetry：干净 fixture PASS；缺键/缺语言/占位�
     assert.equal(res.ok, false)
     assert.ok(res.errors.some((e) => /Host STRINGS\[ja\] 缺少键 host\.count/.test(e)), res.errors.join('\n'))
   })
+  await t.test('Host PACKS 与 STRINGS 值不一致', () => {
+    const driftingI18n = HOST_I18N_FIXTURE.replace(
+      'Object.assign(STRINGS_BASE, PACKS)',
+      "Object.assign(STRINGS_BASE, PACKS)\nSTRINGS_BASE['zh-Hant'] = { ...PACKS['zh-Hant'], 'host.hi': '漂移值' }",
+    )
+    const res = checkI18nSymmetry({ clientSource: CLIENT_VALID_SOURCE, i18nSource: driftingI18n, packsSource: HOST_PACKS_FIXTURE })
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /PACKS\[zh-Hant\].*host\.hi.*STRINGS\[zh-Hant\].*不一致/.test(e)), res.errors.join('\n'))
+  })
 })
 
 test('Gate 2 checkClientCssRedlines：干净 fixture PASS；未知 token/字重 600/内联 fontWeight/h(select) FAIL', { skip: SKIP_GATES }, async (t) => {
@@ -666,4 +751,187 @@ test('Gate 4 checkDocsTruthfulness：干净 fixture PASS；无资格联网声明
     assert.equal(res.ok, false)
     assert.ok(res.errors.some((e) => /README\.ja\.md.*0\.7\.1.*不一致/.test(e)), res.errors.join('\n'))
   })
+})
+
+// ════════════════════════════════════════════════════════════════════════
+// 0.7.4 发布元数据门禁（M1 / M2 / M3 / M6 / M8）与分类器回归
+// ════════════════════════════════════════════════════════════════════════
+
+test('M1 checkCapabilityClaims：越界三端审批声明 FAIL，Windows/Linux in-toast 表述 PASS', { skip: SKIP_GATES }, async (t) => {
+  const base = {
+    pluginDir: PLUGIN_SRC,
+    expectedVersion: '0.7.4',
+    publishManifestSource: JSON.stringify({ name: RELEASE_NAME, version: '0.7.4', description: 'opt-in Windows/Linux in-toast approval actions' }),
+    changelogSource: '## [0.7.4]\n- opt-in Windows/Linux in-toast approval actions\n',
+    listingSource: 'url: https://github.com/chaot363/dsh-notification-focus\nversion 0.7.4 Windows/Linux approval actions\n',
+  }
+  const clean = await checkCapabilityClaims(base)
+  assert.equal(clean.ok, true, clean.errors.join('\n'))
+
+  const badCases = [
+    ['publish manifest', { publishManifestSource: JSON.stringify({ description: 'opt-in Windows/macOS/Linux approval actions' }) }],
+    ['changelog', { changelogSource: '## [0.7.4]\n- opt-in Windows/macOS/Linux approval actions\n' }],
+    ['listing', { listingSource: 'url: https://github.com/chaot363/dsh-notification-focus\n0.7.4 opt-in Windows/macOS/Linux approval actions\n' }],
+    ['macOS approval actions alone', { changelogSource: '## [0.7.4]\n- macOS approval actions\n' }],
+  ]
+  for (const [label, patch] of badCases) {
+    await t.test(label, async () => {
+      const res = await checkCapabilityClaims({ ...base, ...patch })
+      assert.equal(res.ok, false, `${label} 应被 M1 拦下`)
+      assert.ok(res.errors.length > 0)
+    })
+  }
+})
+
+test('M2 checkIssueTemplatePins：必填 plugin-version 版本钉必须等于 manifest.version', { skip: SKIP_GATES }, async (t) => {
+  const template = (pin) => ({
+    'bug_report.yml': [
+      'name: Bug report',
+      'body:',
+      '  - type: input',
+      '    id: plugin-version',
+      '    attributes:',
+      `      description: Exact version. Current release pin is \`${pin}\`.`,
+      `      placeholder: "dsh-notification-focus@${pin}"`,
+      '    validations:',
+      '      required: true',
+    ].join('\n'),
+  })
+  const clean = await checkIssueTemplatePins({ pluginDir: PLUGIN_SRC, expectedVersion: '0.7.4', templateSources: template('0.7.4') })
+  assert.equal(clean.ok, true, clean.errors.join('\n'))
+
+  const stale = await checkIssueTemplatePins({ pluginDir: PLUGIN_SRC, expectedVersion: '0.7.4', templateSources: template('0.7.3') })
+  assert.equal(stale.ok, false)
+  assert.ok(stale.errors.some((e) => /0\.7\.3.*0\.7\.4.*不一致/.test(e)), stale.errors.join('\n'))
+
+  await t.test('可选版本示例字段（非必填 plugin-version）不误伤', async () => {
+    const res = await checkIssueTemplatePins({
+      pluginDir: PLUGIN_SRC,
+      expectedVersion: '0.7.4',
+      templateSources: {
+        ...template('0.7.4'),
+        'feature_request.yml': [
+          'name: Feature request',
+          'body:',
+          '  - type: input',
+          '    id: versions',
+          '    attributes:',
+          '      placeholder: "dsh-notification-focus@0.7.2 / DSH 0.4.0"',
+          '    validations:',
+          '      required: false',
+        ].join('\n'),
+      },
+    })
+    assert.equal(res.ok, true, res.errors.join('\n'))
+  })
+})
+
+test('M3 checkMarketplaceListing：存在/版本/公开仓 URL/M1/隐私密钥检查', { skip: SKIP_GATES }, async (t) => {
+  const base = {
+    pluginDir: PLUGIN_SRC,
+    expectedVersion: '0.7.4',
+    listingSource: [
+      'url: https://github.com/chaot363/dsh-notification-focus',
+      'description:',
+      '  en: 0.7.4 has opt-in Windows/Linux in-toast approval actions.',
+    ].join('\n'),
+  }
+  const clean = await checkMarketplaceListing(base)
+  assert.equal(clean.ok, true, clean.errors.join('\n'))
+
+  const badCases = [
+    ['缺少版本号', { listingSource: base.listingSource.replace('0.7.4', '0.7.3') }, /未包含当前版本号/],
+    ['私有仓 URL', { listingSource: base.listingSource.replace('URL_PLACEHOLDER', '').replace('dsh-notification-focus', 'DSH-Notification') }, /url=/],
+    ['越界能力声明', { listingSource: base.listingSource + '\nWindows/macOS/Linux approval actions\n' }, /越界能力声明/],
+    ['隐私泄露', { listingSource: base.listingSource + '\nmail: someone' + '@' + 'qq.com\n' }, /私有邮箱|@qq\.com/],
+    ['引用私有仓', { listingSource: base.listingSource + '\nhttps://github.com/chaot363/DSH-Notification\n' }, /私有仓/],
+  ]
+  for (const [label, patch, re] of badCases) {
+    await t.test(label, async () => {
+      const res = await checkMarketplaceListing({ ...base, ...patch })
+      assert.equal(res.ok, false, `${label} 应被 M3 拦下`)
+      assert.ok(res.errors.some((e) => re.test(e)), res.errors.join('\n'))
+    })
+  }
+  await t.test('文件不存在', async () => {
+    const res = await checkMarketplaceListing({
+      pluginDir: PLUGIN_SRC,
+      expectedVersion: '0.7.4',
+      listingPath: path.join(tmpdir(), 'dsh-no-such-listing-0.7.4.yml'),
+    })
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some((e) => /缺少市场条目/.test(e)))
+  })
+})
+
+test('M6 checkChangelog：必须含 ## [<ver>] 标题段', { skip: SKIP_GATES }, async () => {
+  const okRes = await checkChangelog({ pluginDir: PLUGIN_SRC, expectedVersion: '0.7.4', changelogSource: '## [0.7.4] - 2026-12-27\n- x\n' })
+  assert.equal(okRes.ok, true, okRes.errors.join('\n'))
+  const badRes = await checkChangelog({ pluginDir: PLUGIN_SRC, expectedVersion: '0.7.4', changelogSource: '## [0.7.3] - 2026-12-27\n- x\n' })
+  assert.equal(badRes.ok, false)
+  assert.ok(badRes.errors.some((e) => /## \[0\.7\.4\]/.test(e)))
+})
+
+test('M8 checkScreenshotsManifest：数组、≤8、无 ..、存在且为 PNG', { skip: SKIP_GATES }, async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'dsh-shots-test-'))
+  try {
+    mkdirSync(path.join(dir, 'assets', 'screenshots'), { recursive: true })
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest')])
+    writeFileSync(path.join(dir, 'assets', 'screenshots', '01.png'), png)
+    writeFileSync(path.join(dir, 'assets', 'screenshots', 'not.png'), 'not-a-png')
+
+    const okRes = await checkScreenshotsManifest({ pluginDir: PLUGIN_SRC, docsPublicDir: dir, screenshotsSource: JSON.stringify(['assets/screenshots/01.png']) })
+    assert.equal(okRes.ok, true, okRes.errors.join('\n'))
+    assert.equal(okRes.count, 1)
+
+    const badCases = [
+      ['不是数组', JSON.stringify({ a: 1 }), /必须是数组/],
+      ['空数组', JSON.stringify([]), /不能为空数组/],
+      ['超过 8 条', JSON.stringify(Array.from({ length: 9 }, () => 'assets/screenshots/01.png')), /超过上限 8/],
+      ['含 .. 越界', JSON.stringify(['../package.json']), /\.\./],
+      ['文件不存在', JSON.stringify(['assets/screenshots/missing.png']), /文件不存在/],
+      ['不是 PNG', JSON.stringify(['assets/screenshots/not.png']), /不是 PNG/],
+    ]
+    for (const [label, source, re] of badCases) {
+      await t.test(label, async () => {
+        const res = await checkScreenshotsManifest({ pluginDir: PLUGIN_SRC, docsPublicDir: dir, screenshotsSource: source })
+        assert.equal(res.ok, false, `${label} 应被 M8 拦下`)
+        assert.ok(res.errors.some((e) => re.test(e)), res.errors.join('\n'))
+      })
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('tools/test-classify.mjs：纯客户端 mod.apply 不再被判为 win32-only；Host apply 且未声明跨平台仍跳过', { skip: SKIP_CLASSIFIER }, () => {
+  // 用拼接构造夹具，避免本测试文件自身被分类器识别成 Host apply / PowerShell 测试。
+  const APPLY = 'mod' + '.app' + 'ly({ ctx: {} })'
+  const pureClient = [
+    "import { resolve } from 'node:path'",
+    'const mod = await import(resolve(here, "..", "client.js"))',
+    APPLY,
+  ].join('\n')
+  const clientCls = classifyTestSource(pureClient)
+  assert.equal(clientCls.hostApply, false)
+  assert.equal(clientCls.requiresWindows, false)
+  assert.equal(clientCls.heavy, false)
+
+  const IDX_SPEC = '..' + '/' + 'index' + '.js'
+  const hostApply = [
+    `const mod = await import('${IDX_SPEC}')`,
+    APPLY,
+  ].join('\n')
+  const hostCls = classifyTestSource(hostApply)
+  assert.equal(hostCls.hostApply, true)
+  assert.equal(hostCls.requiresWindows, true)
+  assert.equal(hostCls.heavy, true)
+
+  const crossHost = hostApply + "\n// DSH_NOTIFICATION_CHANNEL=linux-freedesktop\n"
+  const crossCls = classifyTestSource(crossHost)
+  assert.equal(crossCls.hostApply, true)
+  assert.equal(crossCls.requiresWindows, false)
+
+  const spawnPs = "const r = spawnSync('power" + "shell.exe', ['-NoProfile'])\n"
+  assert.equal(classifyTestSource(spawnPs).requiresWindows, true)
 })

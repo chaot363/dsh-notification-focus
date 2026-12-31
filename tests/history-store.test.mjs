@@ -538,7 +538,7 @@ test('0.7.2: updateWebhookResult preserves readFailed protection and never throw
 
 test('v2: schema constants and frozen whitelist', () => {
   assert.equal(SCHEMA_VERSION, 2)
-  assert.deepEqual([...ALLOWED_KEYS], ['id', 'ts', 'kind', 'title', 'subtitle', 'sessionId', 'result', 'webhookResult'])
+  assert.deepEqual([...ALLOWED_KEYS], ['id', 'ts', 'kind', 'title', 'subtitle', 'sessionId', 'result', 'webhookResult', 'responseMs', 'suppressedReason'])
   assert.equal(Object.isFrozen(ALLOWED_KEYS), true)
   assert.ok(!ALLOWED_KEYS.includes('webhookUrl'))
   assert.deepEqual([...VALID_RESULTS], ['delivered', 'suppressed', 'failed', 'timeout'])

@@ -88,7 +88,9 @@ test('DSH 0.3 内核：路由显式 auth=required；旧内核不传 auth 字段'
 
 // 源码守卫：处理器里不许再直接调用旧 API（只有 gateRequest 内部允许）
 test('所有路由统一走 gateRequest，不再直接调用 connection.requestRejection', () => {
-  const ROUTES_SRC = readFileSync(resolve(here, '..', 'routes.js'), 'utf8').replace(/\r\n/g, '\n')
+  const ROUTES_SRC = ['routes.js', 'routes/presence.js', 'routes/config.js', 'routes/health.js', 'routes/media.js', 'routes/history.js']
+    .map((f) => readFileSync(resolve(here, '..', f), 'utf8').replace(/\r\n/g, '\n'))
+    .join('\n')
   assert.ok(!/const rejection = connection\.requestRejection/.test(HOST_SRC))
   assert.ok(HOST_SRC.includes('const gateRequest'))
   const count = (ROUTES_SRC.match(/const rejection = gateRequest\(req\)/g) || []).length

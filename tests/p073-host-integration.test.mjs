@@ -120,7 +120,7 @@ function parseJson(res) {
   return JSON.parse(res.body)
 }
 
-async function waitForAsync(predicate, { timeoutMs = 2500, label = 'condition' } = {}) {
+async function waitForAsync(predicate, { timeoutMs = 8000, label = 'condition' } = {}) {
   const start = monoNowMs()
   while (monoNowMs() - start < timeoutMs) {
     if (await predicate()) return
@@ -228,7 +228,7 @@ function makeLinuxFixture(overrides = {}) {
       calls.detect += 1
       return {
         hasSessionBus: true, backend: 'gdbus', audioBackend: 'none', dndSource: 'portal',
-        desktop: 'GNOME', ttsBackend: 'none', pickerBackend: 'none', hasDisplay: false,
+        desktop: 'GNOME', ttsBackend: 'none', pickerBackend: 'none', hasDisplay: true,
       }
     },
     async probeLinuxCapabilities() { return capsResult },

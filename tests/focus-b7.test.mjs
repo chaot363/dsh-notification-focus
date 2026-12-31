@@ -16,7 +16,7 @@ import { EventEmitter } from 'node:events'
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
 const clientSrc = readFileSync(join(root, 'client.js'), 'utf8').replace(/\r\n/g, '\n')
-const hostSrc = ['index.js', 'routes.js', 'approval-flow.js'].map((f) => readFileSync(join(root, f), 'utf8').replace(/\r\n/g, '\n')).join('\n')
+const hostSrc = ['index.js', 'routes.js', 'routes/presence.js', 'routes/config.js', 'routes/health.js', 'routes/media.js', 'routes/history.js', 'approval-flow.js'].map((f) => readFileSync(join(root, f), 'utf8').replace(/\r\n/g, '\n')).join('\n')
 
 // 隔离持久化目录，绝不碰用户真实 settings.json（与 types-mode 同法）
 const stateDir = mkdtempSync(join(tmpdir(), 'dshnotify-b7-'))

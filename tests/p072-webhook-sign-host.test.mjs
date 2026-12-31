@@ -188,7 +188,8 @@ test('config webhookSecret: saves valid secret, clears on empty, rejects invalid
     const savedSecret = 'SIGN-SECRET-ALPHA-123'
     cfg = await postConfig(fx.routes, { webhookSecret: savedSecret })
     assert.equal(cfg.persisted, true)
-    assert.equal(cfg.webhookSecret, savedSecret, 'response snapshot carries saved secret')
+    assert.equal(cfg.hasWebhookSecret, true, 'response snapshot reports hasWebhookSecret=true')
+    assert.equal(cfg.webhookSecret, '', 'response snapshot never echoes plaintext secret')
     assert.deepEqual(cfg.warnings, [], 'valid secret emits no warning')
     assert.equal(JSON.parse(readFileSync(STATE_FILE, 'utf8')).webhookSecret, savedSecret, 'secret must persist to disk')
 
@@ -203,7 +204,8 @@ test('config webhookSecret: saves valid secret, clears on empty, rejects invalid
     ]
     for (const bad of invalidCases) {
       const res = await postConfig(fx.routes, { webhookSecret: bad })
-      assert.equal(res.webhookSecret, savedSecret, 'invalid secret must not overwrite: ' + JSON.stringify(bad))
+      assert.equal(res.hasWebhookSecret, true, 'invalid secret must not clear saved secret: ' + JSON.stringify(bad))
+      assert.equal(res.webhookSecret, '', 'response must not echo plaintext secret: ' + JSON.stringify(bad))
       assert.deepEqual(res.warnings, [th('zh', 'host.webhook.invalidSecret')], 'localized warning expected: ' + JSON.stringify(bad))
       const disk = JSON.parse(readFileSync(STATE_FILE, 'utf8'))
       assert.equal(disk.webhookSecret, savedSecret, 'disk secret must stay unchanged: ' + JSON.stringify(bad))
@@ -214,12 +216,14 @@ test('config webhookSecret: saves valid secret, clears on empty, rejects invalid
 
     // Warning follows effectiveLanguage.
     cfg = await postConfig(fx.routes, { languageEffective: 'en', webhookSecret: 'bad\u0001secret' })
-    assert.equal(cfg.webhookSecret, savedSecret)
+    assert.equal(cfg.hasWebhookSecret, true)
+    assert.equal(cfg.webhookSecret, '')
     assert.deepEqual(cfg.warnings, [th('en', 'host.webhook.invalidSecret')])
     await postConfig(fx.routes, { languageEffective: 'zh' })
 
     // Empty string clears the secret without warning.
     cfg = await postConfig(fx.routes, { webhookSecret: '' })
+    assert.equal(cfg.hasWebhookSecret, false)
     assert.equal(cfg.webhookSecret, '')
     assert.deepEqual(cfg.warnings, [])
     assert.equal(JSON.parse(readFileSync(STATE_FILE, 'utf8')).webhookSecret, '')
@@ -227,7 +231,8 @@ test('config webhookSecret: saves valid secret, clears on empty, rejects invalid
     // Persistence across apply() reload.
     const persistSecret = 'SIGN-SECRET-PERSIST-456'
     cfg = await postConfig(fx.routes, { webhookSecret: persistSecret })
-    assert.equal(cfg.webhookSecret, persistSecret)
+    assert.equal(cfg.hasWebhookSecret, true)
+    assert.equal(cfg.webhookSecret, '')
   } finally {
     fx.dispose()
   }
@@ -236,7 +241,8 @@ test('config webhookSecret: saves valid secret, clears on empty, rejects invalid
   let fx2 = await applyModule({ platform: 'darwin', channel: 'web' })
   try {
     const restored = await getConfig(fx2.routes)
-    assert.equal(restored.webhookSecret, 'SIGN-SECRET-PERSIST-456', 'secret must restore from disk across apply()')
+    assert.equal(restored.hasWebhookSecret, true, 'secret must restore from disk across apply()')
+    assert.equal(restored.webhookSecret, '', 'GET /config must not echo restored plaintext secret')
   } finally {
     fx2.dispose()
   }
@@ -246,6 +252,7 @@ test('config webhookSecret: saves valid secret, clears on empty, rejects invalid
   fx2 = await applyModule({ platform: 'darwin', channel: 'web' })
   try {
     const fresh = await getConfig(fx2.routes)
+    assert.equal(fresh.hasWebhookSecret, false, 'apply() must reset secret when disk file is absent')
     assert.equal(fresh.webhookSecret, '', 'apply() must reset secret when disk file is absent')
   } finally {
     fx2.dispose()
@@ -284,7 +291,8 @@ test('config export strips webhookSecret; import refuses webhookSecret and repor
     assert.equal(flat.ok, true)
     assert.ok(flat.ignoredKeys.includes('webhookSecret'), 'webhookSecret must be reported in ignoredKeys')
     assert.ok(!flat.appliedKeys.includes('webhookSecret'), 'webhookSecret must never be applied')
-    assert.equal(flat.config.webhookSecret, savedSecret, 'import must not overwrite existing secret')
+    assert.equal(flat.config.hasWebhookSecret, true, 'import must not clear existing secret')
+    assert.equal(flat.config.webhookSecret, '', 'import response must not echo plaintext secret')
     assert.equal(flat.config.soundVolume, 42, 'non-secret settings still import')
     assert.ok(!flatRes.body.includes('ATTACKER-SECRET-111'), 'import response must not echo attacker secret')
     let disk = JSON.parse(readFileSync(STATE_FILE, 'utf8'))
@@ -302,7 +310,8 @@ test('config export strips webhookSecret; import refuses webhookSecret and repor
     assert.equal(wrapped.ok, true)
     assert.ok(wrapped.ignoredKeys.includes('webhookSecret'))
     assert.ok(!wrapped.appliedKeys.includes('webhookSecret'))
-    assert.equal(wrapped.config.webhookSecret, savedSecret)
+    assert.equal(wrapped.config.hasWebhookSecret, true)
+    assert.equal(wrapped.config.webhookSecret, '')
     assert.equal(wrapped.config.language, 'ja')
     disk = JSON.parse(readFileSync(STATE_FILE, 'utf8'))
     assert.equal(disk.webhookSecret, savedSecret)

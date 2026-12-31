@@ -25,6 +25,35 @@ export function extractText(message) {
   return out
 }
 
+// 轻量脱敏：命令预览会显示在 toast 上（可能被截图/被旁人看到），常见密钥形态先抹掉。
+// 0.7.4：提升为 Host 公共纯函数（toast-text.js），index.js 的 commandPreview/ptcPreview 与
+// webhook.js 的出站字段共用同一套规则。保守替换，不追求完备；宁可多抹一个参数值，也不要漏出 token。
+export const SECRET_FLAG_RE = /(--?(?:token|password|passwd|secret|api[-_]?key|access[-_]?key|auth|credential)(?:=|\s+))("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S+)/gi
+export const SECRET_BEARER_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi
+export const SECRET_BASIC_RE = /\b(Basic\s+)[A-Za-z0-9+/=_-]{6,}/gi
+export const SECRET_KEY_VALUE_RE = /(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|webhook[_-]?secret|password|passwd|token|secret)\s*[=:]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&,;'"`]+)/gi
+export const SECRET_PREFIX_RE = /\b(?:sk|ghp|gho|ghu|ghs|npm|github_pat|xox[abpre])[-_][A-Za-z0-9_-]{6,}/g
+export const SECRET_GITLAB_RE = /\bglpat-[0-9A-Za-z_-]{10,}/g
+export const SECRET_GOOGLE_API_RE = /\bAIza[0-9A-Za-z_-]{20,}/g
+export const SECRET_AKIA_RE = /\bAKIA[0-9A-Z]{16}\b/g
+export const SECRET_AWS_STS_RE = /\bASIA[0-9A-Z]{16}\b/g
+export const SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g
+export const SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----/g
+export function redactSecrets(text) {
+  return String(text ?? '')
+    .replace(SECRET_FLAG_RE, '$1***')
+    .replace(SECRET_BEARER_RE, '$1***')
+    .replace(SECRET_BASIC_RE, '$1***')
+    .replace(SECRET_KEY_VALUE_RE, '$1***')
+    .replace(SECRET_PREFIX_RE, '***')
+    .replace(SECRET_GITLAB_RE, '***')
+    .replace(SECRET_GOOGLE_API_RE, '***')
+    .replace(SECRET_AKIA_RE, '***')
+    .replace(SECRET_AWS_STS_RE, '***')
+    .replace(SECRET_JWT_RE, '***')
+    .replace(SECRET_PEM_RE, '***')
+}
+
 // XML 1.0 里非法的字符 + 孤立代理项（审计 R4）。这两类一旦进 toast XML，
 // XmlDocument.LoadXml 会抛 0xC00CE508，整条通知静默消失，而失败只写进默认关闭的 diag。
 export const XML_ILLEGAL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFE\uFFFF]/g

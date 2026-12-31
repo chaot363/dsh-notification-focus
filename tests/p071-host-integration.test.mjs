@@ -407,7 +407,7 @@ function makeLinuxFixture() {
       calls.detect += 1
       return {
         hasSessionBus: true, backend: 'gdbus', audioBackend: 'none', dndSource: 'portal',
-        desktop: 'GNOME', ttsBackend: 'none', pickerBackend: 'none', hasDisplay: false,
+        desktop: 'GNOME', ttsBackend: 'none', pickerBackend: 'none', hasDisplay: true,
       }
     },
     async deliverLinuxNotification(req) { calls.deliver.push(req); return deliverResult },

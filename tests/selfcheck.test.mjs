@@ -241,7 +241,9 @@ test('主按钮文案必须跟 health 的第一个动作一致（绿状态不许
   assert.ok(client.includes("'重新检查'"), '已就绪时按钮应为「重新检查」')
 })
 test('「发送测试通知」不许把"系统静默丢弃"说成已发送', () => {
-  const src = readFileSync(resolve(here, '..', 'routes.js'), 'utf8').replace(/\r\n/g, '\n')
+  const src = ['routes.js', 'routes/health.js']
+    .map((f) => readFileSync(resolve(here, '..', f), 'utf8').replace(/\r\n/g, '\n'))
+    .join('\n')
   assert.ok(src.includes('const identityOk'), '要判断身份是否真的生效')
   // P2-2 改版：note 字面量移入 i18n.js 词表（zh 逐字保留），index.js 按生效语言取词
   const i18nSrc = readFileSync(resolve(here, '..', 'i18n.js'), 'utf8').replace(/\r\n/g, '\n')
@@ -409,8 +411,9 @@ test('V2: MANIFEST/未知枚举每进程只自动尝试一次；手动修复可�
 
 // ── 2026-11-30 复核 V1/V3/V4/V5：index.js 的修复点必须在位 ────────────────
 test('V1/V5: host 回退后身份可恢复 own；每次 re-probe 都过超时护栏', () => {
-  const src = readFileSync(resolve(here, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n') + '\n' +
-    readFileSync(resolve(here, '..', 'routes.js'), 'utf8').replace(/\r\n/g, '\n')
+  const src = ['index.js', 'routes.js', 'routes/health.js']
+    .map((f) => readFileSync(resolve(here, '..', f), 'utf8').replace(/\r\n/g, '\n'))
+    .join('\n')
   // V1：自有身份其实已注册时，identity 不能定格在 {mode:'none'}（否则状态行与绿色矛盾）
   assert.ok(src.includes("state.shortcut && String(state.setting) !== 'NoIdentity'"),
     '回退后要判断自有身份是否已注册')
@@ -470,7 +473,9 @@ test('探针超时要单独标记，且 ensureNotificationReady 不能据此去�
 test('config POST 响应带 persisted，且旧字段保持兼容', () => {
   // 这条只测"路由存在 + 返回形状"：写盘目标在测试里是真实的 %LOCALAPPDATA%，
   // 为不污染用户配置，这里只断言 client 侧契约字段在源码里出现（真跑落盘见 config-persist.test.mjs）。
-  const src = readFileSync(resolve(here, '..', 'routes.js'), 'utf8').replace(/\r\n/g, '\n')
+  const src = ['routes.js', 'routes/config.js']
+    .map((f) => readFileSync(resolve(here, '..', f), 'utf8').replace(/\r\n/g, '\n'))
+    .join('\n')
   assert.ok(src.includes('hasSettingFields ? await h.persistSettings({ reserved: hasSettingFields }) : true'), '必须等落盘结果再响应；report-only POST 不落盘（P2-1）；落盘不再二次 bump 预约的版本号（F15 TOCTOU）')
   assert.ok(src.includes('{ ...snapshot(), persisted, warnings }'), '响应必须带上 persisted+warnings，且保留原有快照字段')
   assert.ok(src.includes('config POST keys:'), '保留既有诊断日志（per-session-mute 测试依赖）')
@@ -584,7 +589,9 @@ test('ensureNotificationReady 单飞：并发调用共享同一个 in-flight pro
 })
 
 test('/repair 不再清空 selfState（超时/失败也不丢上次诊断）', () => {
-  const src = readFileSync(resolve(here, '..', 'routes.js'), 'utf8').replace(/\r\n/g, '\n')
+  const src = ['routes.js', 'routes/health.js']
+    .map((f) => readFileSync(resolve(here, '..', f), 'utf8').replace(/\r\n/g, '\n'))
+    .join('\n')
   const start = src.indexOf('path: h.REPAIR_PATH')
   const end = src.indexOf("'dsh-notification: repair route'")
   assert.ok(start > 0 && end > start)
@@ -664,8 +671,8 @@ test('runPsFile 先累积 Buffer、结束时一次性 decodeBytes（跨 chunk �
   // N5：不能对每个 chunk 单独 decodeBytes（GBK/UTF-8 多字节字符跨 chunk 边界会被劈成替换符）
   assert.ok(!src.includes('out += decodeBytes(d)'), 'stdout 不能按 chunk 解码（会劈开多字节字符）')
   assert.ok(!src.includes('err += decodeBytes(d)'), 'stderr 不能按 chunk 解码')
-  assert.ok(src.includes('outChunks.push(d)'), 'stdout 必须先累积原始字节')
-  assert.ok(src.includes('errChunks.push(d)'), 'stderr 必须先累积原始字节')
+  assert.ok(/outChunks\.push\((?:d|buf)\)/.test(src), 'stdout 必须先累积原始字节')
+  assert.ok(/errChunks\.push\((?:d|buf)\)/.test(src), 'stderr 必须先累积原始字节')
   assert.ok(src.includes('Buffer.concat(outChunks)') && src.includes('Buffer.concat(errChunks)'),
     '进程结束一次性 Buffer.concat 再交给 decodeBytes')
   // 截断上限语义保留（out 65536 字符 / err 8192 字符）

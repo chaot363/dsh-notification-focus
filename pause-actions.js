@@ -13,7 +13,9 @@
 //
 // 所有涉及时间/路径/随机数的入口都允许注入，测试可完全确定性。
 
+import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 
 // ---- 常量白名单（改动这里必须同步 notify-action-handler.ps1）----
 export const ALLOWED_OPS = ['snooze', 'off', 'on']
@@ -155,7 +157,7 @@ export function validateActionFile(raw, opts = {}) {
 function defaultRandom() {
   const g = globalThis.crypto
   if (g && typeof g.randomUUID === 'function') return g.randomUUID().replace(/-/g, '')
-  return Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2)
+  return randomBytes(16).toString('hex')
 }
 
 // 一次性令牌：短 TTL，伪造的最坏后果只是给自己静音，绝不授予能力。
@@ -180,7 +182,7 @@ export function createTokenVerifier({
       const generated = String(random()).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 128)
       let token = isTokenShape(generated) ? generated : ''
       if (!token) {
-        const seed = ('tok' + t.toString(36) + Math.random().toString(36).slice(2)).replace(/[^A-Za-z0-9_-]/g, '')
+        const seed = ('tok' + t.toString(36) + randomBytes(16).toString('hex')).replace(/[^A-Za-z0-9_-]/g, '')
         token = seed.slice(0, 128)
         while (token.length < 16) token += '0'
       }
@@ -266,13 +268,29 @@ export function formatActionXml(actions) {
   return lines.join('\n')
 }
 
+// F-15: action mailbox directory resolution. On POSIX never fall back to the
+// current working directory (the Host cwd can be read-only or arbitrary): prefer
+// TMPDIR, then the platform temp env vars, then os.tmpdir(). Windows keeps TEMP first.
+export function resolveActionTempDir({ env = process.env, platform = process.platform } = {}) {
+  const e = env && typeof env === 'object' ? env : process.env
+  const p = typeof platform === 'string' && platform ? platform : process.platform
+  const pick = (...values) => {
+    for (const value of values) {
+      if (typeof value === 'string' && value) return value
+    }
+    return ''
+  }
+  if (p === 'win32') return pick(e.TEMP, e.TMP) || tmpdir()
+  return pick(e.TMPDIR, e.TMP, e.TEMP) || tmpdir()
+}
+
 // 文件动作通道路径约定：handler 与插件必须用同一个 %TEMP% 文件名。
-export function actionFilePath({ temp = process.env.TEMP || process.cwd(), name = ACTION_FILE_NAME } = {}) {
+export function actionFilePath({ temp = resolveActionTempDir(), name = ACTION_FILE_NAME } = {}) {
   return join(temp, name)
 }
 
 export function actionTempFilePath({
-  temp = process.env.TEMP || process.cwd(),
+  temp = resolveActionTempDir(),
   pid = process.pid,
   name = ACTION_FILE_NAME,
 } = {}) {

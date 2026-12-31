@@ -9,7 +9,9 @@ import { readFileSync } from 'node:fs'
 import './_test-env.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const hostRoutes = readFileSync(resolve(here, '..', 'routes.js'), 'utf8').replace(/\r\n/g, '\n')
+const hostRoutes = ['routes.js', 'routes/health.js']
+  .map((f) => readFileSync(resolve(here, '..', f), 'utf8').replace(/\r\n/g, '\n'))
+  .join('\n')
 const ctx = {
   on() { return () => { } },
   effect(fn) { try { fn() } catch { /* ignore */ } return () => { } },
@@ -53,18 +55,20 @@ test('test-notification route returns ok on POST', async () => {
 })
 
 test('test-notification route is behind the auth fence', async () => {
-  const src = (await import('node:fs')).readFileSync(resolve(here, '..', 'routes.js'), 'utf8')
-  const gi = src.indexOf('const guarded = (spec, label)')
-  assert.ok(gi >= 0 && src.slice(gi, gi + 400).includes('gateRequest(req)'), 'missing single auth wrapper')
-  const at = src.indexOf('path: h.TEST_PATH')
+  const fsMod = await import('node:fs')
+  const orchestratorSrc = fsMod.readFileSync(resolve(here, '..', 'routes.js'), 'utf8')
+  const healthSrc = fsMod.readFileSync(resolve(here, '..', 'routes', 'health.js'), 'utf8')
+  const gi = orchestratorSrc.indexOf('const guarded = (spec, label)')
+  assert.ok(gi >= 0 && orchestratorSrc.slice(gi, gi + 400).includes('gateRequest(req)'), 'missing single auth wrapper')
+  const at = healthSrc.indexOf('path: h.TEST_PATH')
   assert.ok(at > 0)
-  assert.ok(src.slice(Math.max(0, at - 120), at).includes('guarded({'), 'TEST_PATH must register through guarded wrapper')
+  assert.ok(healthSrc.slice(Math.max(0, at - 120), at).includes('guarded({'), 'TEST_PATH must register through guarded wrapper')
 })
 
 // 0.5.8：点「发送」不许顺手改系统。旧版这里会走 ensureNotificationReady（建快捷方式/写注册表），
 // 这才是用户看到的"点发送 → 真的去修"。截取整段 handler（到下一个 register 为止）做守卫。
 function testRouteSource() {
-  const src = readFileSync(resolve(here, '..', 'routes.js'), 'utf8').replace(/\r\n/g, '\n')
+  const src = readFileSync(resolve(here, '..', 'routes', 'health.js'), 'utf8').replace(/\r\n/g, '\n')
   const start = src.indexOf('path: h.TEST_PATH')
   assert.ok(start >= 0, '找不到 TEST_PATH 注册段')
   const next = src.indexOf('guarded({', start + 10)

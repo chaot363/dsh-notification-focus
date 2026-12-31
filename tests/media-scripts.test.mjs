@@ -106,7 +106,7 @@ test('play-file.ps1 validates the local path before any playback', () => {
   assert.ok(s.includes('PlaybackSession.PlaybackState'), 'must read PlaybackSession.PlaybackState (player.PlaybackState is null in PS 5.1)')
   assert.ok(s.includes('PlaybackSession.Position'), 'very short sounds can finish between polls: position counts as proof of playback')
   assert.ok(s.includes("($stateName -eq 'Paused' -or $stateName -eq 'None')"), 'wait for natural end instead of cutting at 5s')
-  assert.ok(s.includes("Replace('%', '%25')") && s.includes("Replace('#', '%23')"), 'path URI escaping for % and #')
+  assert.ok(s.includes('New-Object System.Uri($path)') && !s.includes("Replace('%', '%25')"), 'path passed directly to System.Uri without double-escaping %')
   assert.ok(s.includes('MediaFailed'), 'must observe MediaFailed for decode/open failures')
   assert.ok(s.includes('UNSUPPORTED_CODEC_OR_DECODE_FAILED'), 'ogg/opus failures need the structured stderr token')
   assert.ok(s.includes("[Console]::Error.WriteLine"), 'failures must write a clear stderr reason')

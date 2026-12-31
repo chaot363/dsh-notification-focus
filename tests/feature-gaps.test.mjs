@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const read = (name) => readFileSync(join(root, name), 'utf8')
-const host = ['index.js', 'approval-flow.js', 'routes.js', 'delivery.js'].map(read).join('\n')
+const host = ['index.js', 'approval-flow.js', 'routes.js', 'routes/presence.js', 'routes/config.js', 'routes/health.js', 'routes/media.js', 'routes/history.js', 'delivery.js'].map(read).join('\n')
 const client = read('client.js')
 const state = read('state-store.js')
 const pkg = JSON.parse(read('package.json'))

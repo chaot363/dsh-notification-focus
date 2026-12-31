@@ -1,6 +1,9 @@
 // origin: deepseek-v4.1-flash/w071p-webhook-mod | 2026-12-26T00:00:00+08:00 | Away-from-desk metadata-only Webhook notification module (zero deps, SSRF-hardened, never throws); v2: shared webhook-contract, retries/dropped observability, custom headers/templates, telemetry
 
 import { createHmac } from 'node:crypto'
+import { promises as dnsPromises } from 'node:dns'
+import { isIP } from 'node:net'
+import { redactSecrets } from './toast-text.js'
 import {
   WEBHOOK_TEMPLATES,
   WEBHOOK_TRIGGERS,
@@ -11,34 +14,60 @@ import {
   MAX_WEBHOOK_HEADER_NAME_LEN,
   MAX_WEBHOOK_HEADER_VALUE_LEN,
   MAX_WEBHOOK_CUSTOM_TEMPLATE_LEN,
+  MAX_WEBHOOK_TARGETS,
+  WEBHOOK_TARGET_ID_RE,
+  MAX_WEBHOOK_TARGET_NAME_LEN,
   FORBIDDEN_WEBHOOK_HEADERS,
   WEBHOOK_TEMPLATE_PLACEHOLDERS,
+  classifyHost,
+  isPublicIpAddress,
   validateWebhookUrl,
   validateWebhookSecret,
   redactWebhookUrl,
   validateWebhookCustomHeaders,
   validateWebhookCustomTemplate,
   renderWebhookCustomTemplate,
+  WEBHOOK_EVENT_KINDS,
+  WEBHOOK_PAYLOAD_FORMATS,
+  WEBHOOK_QUIET_POLICIES,
+  validateWebhookKinds,
+  validateWebhookTarget,
+  validateWebhookTargets,
+  redactWebhookTargetForClient,
+  migrateLegacyWebhookToTargets,
 } from './webhook-contract.js'
 
 export {
   WEBHOOK_TEMPLATES,
   WEBHOOK_TRIGGERS,
   WEBHOOK_SIGNING_TEMPLATES,
+  WEBHOOK_EVENT_KINDS,
+  WEBHOOK_PAYLOAD_FORMATS,
+  WEBHOOK_QUIET_POLICIES,
+  validateWebhookKinds,
   MAX_WEBHOOK_URL_LEN,
   MAX_WEBHOOK_SECRET_LEN,
   MAX_WEBHOOK_CUSTOM_HEADERS,
   MAX_WEBHOOK_HEADER_NAME_LEN,
   MAX_WEBHOOK_HEADER_VALUE_LEN,
   MAX_WEBHOOK_CUSTOM_TEMPLATE_LEN,
+  MAX_WEBHOOK_TARGETS,
+  WEBHOOK_TARGET_ID_RE,
+  MAX_WEBHOOK_TARGET_NAME_LEN,
   FORBIDDEN_WEBHOOK_HEADERS,
   WEBHOOK_TEMPLATE_PLACEHOLDERS,
+  classifyHost,
+  isPublicIpAddress,
   validateWebhookUrl,
   validateWebhookSecret,
   redactWebhookUrl,
   validateWebhookCustomHeaders,
   validateWebhookCustomTemplate,
   renderWebhookCustomTemplate,
+  validateWebhookTarget,
+  validateWebhookTargets,
+  redactWebhookTargetForClient,
+  migrateLegacyWebhookToTargets,
 }
 
 const MAX_TITLE_LEN = 140
@@ -87,11 +116,28 @@ export function computeFeishuSign(secret, timestampSec) {
 }
 
 export function shouldSendWebhook(options = {}) {
-  const { enabled, url, trigger = 'away', kind = 'success', isAway = false } =
-    options && typeof options === 'object' ? options : {}
+  const {
+    enabled, url, trigger = 'away', kind = 'success', isAway = false,
+    kinds = [], quietActive = false, quietPolicy = 'follow-local',
+  } = options && typeof options === 'object' ? options : {}
 
   if (!enabled) return false
   if (typeof url !== 'string' || url.trim() === '') return false
+
+  // Quiet-hours gate (0.7.4): local quiet hours always win unless the policy explicitly opts out.
+  if (quietActive === true) {
+    const policy = WEBHOOK_QUIET_POLICIES.includes(quietPolicy) ? quietPolicy : 'follow-local'
+    if (policy === 'follow-local' || policy === 'block-all') return false
+    if (policy === 'allow-urgent' && !(kind === 'approval' || kind === 'error' || kind === 'needs-input')) {
+      return false
+    }
+    // 'allow-all' continues.
+  }
+
+  // Event-kind filter (0.7.4): empty/absent list means all kinds.
+  if (Array.isArray(kinds) && kinds.length > 0) {
+    if (!kinds.includes(kind)) return false
+  }
 
   const normalizedTrigger = WEBHOOK_TRIGGERS.includes(trigger) ? trigger : 'away'
   if (normalizedTrigger === 'always') return true
@@ -106,10 +152,16 @@ function sanitizeField(value, maxLen) {
   if (value === null || value === undefined) return ''
   let text = typeof value === 'string' ? value : String(value)
   text = text.replace(CONTROL_CHARS_RE, '').trim()
+  // 0.7.4：先脱敏再截断——密钥恰好跨过 maxLen 边界时也不能留下可识别前缀。
+  text = redactSecrets(text)
   if (text.length > maxLen) {
     text = Array.from(text).slice(0, maxLen).join('').trimEnd()
   }
   return text
+}
+
+function escapeSlackMrkdwn(text) {
+  return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
 export function buildWebhookPayload(options = {}) {
@@ -122,6 +174,7 @@ export function buildWebhookPayload(options = {}) {
     timestamp = new Date().toISOString(),
     secret = '',
     nowMs = Date.now(),
+    payloadFormat = 'text',
   } = options && typeof options === 'object' ? options : {}
 
   const safeTitle = sanitizeField(title, MAX_TITLE_LEN)
@@ -134,6 +187,9 @@ export function buildWebhookPayload(options = {}) {
 
   const summaryText = [safeTitle, safeSubtitle, safeBody].filter(Boolean).join('\n')
   const tpl = WEBHOOK_TEMPLATES.includes(template) ? template : 'generic'
+  const format = WEBHOOK_PAYLOAD_FORMATS.includes(payloadFormat) ? payloadFormat : 'text'
+  const cardDescription = [safeSubtitle, safeBody].filter(Boolean).join('\n')
+  const cardDisplayTitle = safeTitle || 'DSH Notification'
 
   if (tpl === 'bark') {
     const barkBody = [safeSubtitle, safeBody].filter(Boolean).join(' · ') || safeTitle
@@ -154,7 +210,9 @@ export function buildWebhookPayload(options = {}) {
     // Keep the header strictly ASCII; the full (possibly CJK) title is always in the body.
     const asciiTitle = safeTitle && PRINTABLE_ASCII_RE.test(safeTitle) ? safeTitle : NTFY_FALLBACK_TITLE
     const priority = (eventKind === 'approval' || eventKind === 'error') ? 'high' : 'default'
-    const tags = eventKind === 'error' ? 'warning' : (eventKind === 'approval' ? 'bell' : 'white_check_mark')
+    const tags = eventKind === 'error'
+      ? 'warning'
+      : (eventKind === 'approval' ? 'bell' : (eventKind === 'digest' ? 'inbox_tray' : 'white_check_mark'))
     return {
       method: 'POST',
       headers: {
@@ -176,6 +234,43 @@ export function buildWebhookPayload(options = {}) {
       const { timestamp: ts, sign } = computeFeishuSign(secretCheck.secret, Math.floor(Number(nowMs) / 1000))
       signFields = { timestamp: ts, sign }
     }
+    if (format === 'card') {
+      const feishuColor = eventKind === 'error'
+        ? 'red'
+        : (eventKind === 'approval' || eventKind === 'needs-input')
+          ? 'orange'
+          : eventKind === 'idle'
+            ? 'grey'
+            : eventKind === 'digest'
+              ? 'blue'
+              : 'green'
+      const elements = [
+        {
+          tag: 'div',
+          text: { tag: 'lark_md', content: cardDescription },
+        },
+        {
+          tag: 'note',
+          elements: [{ tag: 'plain_text', content: `DSH Notification · ${eventKind} · ${safeTimestamp}` }],
+        },
+      ]
+      return {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          msg_type: 'interactive',
+          card: {
+            config: { wide_screen_mode: true },
+            header: {
+              template: feishuColor,
+              title: { tag: 'plain_text', content: cardDisplayTitle },
+            },
+            elements,
+          },
+          ...(signFields || {}),
+        }),
+      }
+    }
     return {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -183,7 +278,48 @@ export function buildWebhookPayload(options = {}) {
     }
   }
 
-  if (tpl === 'dingtalk' || tpl === 'wecom') {
+  if (tpl === 'dingtalk') {
+    if (format === 'card') {
+      const lines = [`### ${cardDisplayTitle}`, `**${eventKind}**`]
+      if (safeSubtitle) lines.push(safeSubtitle)
+      if (safeBody) lines.push(safeBody)
+      lines.push(`DSH Notification · ${eventKind} · ${safeTimestamp}`)
+      return {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          msgtype: 'markdown',
+          markdown: { title: cardDisplayTitle, text: lines.join('\n\n') },
+        }),
+      }
+    }
+    return {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ msgtype: 'text', text: { content: summaryText } }),
+    }
+  }
+
+  if (tpl === 'wecom') {
+    if (format === 'card') {
+      const wecomColor = eventKind === 'error' || eventKind === 'approval' || eventKind === 'needs-input'
+        ? 'warning'
+        : eventKind === 'idle'
+          ? 'comment'
+          : 'info'
+      const lines = [`<font color="${wecomColor}">${eventKind}</font> **${cardDisplayTitle}**`]
+      if (safeSubtitle) lines.push(safeSubtitle)
+      if (safeBody) lines.push(safeBody)
+      lines.push(`DSH Notification · ${eventKind} · ${safeTimestamp}`)
+      return {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          msgtype: 'markdown',
+          markdown: { content: lines.join('\n') },
+        }),
+      }
+    }
     return {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -192,6 +328,30 @@ export function buildWebhookPayload(options = {}) {
   }
 
   if (tpl === 'discord') {
+    if (format === 'card') {
+      const discordColor = eventKind === 'error'
+        ? 0xef4444
+        : (eventKind === 'approval' || eventKind === 'needs-input')
+          ? 0xf59e0b
+          : eventKind === 'idle'
+            ? 0x64748b
+            : eventKind === 'digest'
+              ? 0x3b82f6
+              : 0x22c55e
+      return {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          embeds: [{
+            title: cardDisplayTitle,
+            description: cardDescription || safeTitle,
+            color: discordColor,
+            footer: { text: 'DSH Notification · ' + eventKind },
+            timestamp: safeTimestamp,
+          }],
+        }),
+      }
+    }
     return {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -200,6 +360,28 @@ export function buildWebhookPayload(options = {}) {
   }
 
   if (tpl === 'slack') {
+    if (format === 'card') {
+      const blocks = [{
+        type: 'header',
+        text: { type: 'plain_text', text: cardDisplayTitle.slice(0, 150) },
+      }]
+      const sectionText = cardDescription || safeTitle
+      if (sectionText) {
+        blocks.push({
+          type: 'section',
+          text: { type: 'mrkdwn', text: escapeSlackMrkdwn(sectionText) },
+        })
+      }
+      blocks.push({
+        type: 'context',
+        elements: [{ type: 'mrkdwn', text: 'DSH Notification · `' + eventKind + '` · ' + safeTimestamp }],
+      })
+      return {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: summaryText, blocks }),
+      }
+    }
     return {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -311,16 +493,47 @@ function sleepWithSignal(delayMs, signal, sleepFn) {
 }
 
 async function performWebhookAttempt({
-  fetchImpl, fetchUrl, payload, timeoutMs, host, isDingTalkOrWeCom, isFeishu,
+  fetchImpl, fetchUrl, payload, timeoutMs, host, isDingTalkOrWeCom, isFeishu, signal,
 }) {
   let timer = null
   let timedOut = false
+  let externallyAborted = false
+  let removeExternalAbort = null
   try {
     const controller = new AbortController()
     const TIMEOUT = Symbol('webhook-timeout')
+    const ABORTED = Symbol('webhook-aborted')
     let fireTimeout = null
     const timeoutPromise = new Promise((resolve) => { fireTimeout = resolve })
+    // Link the caller/sender signal into this attempt's controller AND race promise so
+    // clear()/dispose() never deadlocks maxConcurrent even if fetchImpl ignores AbortSignal.
+    if (signal && typeof signal === 'object') {
+      if (signal.aborted) {
+        externallyAborted = true
+        try { controller.abort() } catch { /* ignore abort errors */ }
+        if (typeof fireTimeout === 'function') fireTimeout(ABORTED)
+      } else if (typeof signal.addEventListener === 'function') {
+        const onExternalAbort = () => {
+          externallyAborted = true
+          try { controller.abort() } catch { /* ignore abort errors */ }
+          if (typeof fireTimeout === 'function') fireTimeout(ABORTED)
+        }
+        signal.addEventListener('abort', onExternalAbort, { once: true })
+        removeExternalAbort = () => {
+          try { signal.removeEventListener('abort', onExternalAbort) } catch { /* ignore */ }
+        }
+        // Guard against an abort racing between the check above and listener registration.
+        if (signal.aborted) onExternalAbort()
+      }
+    }
+    if (externallyAborted) {
+      return {
+        result: { ok: false, status: 0, host, error: 'aborted', timeout: false, aborted: true },
+        retryAfterRaw: null,
+      }
+    }
     timer = setTimeout(() => {
+      if (externallyAborted) return
       timedOut = true
       try { controller.abort() } catch { /* ignore abort errors */ }
       if (typeof fireTimeout === 'function') fireTimeout(TIMEOUT)
@@ -341,6 +554,12 @@ async function performWebhookAttempt({
       fetchPromise.catch(() => {})
       resp = await Promise.race([fetchPromise, timeoutPromise])
     } catch {
+      if (externallyAborted) {
+        return {
+          result: { ok: false, status: 0, host, error: 'aborted', timeout: false, aborted: true },
+          retryAfterRaw: null,
+        }
+      }
       if (timedOut) {
         return {
           result: { ok: false, status: 0, host, error: 'timeout', timeout: true },
@@ -349,6 +568,13 @@ async function performWebhookAttempt({
       }
       return {
         result: { ok: false, status: 0, host, error: 'network-error', timeout: false },
+        retryAfterRaw: null,
+      }
+    }
+
+    if (externallyAborted || resp === ABORTED) {
+      return {
+        result: { ok: false, status: 0, host, error: 'aborted', timeout: false, aborted: true },
         retryAfterRaw: null,
       }
     }
@@ -375,6 +601,12 @@ async function performWebhookAttempt({
         rawText = await Promise.race([textPromise, timeoutPromise])
       } catch {
         rawText = null // body read error / stubbed mock: keep ok:true
+      }
+      if (externallyAborted || rawText === ABORTED) {
+        return {
+          result: { ok: false, status: 0, host, error: 'aborted', timeout: false, aborted: true },
+          retryAfterRaw: null,
+        }
       }
       if (timedOut || rawText === TIMEOUT) {
         return {
@@ -431,11 +663,21 @@ async function performWebhookAttempt({
         retryAfterRaw: null,
       }
     }
+    if (externallyAborted) {
+      return {
+        result: { ok: false, status: 0, host, error: 'aborted', timeout: false, aborted: true },
+        retryAfterRaw: null,
+      }
+    }
     return {
       result: { ok: false, status: 0, host, error: 'network-error', timeout: false },
       retryAfterRaw: null,
     }
   } finally {
+    if (removeExternalAbort) {
+      try { removeExternalAbort() } catch { /* ignore */ }
+      removeExternalAbort = null
+    }
     if (timer) {
       clearTimeout(timer)
       timer = null
@@ -464,9 +706,10 @@ export async function sendWebhookNotification(options = {}) {
     body = '',
     timeoutMs = DEFAULT_TIMEOUT_MS,
     fetchFn,
+    dnsLookupFn,
     allowLoopbackHttp = false,
     secret = '',
-    nowMs = Date.now(),
+    nowMs,
     timestamp,
     session = '',
     customHeaders,
@@ -475,7 +718,12 @@ export async function sendWebhookNotification(options = {}) {
     sleepFn,
     jitterFn,
     nowFn,
+    payloadFormat = 'text',
   } = opts
+
+  const clock = typeof nowFn === 'function' ? nowFn : Date.now
+  const hasExplicitNowMs = nowMs !== undefined && Number.isFinite(Number(nowMs))
+  const resolveSignNowMs = () => (hasExplicitNowMs ? Number(nowMs) : clock())
 
   let check
   try {
@@ -506,7 +754,7 @@ export async function sendWebhookNotification(options = {}) {
     const eventKind = sanitizeField(kind, MAX_KIND_LEN) || 'success'
     const safeTimestamp = typeof timestamp === 'string'
       ? sanitizeField(timestamp, MAX_TIMESTAMP_LEN)
-      : sanitizeField(new Date(Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now()).toISOString(), MAX_TIMESTAMP_LEN)
+      : sanitizeField(new Date(resolveSignNowMs()).toISOString(), MAX_TIMESTAMP_LEN)
     const rendered = renderWebhookCustomTemplate(customTemplate, {
       title: safeTitle,
       body: safeBody,
@@ -534,49 +782,80 @@ export async function sendWebhookNotification(options = {}) {
   }
 
   try {
-    const payloadBase = buildWebhookPayload({
-      template: tpl,
-      kind,
-      title,
-      subtitle,
-      body,
-      timestamp,
-      secret: tpl === 'feishu' ? safeSecret : '',
-      nowMs,
-    })
-    let payload = payloadBase
-    if (customTemplateBody !== null) {
-      payload = { ...payloadBase, method: 'POST', headers: { ...payloadBase.headers, 'content-type': 'application/json' }, body: customTemplateBody }
+    const buildAttemptPayload = (signNowMs) => {
+      const payloadBase = buildWebhookPayload({
+        template: tpl,
+        kind,
+        title,
+        subtitle,
+        body,
+        timestamp,
+        secret: tpl === 'feishu' ? safeSecret : '',
+        nowMs: signNowMs,
+        payloadFormat,
+      })
+      let built = payloadBase
+      if (customTemplateBody !== null) {
+        built = { ...payloadBase, method: 'POST', headers: { ...payloadBase.headers, 'content-type': 'application/json' }, body: customTemplateBody }
+      }
+
+      // Merge validated custom headers without overwriting content-type or any existing
+      // payload header (case-insensitive check is defense in depth on top of the validator).
+      const existingLower = new Set(Object.keys(built.headers || {}).map((k) => k.toLowerCase()))
+      if (headersCheck.headers && Object.keys(headersCheck.headers).length > 0) {
+        const merged = { ...built.headers }
+        for (const [name, value] of Object.entries(headersCheck.headers)) {
+          const lower = name.toLowerCase()
+          if (lower === 'content-type' || lower === 'host' || existingLower.has(lower)) continue
+          merged[name] = value
+          existingLower.add(lower)
+        }
+        built = { ...built, headers: merged }
+      }
+      return built
     }
 
-    // Merge validated custom headers without overwriting content-type or any existing
-    // payload header (case-insensitive check is defense in depth on top of the validator).
-    const existingLower = new Set(Object.keys(payload.headers || {}).map((k) => k.toLowerCase()))
-    if (headersCheck.headers && Object.keys(headersCheck.headers).length > 0) {
-      const merged = { ...payload.headers }
-      for (const [name, value] of Object.entries(headersCheck.headers)) {
-        const lower = name.toLowerCase()
-        if (lower === 'content-type' || lower === 'host' || existingLower.has(lower)) continue
-        merged[name] = value
-        existingLower.add(lower)
-      }
-      payload = { ...payload, headers: merged }
-    }
+    const staticPayload = (tpl === 'feishu' && safeSecret.length > 0 && !hasExplicitNowMs)
+      ? null
+      : buildAttemptPayload(resolveSignNowMs())
 
     const fetchImpl = typeof fetchFn === 'function' ? fetchFn : globalThis.fetch
     if (typeof fetchImpl !== 'function') {
       return { ok: false, status: 0, host: check.host, error: 'network-error', timeout: false }
     }
 
-    // DingTalk signs via query params (timestamp + sign) on the webhook URL.
-    // Never expose the signed URL in results or errors; host stays check.host.
-    let fetchUrl = check.url
-    if (tpl === 'dingtalk' && safeSecret.length > 0) {
-      const u = new URL(check.url)
-      const { timestamp: dingTs, sign } = computeDingtalkSign(safeSecret, nowMs)
-      u.searchParams.set('timestamp', dingTs)
-      u.searchParams.set('sign', sign)
-      fetchUrl = u.toString()
+    // DNS resolution SSRF check: verify every resolved IP for DNS hostnames before calling fetchImpl.
+    // Skip real OS DNS only when a custom fetchFn mock is injected without an explicit dnsLookupFn.
+    const parsedCheckUrl = new URL(check.url)
+    let rawHostname = String(parsedCheckUrl.hostname || '').trim().toLowerCase()
+    if (rawHostname.startsWith('[') && rawHostname.endsWith(']')) rawHostname = rawHostname.slice(1, -1)
+    rawHostname = rawHostname.replace(/\.+$/, '')
+    const lookupImpl = typeof dnsLookupFn === 'function'
+      ? dnsLookupFn
+      : (typeof fetchFn === 'function' ? null : (h, o) => dnsPromises.lookup(h, o))
+    if (lookupImpl && rawHostname && isIP(rawHostname) === 0) {
+      let records
+      try {
+        records = await lookupImpl(rawHostname, { all: true, verbatim: true })
+      } catch {
+        return { ok: false, status: 0, host: check.host, error: 'network-error', timeout: false }
+      }
+      const list = Array.isArray(records) ? records : (records ? [records] : [])
+      if (list.length === 0) {
+        return { ok: false, status: 0, host: check.host, error: 'network-error', timeout: false }
+      }
+      for (const entry of list) {
+        const addr = typeof entry === 'string'
+          ? entry
+          : (entry && typeof entry.address === 'string' ? entry.address : '')
+        if (!addr) {
+          return { ok: false, status: 0, host: check.host, error: 'private-host-blocked', timeout: false }
+        }
+        const cls = classifyHost(addr)
+        if (cls === 'public') continue
+        if (cls === 'loopback' && allowLoopbackHttp === true) continue
+        return { ok: false, status: 0, host: check.host, error: 'private-host-blocked', timeout: false }
+      }
     }
 
     const parsedTimeout = Number(timeoutMs)
@@ -594,7 +873,6 @@ export async function sendWebhookNotification(options = {}) {
       ? Math.min(Math.max(effectiveTimeout * 2, 15000), MAX_TIMEOUT_MS)
       : boundedInt(opts.totalTimeoutMs, Math.min(Math.max(effectiveTimeout * 2, 15000), MAX_TIMEOUT_MS), 1, MAX_TOTAL_TIMEOUT_MS)
 
-    const clock = typeof nowFn === 'function' ? nowFn : Date.now
     const deadline = clock() + rawTotalTimeout
     const externalSignal = signal && typeof signal === 'object' ? signal : null
     const jitter = typeof jitterFn === 'function' ? jitterFn : (delay) => {
@@ -608,19 +886,37 @@ export async function sendWebhookNotification(options = {}) {
     let retriesDone = 0
     let lastResult = null
     for (;;) {
+      if (externalSignal && externalSignal.aborted) {
+        return lastResult || {
+          ok: false, status: 0, host: check.host, error: 'aborted', timeout: false, aborted: true,
+        }
+      }
       const remainingBeforeAttempt = deadline - clock()
       if (remainingBeforeAttempt <= 0) {
         return lastResult || { ok: false, status: 0, host: check.host, error: 'timeout', timeout: true }
       }
       const attemptTimeout = Math.min(effectiveTimeout, remainingBeforeAttempt)
+      // Recompute DingTalk / Feishu HMAC signing timestamp & signature per attempt
+      // using clock() unless caller explicitly pinned nowMs.
+      const signNowMs = resolveSignNowMs()
+      const attemptPayload = staticPayload !== null ? staticPayload : buildAttemptPayload(signNowMs)
+      let attemptUrl = check.url
+      if (tpl === 'dingtalk' && safeSecret.length > 0) {
+        const u = new URL(check.url)
+        const { timestamp: dingTs, sign } = computeDingtalkSign(safeSecret, signNowMs)
+        u.searchParams.set('timestamp', dingTs)
+        u.searchParams.set('sign', sign)
+        attemptUrl = u.toString()
+      }
       const attempt = await performWebhookAttempt({
         fetchImpl,
-        fetchUrl,
-        payload,
+        fetchUrl: attemptUrl,
+        payload: attemptPayload,
         timeoutMs: attemptTimeout,
         host: check.host,
         isDingTalkOrWeCom,
         isFeishu,
+        signal: externalSignal,
       })
       const result = attempt.result
       lastResult = result
@@ -688,7 +984,7 @@ export function createWebhookSender(options = {}) {
   const queueLimit = boundedInt(maxQueue, 8, 0)
 
   const senderDefaults = {}
-  for (const key of ['maxRetries', 'retryBaseMs', 'totalTimeoutMs', 'timeoutMs', 'sleepFn', 'jitterFn', 'nowFn']) {
+  for (const key of ['maxRetries', 'retryBaseMs', 'totalTimeoutMs', 'timeoutMs', 'sleepFn', 'jitterFn', 'nowFn', 'dnsLookupFn']) {
     if (opts[key] !== undefined) senderDefaults[key] = opts[key]
   }
 
@@ -790,11 +1086,110 @@ export function createWebhookSender(options = {}) {
     return active + queue.length
   }
 
-  return { send, clear, dispose, pendingCount }
+  function enqueueMany(targets, event, callOpts = {}) {
+    const mergedOpts = { ...senderDefaults, ...(callOpts && typeof callOpts === 'object' ? callOpts : {}), sender: { send } }
+    return dispatchWebhookTargets(targets, event, mergedOpts)
+  }
+
+  return { send, enqueueMany, clear, dispose, pendingCount }
+}
+
+/**
+ * Evaluate and dispatch an event across up to MAX_WEBHOOK_TARGETS (4) targets concurrently.
+ * Each target is evaluated independently with shouldSendWebhook and sent via Promise.allSettled.
+ * Returns sanitized per-target summaries { targetId, ok, status, host, error, skipped? } —
+ * NEVER leaks URLs, secrets, or raw error strings.
+ */
+export async function dispatchWebhookTargets(targets, event, opts = {}) {
+  if (!Array.isArray(targets) || targets.length === 0) return []
+  const ev = event && typeof event === 'object' ? event : {}
+  const options = opts && typeof opts === 'object' ? opts : {}
+  const isAway = Boolean(options.isAway ?? options.away ?? false)
+  const quietActive = Boolean(options.quietActive ?? options.quietNow ?? false)
+  const allowLoopbackHttp = Boolean(options.allowLoopbackHttp)
+  const sendFn = (options.sender && typeof options.sender.send === 'function')
+    ? options.sender.send
+    : sendWebhookNotification
+
+  const bounded = targets.slice(0, MAX_WEBHOOK_TARGETS)
+  const results = new Array(bounded.length)
+  const dispatchJobs = []
+
+  for (let i = 0; i < bounded.length; i++) {
+    const target = bounded[i] && typeof bounded[i] === 'object' ? bounded[i] : {}
+    const targetId = typeof target.id === 'string' ? target.id : ''
+    const host = safeHostForOptions({ url: target.url, allowLoopbackHttp })
+
+    const allowed = shouldSendWebhook({
+      enabled: target.enabled,
+      url: target.url,
+      trigger: target.trigger,
+      kind: ev.kind,
+      isAway,
+      kinds: target.kinds,
+      quietActive,
+      quietPolicy: target.quietPolicy,
+    })
+
+    if (!allowed) {
+      results[i] = { targetId, ok: false, status: 0, host, error: '', skipped: true }
+      continue
+    }
+
+    const sendOpts = {
+      url: target.url,
+      secret: target.secret || '',
+      template: target.template || 'generic',
+      payloadFormat: target.payloadFormat || 'text',
+      customHeaders: target.customHeaders,
+      customTemplate: target.customTemplate || '',
+      kind: ev.kind || 'success',
+      title: ev.title || '',
+      subtitle: ev.subtitle || '',
+      body: ev.body || '',
+      timestamp: ev.timestamp,
+      session: ev.session || '',
+      allowLoopbackHttp,
+    }
+    for (const key of ['timeoutMs', 'maxRetries', 'retryBaseMs', 'totalTimeoutMs', 'fetchFn', 'dnsLookupFn', 'nowMs', 'signal', 'sleepFn', 'jitterFn', 'nowFn']) {
+      if (options[key] !== undefined) sendOpts[key] = options[key]
+    }
+
+    dispatchJobs.push({ index: i, targetId, host, promise: Promise.resolve().then(() => sendFn(sendOpts)) })
+  }
+
+  if (dispatchJobs.length > 0) {
+    const settled = await Promise.allSettled(dispatchJobs.map((j) => j.promise))
+    for (let k = 0; k < dispatchJobs.length; k++) {
+      const job = dispatchJobs[k]
+      const outcome = settled[k]
+      if (outcome.status === 'fulfilled' && outcome.value && typeof outcome.value === 'object') {
+        const res = outcome.value
+        results[job.index] = {
+          targetId: job.targetId,
+          ok: Boolean(res.ok),
+          status: Number(res.status || 0),
+          host: typeof res.host === 'string' && res.host ? res.host : job.host,
+          error: typeof res.error === 'string' ? res.error : '',
+        }
+      } else {
+        results[job.index] = {
+          targetId: job.targetId,
+          ok: false,
+          status: 0,
+          host: job.host,
+          error: 'network-error',
+        }
+      }
+    }
+  }
+
+  return results
 }
 
 const TELEMETRY_KINDS = Object.freeze([
   'sent', 'failed', 'timeout', 'dropped', 'skippedDisabled', 'skippedNoUrl', 'skippedTrigger', 'skippedNotAway',
+  'skippedKind', 'skippedQuiet',
 ])
 const TELEMETRY_KIND_LOOKUP = new Map(
   TELEMETRY_KINDS.map((kind) => [kind.toLowerCase().replace(/[^a-z0-9]/g, ''), kind]),

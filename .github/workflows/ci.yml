@@ -65,64 +65,97 @@ jobs:
         run: |
           node <<'NODE'
           'use strict'
-          // Mirrors the classification in tools/test.mjs: on non-Windows, skip
-          // only files that genuinely require Windows or PowerShell. Everything
-          // else (client, i18n, state-store, health, channel and Linux tests) runs.
-          const fs = require('node:fs')
-          const path = require('node:path')
-          const { spawnSync } = require('node:child_process')
+          // Mirrors tools/test-classify.mjs (tools/ is not published in the public
+          // mirror, so this is the inline fallback; when the file is present it is
+          // imported as the single source of truth). On non-Windows, skip only
+          // files that genuinely require Windows or PowerShell. Pure client tests
+          // that merely call mod.apply(...) must run on Linux/macOS too.
+          ;(async () => {
+            const fs = require('node:fs')
+            const path = require('node:path')
+            const { spawnSync } = require('node:child_process')
+            const { pathToFileURL } = require('node:url')
 
-          const testsDir = path.resolve('tests')
-          const PS_HOST_RE = /powershell|pwsh|wscript/i
-          const SPAWN_CALL_RE = /\b(?:spawnSync|spawn|execFileSync|execFile)\s*\(/g
-          // Files that apply() the whole Host (may spawn PowerShell probes).
-          const HOST_APPLY_RE = /\.apply\s*\(|\bapply\s*\(\s*(?:ctx|context)\b/
-          // Host tests opt into cross-platform execution via these markers.
-          const CROSS_PLATFORM_RE = /DSH_NOTIFICATION_CHANNEL|channel\s*:|linux-notify/
+            const testsDir = path.resolve('tests')
+            const PS_HOST_RE = /powershell|pwsh|wscript/i
+            const SPAWN_CALL_RE = /\b(?:spawnSync|spawn|execFileSync|execFile)\s*\(/g
+            // Files that apply() the whole Host (may spawn PowerShell probes).
+            const HOST_APPLY_RE = /\.apply\s*\(|\bapply\s*\(\s*(?:ctx|context)\b/
+            // Host apply() only counts when the test actually imports/resolves index.js.
+            const HOST_IMPORT_RE = /(?:import\s*\(\s*(?:[^)]*?['"][^'"]*index\.js['"]|['"][^'"]*\/index\.js['"])|from\s+['"][^'"]*index\.js['"]|(?:resolve|join)\s*\([^)]*['"]index\.js['"]\s*\)|require\s*\(\s*['"][^'"]*index\.js['"]\s*\))/i
+            // Host tests opt into cross-platform execution via these markers.
+            const CROSS_PLATFORM_RE = /DSH_NOTIFICATION_CHANNEL|channel\s*:|linux-notify|macos-notify/
 
-          function spawnsPowerShell(text) {
-            SPAWN_CALL_RE.lastIndex = 0
-            let m
-            while ((m = SPAWN_CALL_RE.exec(text))) {
-              const window = text.slice(m.index, m.index + 400)
-              if (PS_HOST_RE.test(window)) return true
-              const after = text.slice(m.index + m[0].length)
-              const firstArg = /^\s*([A-Za-z_$][\w$]*)\s*[,)]/.exec(after)
-              if (firstArg) {
-                const name = firstArg[1].replace(/\$/g, '\\$')
-                const assign = new RegExp('(?:const|let|var)\\s+' + name + '\\s*=\\s*[^\\n;]*', 'i').exec(text)
-                if (assign && PS_HOST_RE.test(assign[0])) return true
+            function spawnsPowerShell(text) {
+              SPAWN_CALL_RE.lastIndex = 0
+              let m
+              while ((m = SPAWN_CALL_RE.exec(text))) {
+                const window = text.slice(m.index, m.index + 400)
+                if (PS_HOST_RE.test(window)) return true
+                const after = text.slice(m.index + m[0].length)
+                const firstArg = /^\s*([A-Za-z_$][\w$]*)\s*[,)]/.exec(after)
+                if (firstArg) {
+                  const name = firstArg[1].replace(/\$/g, '\\$')
+                  const assign = new RegExp('(?:const|let|var)\\s+' + name + '\\s*=\\s*[^\\n;]*', 'i').exec(text)
+                  if (assign && PS_HOST_RE.test(assign[0])) return true
+                }
+              }
+              return false
+            }
+
+            function classifyInline(text) {
+              const spawnsPs = spawnsPowerShell(text)
+              const hostApply = HOST_IMPORT_RE.test(text) && HOST_APPLY_RE.test(text)
+              const crossPlatform = CROSS_PLATFORM_RE.test(text)
+              return {
+                spawnsPs,
+                hostApply,
+                crossPlatform,
+                requiresWindows: spawnsPs || (hostApply && !crossPlatform),
+                heavy: spawnsPs || hostApply,
               }
             }
-            return false
-          }
 
-          function requiresWindows(text) {
-            if (spawnsPowerShell(text)) return true
-            return HOST_APPLY_RE.test(text) && !CROSS_PLATFORM_RE.test(text)
-          }
+            let classify = classifyInline
+            try {
+              const mod = await import(pathToFileURL(path.join(process.cwd(), 'tools', 'test-classify.mjs')).href)
+              if (mod && typeof mod.classifyTestSource === 'function') classify = mod.classifyTestSource
+            } catch {
+              // tools/ absent in public mirror: use inline fallback
+            }
 
-          const files = fs.readdirSync(testsDir).filter((name) => name.endsWith('.test.mjs')).sort()
-          const selected = []
-          const skipped = []
-          for (const name of files) {
-            const text = fs.readFileSync(path.join(testsDir, name), 'utf8')
-            if (requiresWindows(text)) skipped.push(name)
-            else selected.push(name)
-          }
+            const files = fs.readdirSync(testsDir).filter((name) => name.endsWith('.test.mjs')).sort()
+            const selected = []
+            const skipped = []
+            for (const name of files) {
+              const text = fs.readFileSync(path.join(testsDir, name), 'utf8')
+              const cls = classify(text)
+              if (cls.requiresWindows) skipped.push(name)
+              else selected.push(name)
+            }
 
-          console.log(`[ci] platform=${process.platform} skipping ${skipped.length} win32-only PowerShell test files`)
-          for (const name of skipped) console.log(`  skip ${name}`)
-          if (selected.length === 0) {
-            console.error('[ci] no cross-platform test files selected')
+            console.log(`[ci] platform=${process.platform} skipping ${skipped.length} win32-only PowerShell test files`)
+            for (const name of skipped) console.log(`  skip ${name}`)
+            for (const mustRun of ['settings-render.test.mjs', 'p0p1-client-ux.test.mjs', 'i18n-client.test.mjs']) {
+              if (skipped.includes(mustRun)) {
+                console.error('[ci] pure client test misclassified as win32-only: ' + mustRun)
+                process.exit(1)
+              }
+            }
+            if (selected.length === 0) {
+              console.error('[ci] no cross-platform test files selected')
+              process.exit(1)
+            }
+
+            const res = spawnSync(process.execPath, ['--test', ...selected.map((name) => path.join(testsDir, name))], {
+              stdio: 'inherit',
+              env: { ...process.env, DSH_NOTIFICATION_NO_TOAST: '1' },
+            })
+            process.exit(res.status === null ? 1 : res.status)
+          })().catch((err) => {
+            console.error('[ci] classification/test runner failed:', err && err.stack ? err.stack : err)
             process.exit(1)
-          }
-
-          const res = spawnSync(process.execPath, ['--test', ...selected.map((name) => path.join(testsDir, name))], {
-            stdio: 'inherit',
-            env: { ...process.env, DSH_NOTIFICATION_NO_TOAST: '1' },
           })
-          process.exit(res.status === null ? 1 : res.status)
           NODE
 
       - name: Run headless Linux D-Bus E2E
@@ -190,6 +223,12 @@ jobs:
             } else {
               assert.equal(typeof front.reason, 'string', 'reason must be a string when isDshFront is null')
             }
+
+            const minPathEnv = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }
+            const tnBin = mod.resolveMacosBin('terminal-notifier', minPathEnv)
+            assert.ok(tnBin === null || typeof tnBin === 'string', 'resolveMacosBin(terminal-notifier) must return string or null under minimal PATH')
+            const osaBin = mod.resolveMacosBin('osascript', minPathEnv)
+            assert.equal(osaBin, '/usr/bin/osascript', 'resolveMacosBin(osascript) must resolve /usr/bin/osascript under minimal PATH')
 
             console.log('macOS read-only live smoke PASS:', JSON.stringify({
               arch: process.arch,
@@ -437,7 +476,25 @@ jobs:
               if (!sameArray(weights, ['400'])) {
                 failures.push('client.js font-weight must be 400 only (got: ' + (weights.join(', ') || '(none)') + ')')
               }
+              const camelWeights = [...clientSrc.matchAll(/['"]?\bfontWeight\b['"]?\s*[:=]\s*(?:(['"])([^'"]*)\1|([^,;}\r\n)]+))/g)]
+                .map((m) => (m[2] !== undefined ? m[2] : m[3]).trim().toLowerCase())
+                .filter((v) => v !== '400')
+              if (camelWeights.length > 0) {
+                failures.push('client.js inline fontWeight must be 400 only (got: ' + camelWeights.join(', ') + ')')
+              }
               if (/<\s*select\b/i.test(clientSrc)) failures.push('client.js must not contain a native <select> element')
+              if (/\b(?:h|el|createElement)\s*\(\s*['"]select['"]/i.test(clientSrc)) {
+                failures.push("client.js must not create native select via h/el/createElement('select')")
+              }
+              for (const rm of clientSrc.matchAll(/\b(?:background(?:Color)?|color|border(?:Top|Bottom|Left|Right)?(?:Color)?|outline(?:Color)?)\s*:\s*(['"`])([^'"`\r\n]*\brgba\s*\([^'"`\r\n]*)\1/gi)) {
+                const val = rm[2]
+                const stripped = val
+                  .replace(/\bcolor-mix\s*\([^)]*\)/gi, '')
+                  .replace(/\bvar\s*\(\s*--dsw-[A-Za-z0-9_-]+\s*,\s*rgba\s*\([^)]*\)\s*\)/gi, '')
+                if (/\brgba\s*\(/i.test(stripped)) {
+                  failures.push('client.js must not use raw inline non-token rgba style: ' + val)
+                }
+              }
             }
 
             // 4. All .ps1 files exist and follow this repo's UTF-8 BOM contract:

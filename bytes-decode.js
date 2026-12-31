@@ -32,6 +32,7 @@ let cachedAcp
 let acpRetryAt = 0
 const ACP_RETRY_MS = 60 * 1000
 function systemAnsiCodePage() {
+  if (process.platform !== 'win32') return 0
   if (cachedAcp !== undefined) return cachedAcp
   if (Date.now() < acpRetryAt) return 0
   let acp = 0
