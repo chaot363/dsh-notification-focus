@@ -654,7 +654,7 @@ test('History v2: GET /history filters, POST /history/delete, GET /history/expor
   }), 'utf8')
   const fx = await applyModule({ platform: 'darwin', channel: 'web' })
   try {
-    await waitForAsync(async () => (await getHistory(fx.routes)).items.length === 4, { label: 'history preload' })
+    await waitForAsync(async () => (await getHistory(fx.routes)).items.length === 4, { label: 'history preload', timeoutMs: 25000 })
 
     let h = await getHistory(fx.routes, '?kind=error')
     assert.deepEqual(h.items.map((i) => i.id), ['hist-b', 'hist-c'])

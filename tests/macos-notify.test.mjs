@@ -1185,7 +1185,7 @@ test('probeMacosDnd: falls back to defaults when Focus DB missing or malformed, 
   const readMissing = () => { const e = new Error('ENOENT'); e.code = 'ENOENT'; throw e }
   for (const argv of ['1\n', '"1"\n']) {
     const { spawnFn, calls } = makeSpawn({ code: 0, stdout: argv })
-    const res = await probeMacosDnd({ env: { HOME: '/Users/tester' }, fsReadFn: readMissing, spawnFn })
+    const res = await probeMacosDnd({ env: { HOME: '/Users/tester' }, fsReadFn: readMissing, fsExistsFn: () => false, spawnFn })
     assert.equal(res.ok, true)
     assert.equal(res.active, true)
     assert.equal(res.unknown, false)

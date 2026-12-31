@@ -97,9 +97,14 @@ test('F-08 async lookup: spawn is non-blocking/cached and timeout/error fail-ope
     child.kill = () => {}
     return child
   }
-  assert.equal(await readOwnProcessStartTicksFromOs({
-    cache: false, platform: 'win32', pid: 1, env: {}, spawnFn: hangingSpawn, timeoutMs: 25,
-  }), '', 'timeout must fail-open to empty string')
+  const keepHang = setInterval(() => {}, 10)
+  try {
+    assert.equal(await readOwnProcessStartTicksFromOs({
+      cache: false, platform: 'win32', pid: 1, env: {}, spawnFn: hangingSpawn, timeoutMs: 25,
+    }), '', 'timeout must fail-open to empty string')
+  } finally {
+    clearInterval(keepHang)
+  }
 
   assert.equal(await readOwnProcessStartTicksFromOs({
     cache: false, platform: 'win32', pid: 1, env: {},

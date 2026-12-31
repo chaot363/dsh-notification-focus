@@ -462,7 +462,13 @@ test('getParentStartTimeUtcTicks: no-arg call is non-blocking, cached/stable; as
   assert.equal(a, b, 'cached start ticks must not drift between calls')
   assert.ok(elapsed < 2000, 'no-arg call must not block the event loop on PowerShell: ' + elapsed + 'ms')
 
-  const warmed = await warmParentStartTimeUtcTicks()
+  const keepWarm = setInterval(() => {}, 25)
+  let warmed = ''
+  try {
+    warmed = await warmParentStartTimeUtcTicks()
+  } finally {
+    clearInterval(keepWarm)
+  }
   assert.match(warmed, /^[1-9]\d{17}$/, 'async warm-up must produce a valid ticks string: ' + warmed)
   if (process.platform === 'win32') {
     const r = spawnSync(powershellExe, [
@@ -523,9 +529,14 @@ test('readOwnProcessStartTicksFromOs (F-08): async cached lookup + timeout fail-
     child.kill = () => { child.killed = true }
     return child
   }
-  assert.equal(await readOwnProcessStartTicksFromOs({
-    cache: false, platform: 'win32', pid: 1234, env: {}, spawnFn: hangSpawn, timeoutMs: 30,
-  }), '')
+  const keepHang = setInterval(() => {}, 10)
+  try {
+    assert.equal(await readOwnProcessStartTicksFromOs({
+      cache: false, platform: 'win32', pid: 1234, env: {}, spawnFn: hangSpawn, timeoutMs: 30,
+    }), '')
+  } finally {
+    clearInterval(keepHang)
+  }
   // Non-Windows returns '' without spawning anything.
   let nonWinSpawned = 0
   assert.equal(await readOwnProcessStartTicksFromOs({
