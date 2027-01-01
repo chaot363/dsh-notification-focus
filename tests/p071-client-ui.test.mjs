@@ -824,9 +824,9 @@ test('webhook UI: renders in rules tab with enable toggle, masked URL + show/hid
     let listbox = findOne(opened, (h) => h.props && h.props.role === 'listbox' && h.props['aria-label'] === '推送平台')
     assert.ok(listbox, '模板下拉菜单未打开')
     let options = findAll(listbox, (h) => h.props && h.props.role === 'option')
-    assert.equal(options.length, 8, '模板应有 8 个选项：' + options.map((o) => o.props.title).join(','))
+    assert.equal(options.length, 12, '模板应有 12 个选项：' + options.map((o) => o.props.title).join(','))
     const titles = options.map((o) => o.props.title)
-    for (const t of ['通用 JSON', 'Bark', 'ntfy', '飞书', '钉钉', '企业微信', 'Discord', 'Slack']) {
+    for (const t of ['通用 JSON', 'Bark', 'ntfy', '飞书', '钉钉', '企业微信', 'Discord', 'Slack', 'Telegram', 'Server酱', 'PushPlus', 'Gotify']) {
       assert.ok(titles.includes(t), '缺模板选项 ' + t + '：' + titles.join(','))
     }
     options.find((o) => o.props.title === 'Bark').props.onClick()

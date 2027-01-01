@@ -85,7 +85,7 @@ test('createPresenceIndicator：失焦加前缀+角标、聚焦还原、dispose 
   }
   const ind = createPresenceIndicator({ document: fakeDoc, window: fakeWin, navigator: fakeNav })
   ind.sync({ urgent: 1, unread: 2, total: 3 })
-  assert.equal(fakeDoc.title, '🔔 DSH')
+  assert.equal(fakeDoc.title, '🔔 (3) DSH')
   assert.deepEqual(badgeCalls, [3])
   fakeDoc.title = 'DSH 新标题' // DSH 中途改标题：下一次 sync 必须以新标题为底，不得叠加旧前缀
   ind.sync({ urgent: 0, unread: 1, total: 1 })
@@ -509,13 +509,14 @@ async function mount(which = 'panel') {
   const tree = await root.settle()
   return { root, tree, text: collectText(tree).join('\n') }
 }
-const FOURTEEN_LABELS = [
+const FIFTEEN_LABELS = [
   '启用通知提醒', '任务完成', '需要批准', '等你回答', '出错', '在场也提醒', '启用空闲提醒',
   '点通知回到 DSH', '审批通知显示操作按钮', '允许通知内批准一次', '语音播报',
   '系统免打扰时静音语音/自定义提示音', '记录通知', '自动清除已处理的系统通知',
+  '未聚焦时在标签页标题显示提醒标记',
 ]
 
-test('渲染：14 个开关齐备、预设条三钮在位、折叠分区默认展开', async () => {
+test('渲染：15 个开关齐备、预设条三钮在位、折叠分区默认展开', async () => {
   configVar = { ...BASE_CONFIG }
   statusVar = { health: { level: 'ok', code: 'ok', title: '通知正常', hint: '', actions: [] }, text: '通知正常' }
   historyVar = []
@@ -523,7 +524,7 @@ test('渲染：14 个开关齐备、预设条三钮在位、折叠分区默认�
   try {
     const toggles = findAll(tree, (h) => h.type === 'input' && h.props && h.props.type === 'checkbox')
       .map((h) => h.props['aria-label'])
-    assert.deepEqual([...toggles].sort(), [...FOURTEEN_LABELS].sort(), '14 个开关无障碍名必须全等（实际：' + toggles.join(',') + '）')
+    assert.deepEqual([...toggles].sort(), [...FIFTEEN_LABELS].sort(), '15 个开关无障碍名必须全等（实际：' + toggles.join(',') + '）')
     for (const p of ['standard', 'always', 'approvalsOnly']) {
       assert.ok(findOne(tree, (h) => h.type === 'button' && h.props && h.props['data-preset'] === p), '预设钮缺失：' + p)
     }

@@ -296,6 +296,7 @@ let WEBHOOK_CUSTOM_TEMPLATE = ''
 let WEBHOOK_TARGETS = []
 let DIGEST_WINDOW_SEC = DEFAULT_STATE.digestWindowSec
 let AUTO_DISMISS_TOASTS = DEFAULT_STATE.autoDismissToasts
+let TAB_TITLE_BADGE = DEFAULT_STATE.tabTitleBadge
 let WORKSPACE_RULES = {}
 let digestBuffer = null
 let dismissToastHook = null
@@ -911,7 +912,7 @@ function markDirtyFieldsFromConfigBody(body) {
       dirtySettingFields.add(wk)
     }
   }
-  for (const k of ['enabled', 'idleEnabled', 'idleMs', 'approvalGraceMs', 'minDurationSec', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'ttsRate', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'webhookEnabled', 'webhookUrl', 'webhookSecret', 'webhookTemplate', 'webhookTrigger', 'webhookKinds', 'webhookPayloadFormat', 'webhookQuietPolicy', 'webhookCustomHeaders', 'webhookCustomTemplate', 'webhookTargets', 'digestWindowSec', 'autoDismissToasts', 'workspaceRules', 'notifySubagentErrors', 'repeatPendingSec', 'escalatePendingToWebhook']) {
+  for (const k of ['enabled', 'idleEnabled', 'idleMs', 'approvalGraceMs', 'minDurationSec', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'ttsRate', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'webhookEnabled', 'webhookUrl', 'webhookSecret', 'webhookTemplate', 'webhookTrigger', 'webhookKinds', 'webhookPayloadFormat', 'webhookQuietPolicy', 'webhookCustomHeaders', 'webhookCustomTemplate', 'webhookTargets', 'digestWindowSec', 'autoDismissToasts', 'tabTitleBadge', 'workspaceRules', 'notifySubagentErrors', 'repeatPendingSec', 'escalatePendingToWebhook']) {
     if (has(k)) dirtySettingFields.add(k)
   }
 }
@@ -967,6 +968,7 @@ const persistSettings = (opts = {}) => {
         webhookTargets: Array.isArray(WEBHOOK_TARGETS) ? WEBHOOK_TARGETS : [],
         digestWindowSec: DIGEST_WINDOW_SEC,
         autoDismissToasts: AUTO_DISMISS_TOASTS,
+        tabTitleBadge: TAB_TITLE_BADGE,
         workspaceRules: { ...WORKSPACE_RULES },
         notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
         language: LANGUAGE_SETTING,
@@ -1707,7 +1709,7 @@ const WEBHOOK_TEST_PATH = '/api/dsh-notify/webhook/test'
 const IDLE_PATH = '/api/dsh-notify/idle'
 // config POST 里会真正改动设置快照、需要落盘的字段（report-only 的 languageEffective 不在列）。
 // F15：放在模块级供「首个 await 前预约版本号」与「是否调用 persistSettings」共用同一份名单。
-const SETTING_FIELDS = ['enabled', 'types', 'typesMode', 'typesDelta', 'sounds', 'idleEnabled', 'idleMs', 'quietStart', 'quietEnd', 'quietDays', 'approvalGraceMs', 'minDurationSec', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'ttsRate', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'mutedSessions', 'mutedAdd', 'mutedRemove', 'mutedWorkspaces', 'repeatPendingSec', 'escalatePendingToWebhook', 'webhookEnabled', 'webhookUrl', 'webhookSecret', 'webhookTemplate', 'webhookTrigger', 'webhookKinds', 'webhookPayloadFormat', 'webhookQuietPolicy', 'webhookCustomHeaders', 'webhookCustomHeadersPatch', 'webhookCustomTemplate', 'webhookTargets', 'webhookTargetsPatch', 'digestWindowSec', 'autoDismissToasts', 'workspaceRules', 'notifySubagentErrors']
+const SETTING_FIELDS = ['enabled', 'types', 'typesMode', 'typesDelta', 'sounds', 'idleEnabled', 'idleMs', 'quietStart', 'quietEnd', 'quietDays', 'approvalGraceMs', 'minDurationSec', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'ttsRate', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'mutedSessions', 'mutedAdd', 'mutedRemove', 'mutedWorkspaces', 'repeatPendingSec', 'escalatePendingToWebhook', 'webhookEnabled', 'webhookUrl', 'webhookSecret', 'webhookTemplate', 'webhookTrigger', 'webhookKinds', 'webhookPayloadFormat', 'webhookQuietPolicy', 'webhookCustomHeaders', 'webhookCustomHeadersPatch', 'webhookCustomTemplate', 'webhookTargets', 'webhookTargetsPatch', 'digestWindowSec', 'autoDismissToasts', 'tabTitleBadge', 'workspaceRules', 'notifySubagentErrors']
 const clientDiag = [] // client 上报的诊断（ring buffer，最多 50 条）
 
 // 阶段三：观察到的待处理审批（仅用于浮窗展示，不参与裁决）
@@ -3592,6 +3594,7 @@ function hostReportOptions(payload) {
       webhookTargetsEnabledCount: effectiveWebhookTargets().filter((t) => t && t.enabled && t.url).length,
       digestWindowSec: Number.isFinite(DIGEST_WINDOW_SEC) ? DIGEST_WINDOW_SEC : 0,
       autoDismissToasts: Boolean(AUTO_DISMISS_TOASTS),
+      tabTitleBadge: Boolean(TAB_TITLE_BADGE),
       workspaceRulesCount: WORKSPACE_RULES && typeof WORKSPACE_RULES === 'object' ? Object.keys(WORKSPACE_RULES).length : 0,
       lastSuppressed,
     },
@@ -3719,6 +3722,7 @@ function selfCheckPayload() {
     error: localizeProbeError(state?.error, effectiveLanguage) || null,
     autoRegister: AUTOREG,
     clickEnabled: CLICK_ENABLED,
+    tabTitleBadge: Boolean(TAB_TITLE_BADGE),
     // WS-2：跨平台通道与平台信息（严格新增字段，旧 client 忽略不坏）
     platform: runtimePlatform,
     channel: activeChannel,
@@ -3983,6 +3987,8 @@ const host = {
   set DIGEST_WINDOW_SEC(v) { DIGEST_WINDOW_SEC = v },
   get AUTO_DISMISS_TOASTS() { return AUTO_DISMISS_TOASTS },
   set AUTO_DISMISS_TOASTS(v) { AUTO_DISMISS_TOASTS = Boolean(v) },
+  get TAB_TITLE_BADGE() { return TAB_TITLE_BADGE },
+  set TAB_TITLE_BADGE(v) { TAB_TITLE_BADGE = Boolean(v) },
   get WORKSPACE_RULES() { return WORKSPACE_RULES },
   set WORKSPACE_RULES(v) { WORKSPACE_RULES = v && typeof v === 'object' ? v : {} },
   get digestBuffer() { return digestBuffer },
@@ -4483,6 +4489,7 @@ function resetRuntimeStateForApply() {
   WEBHOOK_TARGETS = []
   DIGEST_WINDOW_SEC = DEFAULT_STATE.digestWindowSec
   AUTO_DISMISS_TOASTS = DEFAULT_STATE.autoDismissToasts
+  TAB_TITLE_BADGE = DEFAULT_STATE.tabTitleBadge
   WORKSPACE_RULES = {}
   try { digestBuffer?.dispose({ flushPending: false }) } catch { /* ignore */ }
   digestBuffer = null
@@ -4547,6 +4554,7 @@ function buildEnvBaseline() {
     webhookTargets: Array.isArray(WEBHOOK_TARGETS) ? WEBHOOK_TARGETS : [],
     digestWindowSec: DIGEST_WINDOW_SEC,
     autoDismissToasts: AUTO_DISMISS_TOASTS,
+    tabTitleBadge: TAB_TITLE_BADGE,
     workspaceRules: { ...WORKSPACE_RULES },
     notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
     language: LANGUAGE_SETTING,
@@ -4628,6 +4636,9 @@ function applyLoadedSettings(s, mergeMode) {
   }
   if (useDisk('autoDismissToasts') && typeof s.autoDismissToasts === 'boolean') {
     AUTO_DISMISS_TOASTS = s.autoDismissToasts
+  }
+  if (useDisk('tabTitleBadge') && typeof s.tabTitleBadge === 'boolean') {
+    TAB_TITLE_BADGE = s.tabTitleBadge
   }
   if (useDisk('workspaceRules') && s.workspaceRules && typeof s.workspaceRules === 'object') {
     const wr = normalizeWorkspaceRulesMap(s.workspaceRules, runtimePlatform)

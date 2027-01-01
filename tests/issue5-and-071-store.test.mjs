@@ -368,7 +368,7 @@ test('0.7.1: parseImportedConfig 拒绝恶意 customSounds 路径并保留合法
 
 // ── 0.7.1 Stage A：离席 Webhook + DSH 0.4 子代理错误提醒（state-store） ──
 test('0.7.1: Webhook 白名单常量、默认值与 mergeDefaults 补全', () => {
-  assert.deepEqual([...WEBHOOK_TEMPLATES], ['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack'])
+  assert.deepEqual([...WEBHOOK_TEMPLATES], ['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack', 'telegram', 'serverchan', 'pushplus', 'gotify'])
   assert.deepEqual([...WEBHOOK_TRIGGERS], ['away', 'urgent', 'always'])
 
   const d = mergeDefaults({})

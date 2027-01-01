@@ -154,7 +154,7 @@ const STRINGS_UI = {
     'ui.subagentErr.desc': '仅当后台子代理遇到错误、被阻塞或耗尽额度或上下文时提醒；正常完成的子代理仍保持静默，避免刷屏',
     'ui.sec.webhook': '离席 Webhook 推送',
     'ui.webhook.privacyNote': '隐私说明：只向 Webhook 推送脱敏后的结构元数据（事件类型、会话标题、回合耗时/工具计数、时间戳），绝不发送 AI 回复正文、聊天内容、审批命令预览或原始报错详情；常见令牌/密钥模式会在发送前自动掩码为 ***。Webhook 地址、加签密钥、自定义请求头与自定义 JSON 模板均不会写入「配置导出」或「诊断报告」。',
-    'ui.webhook.intro': '离开电脑时，把任务完成、需要批准或出错提醒自动推送到飞书、钉钉、企业微信或 Bark 等手机/群机器人。',
+    'ui.webhook.intro': '离开电脑时，把任务完成、需要批准或出错提醒自动推送到飞书、钉钉、企业微信、Bark、Server酱、Telegram 等手机/群机器人。',
     'ui.webhook.privacyShort': '隐私说明：仅发送脱敏结构元数据（类型、会话标题、耗时/工具计数、时间戳），绝不发送 AI 回复、聊天正文、命令预览或原始报错；敏感模式掩码为 ***；地址、密钥、请求头与模板不会进入配置导出或诊断报告。',
     'ui.webhook.group.destination': '推送目标',
     'ui.webhook.group.triggers': '触发规则',
@@ -166,6 +166,10 @@ const STRINGS_UI = {
     'ui.webhook.tpl.wecom': '企业微信',
     'ui.webhook.tpl.discord': 'Discord',
     'ui.webhook.tpl.slack': 'Slack',
+    'ui.webhook.tpl.telegram': 'Telegram',
+    'ui.webhook.tpl.serverchan': 'Server酱',
+    'ui.webhook.tpl.pushplus': 'PushPlus',
+    'ui.webhook.tpl.gotify': 'Gotify',
     'ui.webhook.hint.generic': '在自建服务器上接收 POST JSON 请求；地址须以 https:// 开头',
     'ui.webhook.hint.bark': '在 Bark App 首页复制你的推送地址（含设备密钥）',
     'ui.webhook.hint.ntfy': '在 ntfy 中订阅一个主题，地址填 https://ntfy.sh/主题名',
@@ -174,7 +178,15 @@ const STRINGS_UI = {
     'ui.webhook.hint.wecom': '在企业微信群 → 群机器人 → 添加机器人中复制 Webhook 地址',
     'ui.webhook.hint.discord': '在 Discord 频道 → 编辑频道 → 整合 → Webhook 中复制 Webhook 地址',
     'ui.webhook.hint.slack': '在 Slack App → Incoming Webhooks 中创建并复制 Webhook 地址',
+    'ui.webhook.hint.telegram': '通过 @BotFather 创建机器人获取令牌，并填写含 chat_id 参数的 sendMessage 地址',
+    'ui.webhook.hint.serverchan': '登录 Server酱（Turbo 版）获取 SendKey，并填入 sctapi.ftqq.com 推送地址',
+    'ui.webhook.hint.pushplus': '在 PushPlus 官网获取推送令牌并填入上方「安全校验密钥」，推送地址填 https://www.pushplus.plus/send',
+    'ui.webhook.hint.gotify': '在自建 Gotify 服务器创建应用获取令牌并填入「安全校验密钥」，地址填服务器 /message 端点',
     'ui.webhook.urlPlaceholder.bark': 'https://api.day.app/<设备密钥>',
+    'ui.webhook.urlPlaceholder.telegram': 'https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>',
+    'ui.webhook.urlPlaceholder.serverchan': 'https://sctapi.ftqq.com/<SendKey>.send',
+    'ui.webhook.urlPlaceholder.pushplus': 'https://www.pushplus.plus/send',
+    'ui.webhook.urlPlaceholder.gotify': 'https://gotify.example.com/message',
     'ui.webhook.testNeedUrl': '请先填写以 https:// 开头的地址',
     'ui.webhook.err.sign': '签名校验未通过：请核对「安全校验密钥」是否与机器人设置一致',
     'ui.webhook.err.security': '触发机器人安全拦截：请检查加签密钥、关键词或 IP 白名单',
@@ -456,6 +468,9 @@ const STRINGS_UI = {
     "ui.history.insights.medianApproval": "审批中位响应",
     "ui.history.insights.na": "—",
     "ui.history.exportMd": "导出 Markdown",
+    'ui.field.tabTitleBadge': '标签页标题提醒',
+    'ui.tabTitleBadge.label': '未聚焦时在标签页标题显示提醒标记',
+    'ui.tabTitleBadge.desc': '窗口未聚焦时在浏览器标签页标题前加上 🔔 (N) / ✅ 标记并同步任务栏角标，切回窗口自动清除',
   },
   en: {
     'ui.loading': 'Loading…',
@@ -571,7 +586,7 @@ const STRINGS_UI = {
     'ui.subagentErr.desc': 'Alert only when a background subagent hits an error, is blocked, or runs out of tokens; normal subagent completions stay silent',
     'ui.sec.webhook': 'Away-from-desk webhook',
     'ui.webhook.privacyNote': 'Privacy: outbound Webhooks send only redacted structural metadata (event type, session title, turn duration/tool counts, timestamp); they never send AI reply text, chat content, approval command previews, or raw error details, and common token/secret patterns are automatically masked as *** before sending. The Webhook URL, signing secret, custom headers, and custom JSON template are never included in Config Export or diagnostic reports.',
-    'ui.webhook.intro': 'When you are away, automatically push task-completion, approval, or error alerts to your phone or group bot, such as Feishu, DingTalk, WeCom, or Bark.',
+    'ui.webhook.intro': 'When you are away, automatically push task-completion, approval, or error alerts to your phone or group bot, such as Feishu, DingTalk, WeCom, Bark, ServerChan, or Telegram.',
     'ui.webhook.privacyShort': 'Privacy: only redacted structural metadata (event type, session title, duration/tool counts, timestamp) is sent — never AI reply text, chat content, command previews, or raw errors; secrets are masked as ***, and URL, signing secret, headers, and template stay out of Config Export and diagnostic reports.',
     'ui.webhook.group.destination': 'Destination',
     'ui.webhook.group.triggers': 'Trigger rules',
@@ -583,6 +598,10 @@ const STRINGS_UI = {
     'ui.webhook.tpl.wecom': 'WeCom',
     'ui.webhook.tpl.discord': 'Discord',
     'ui.webhook.tpl.slack': 'Slack',
+    'ui.webhook.tpl.telegram': 'Telegram',
+    'ui.webhook.tpl.serverchan': 'ServerChan',
+    'ui.webhook.tpl.pushplus': 'PushPlus',
+    'ui.webhook.tpl.gotify': 'Gotify',
     'ui.webhook.hint.generic': 'Receive a POST JSON request on your own server; the URL must start with https://',
     'ui.webhook.hint.bark': 'Copy the push URL (including your device key) from the Bark app home screen',
     'ui.webhook.hint.ntfy': 'Subscribe to a topic in ntfy and use https://ntfy.sh/<topic>',
@@ -591,7 +610,15 @@ const STRINGS_UI = {
     'ui.webhook.hint.wecom': 'In a WeCom group, go to Group Bot, Add Bot and copy the webhook URL',
     'ui.webhook.hint.discord': 'In a Discord channel, go to Edit Channel, Integrations, Webhooks and copy the webhook URL',
     'ui.webhook.hint.slack': 'Create an Incoming Webhook in your Slack app and copy the webhook URL',
+    'ui.webhook.hint.telegram': 'Create a bot via @BotFather to get a token, then enter the sendMessage URL with chat_id',
+    'ui.webhook.hint.serverchan': 'Sign in to ServerChan (Turbo) to get your SendKey and enter the sctapi.ftqq.com push URL',
+    'ui.webhook.hint.pushplus': 'Get your PushPlus token and enter it in the Security Secret field above; use https://www.pushplus.plus/send as the URL',
+    'ui.webhook.hint.gotify': 'Create an app on your Gotify server, enter its token in the Security Secret field, and use your /message endpoint URL',
     'ui.webhook.urlPlaceholder.bark': 'https://api.day.app/<device_key>',
+    'ui.webhook.urlPlaceholder.telegram': 'https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>',
+    'ui.webhook.urlPlaceholder.serverchan': 'https://sctapi.ftqq.com/<SendKey>.send',
+    'ui.webhook.urlPlaceholder.pushplus': 'https://www.pushplus.plus/send',
+    'ui.webhook.urlPlaceholder.gotify': 'https://gotify.example.com/message',
     'ui.webhook.testNeedUrl': 'Enter a URL starting with https:// first',
     'ui.webhook.err.sign': 'Signature verification failed: check that the signing secret matches the bot settings',
     'ui.webhook.err.security': 'Blocked by the bot\'s security rules: check the signing secret, keyword, or IP allowlist',
@@ -873,6 +900,9 @@ const STRINGS_UI = {
     "ui.history.insights.medianApproval": "Median Approval",
     "ui.history.insights.na": "—",
     "ui.history.exportMd": "Export Markdown",
+    'ui.field.tabTitleBadge': 'Tab title badge',
+    'ui.tabTitleBadge.label': 'Show alert marker in browser tab title when unfocused',
+    'ui.tabTitleBadge.desc': 'Prepends 🔔 (N) / ✅ to the browser tab title and updates the app badge while unfocused, clearing automatically on focus',
   },
 }
 // P2 四语语言包（client 键）：键集与 zh/en 全等，th/tUi 链自然命中，先于下方解析代码生效。
@@ -1175,7 +1205,7 @@ Object.assign(STRINGS_UI, {
     "ui.subagentErr.desc": "僅當背景子代理遇到錯誤、被阻擋或耗盡額度或上下文時提醒；正常完成的子代理仍保持靜默，避免洗版",
     "ui.sec.webhook": "離席 Webhook 推送",
     "ui.webhook.privacyNote": "隱私說明：只向 Webhook 推送去識別化後的結構中繼資料（事件類型、工作階段標題、回合耗時／工具計數、時間戳），絕不傳送 AI 回覆內文、聊天內容、核准命令預覽或原始錯誤詳情；常見權杖／金鑰模式會在傳送前自動遮罩為 ***。Webhook 位址、加簽金鑰、自訂請求標頭與自訂 JSON 範本均不會寫入「設定匯出」或「診斷報告」。",
-    'ui.webhook.intro': '離開電腦時，把任務完成、需要核准或出錯提醒自動推送到飛書、釘釘、企業微信或 Bark 等手機/群機器人。',
+    'ui.webhook.intro': '離開電腦時，把任務完成、需要核准或出錯提醒自動推送到飛書、釘釘、企業微信、Bark、Server醬、Telegram 等手機/群機器人。',
     'ui.webhook.privacyShort': '隱私說明：僅傳送去識別化結構中繼資料（類型、工作階段標題、耗時／工具計數、時間戳），絕不傳送 AI 回覆、聊天內文、命令預覽或原始錯誤；敏感模式遮罩為 ***；位址、金鑰、請求標頭與範本不會進入設定匯出或診斷報告。',
     'ui.webhook.group.destination': '推送目標',
     'ui.webhook.group.triggers': '觸發規則',
@@ -1187,6 +1217,10 @@ Object.assign(STRINGS_UI, {
     'ui.webhook.tpl.wecom': '企業微信',
     'ui.webhook.tpl.discord': 'Discord',
     'ui.webhook.tpl.slack': 'Slack',
+    'ui.webhook.tpl.telegram': 'Telegram',
+    'ui.webhook.tpl.serverchan': 'Server醬',
+    'ui.webhook.tpl.pushplus': 'PushPlus',
+    'ui.webhook.tpl.gotify': 'Gotify',
     'ui.webhook.hint.generic': '在自架伺服器接收 POST JSON 請求；位址須以 https:// 開頭',
     'ui.webhook.hint.bark': '在 Bark App 首頁複製你的推送位址（含裝置金鑰）',
     'ui.webhook.hint.ntfy': '在 ntfy 中訂閱一個主題，位址填 https://ntfy.sh/主題名稱',
@@ -1195,7 +1229,15 @@ Object.assign(STRINGS_UI, {
     'ui.webhook.hint.wecom': '在企業微信群 → 群機器人 → 新增機器人中複製 Webhook 位址',
     'ui.webhook.hint.discord': '在 Discord 頻道 → 編輯頻道 → 整合 → Webhook 中複製 Webhook 位址',
     'ui.webhook.hint.slack': '在 Slack App → Incoming Webhooks 中建立並複製 Webhook 位址',
+    'ui.webhook.hint.telegram': '透過 @BotFather 建立機器人取得權杖，並填寫含 chat_id 參數的 sendMessage 位址',
+    'ui.webhook.hint.serverchan': '登入 Server醬（Turbo 版）取得 SendKey，並填入 sctapi.ftqq.com 推送位址',
+    'ui.webhook.hint.pushplus': '在 PushPlus 官網取得推送權杖並填入上方「安全校驗密鑰」，推送位址填 https://www.pushplus.plus/send',
+    'ui.webhook.hint.gotify': '在自建 Gotify 伺服器建立應用取得權杖並填入「安全校驗密鑰」，位址填伺服器 /message 端點',
     'ui.webhook.urlPlaceholder.bark': 'https://api.day.app/<裝置金鑰>',
+    'ui.webhook.urlPlaceholder.telegram': 'https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>',
+    'ui.webhook.urlPlaceholder.serverchan': 'https://sctapi.ftqq.com/<SendKey>.send',
+    'ui.webhook.urlPlaceholder.pushplus': 'https://www.pushplus.plus/send',
+    'ui.webhook.urlPlaceholder.gotify': 'https://gotify.example.com/message',
     'ui.webhook.testNeedUrl': '請先填寫以 https:// 開頭的位址',
     'ui.webhook.err.sign': '簽名校驗未通過：請核對「安全校驗金鑰」是否與機器人設定一致',
     'ui.webhook.err.security': '觸發機器人安全攔截：請檢查加簽金鑰、關鍵字或 IP 白名單',
@@ -1490,6 +1532,9 @@ Object.assign(STRINGS_UI, {
     "ui.history.insights.medianApproval": "核准中位回應",
     "ui.history.insights.na": "—",
     "ui.history.exportMd": "匯出 Markdown",
+    'ui.field.tabTitleBadge': '分頁標題提醒',
+    'ui.tabTitleBadge.label': '未聚焦時在分頁標題顯示提醒標記',
+    'ui.tabTitleBadge.desc': '視窗未聚焦時在瀏覽器分頁標題前加上 🔔 (N) / ✅ 標記並同步工作列角標，切回視窗自動清除',
   },
   "ja": {
     "ui.loading": "読み込み中…",
@@ -1789,7 +1834,7 @@ Object.assign(STRINGS_UI, {
     "ui.subagentErr.desc": "バックグラウンドのサブエージェントがエラー・ブロック・トークン枯渇になったときだけ通知します。正常に完了したサブエージェントは通知せず、通知が溢れるのを防ぎます",
     "ui.sec.webhook": "離席時の Webhook プッシュ",
     "ui.webhook.privacyNote": "プライバシー: 外部 Webhook は構造的なメタデータ（イベント種別・セッション タイトル・ターン所要時間／ツール回数・タイムスタンプ）のみを送信し、AI の返信テキスト、チャット本文、承認コマンドのプレビュー、生のエラー詳細は決して送信しません。一般的なトークン／シークレットのパターンは送信前に自動で *** にマスクされます。Webhook の URL、署名シークレット、カスタムヘッダー、カスタム JSON テンプレートは「設定のエクスポート」と「診断レポート」に含まれません。",
-    'ui.webhook.intro': 'PC から離れているときに、タスク完了・承認待ち・エラーの通知を Feishu・DingTalk・WeCom・Bark などのスマホやグループボットへ自動で送信します。',
+    'ui.webhook.intro': 'PC から離れているときに、タスク完了・承認待ち・エラーの通知を Feishu・DingTalk・WeCom・Bark・ServerChan・Telegram などのスマホやグループボットへ自動で送信します。',
     'ui.webhook.privacyShort': 'プライバシー：送信するのは構造的なメタデータ（イベント種別・セッション タイトル・所要時間／ツール回数・タイムスタンプ）のみで、AI の返信、チャット本文、コマンド プレビュー、生のエラーは送信しません。トークン／シークレットは *** にマスクされ、URL・シークレット・ヘッダー・テンプレートは設定のエクスポートや診断レポートに含まれません。',
     'ui.webhook.group.destination': '送信先',
     'ui.webhook.group.triggers': 'トリガールール',
@@ -1801,6 +1846,10 @@ Object.assign(STRINGS_UI, {
     'ui.webhook.tpl.wecom': 'WeCom (企業微信)',
     'ui.webhook.tpl.discord': 'Discord',
     'ui.webhook.tpl.slack': 'Slack',
+    'ui.webhook.tpl.telegram': 'Telegram',
+    'ui.webhook.tpl.serverchan': 'ServerChan',
+    'ui.webhook.tpl.pushplus': 'PushPlus',
+    'ui.webhook.tpl.gotify': 'Gotify',
     'ui.webhook.hint.generic': '自前のサーバーで POST JSON を受け取ります。URL は https:// で始める必要があります',
     'ui.webhook.hint.bark': 'Bark アプリのホーム画面でプッシュ URL（デバイスキーを含む）をコピーします',
     'ui.webhook.hint.ntfy': 'ntfy でトピックを購読し、https://ntfy.sh/トピック名 を設定します',
@@ -1809,7 +1858,15 @@ Object.assign(STRINGS_UI, {
     'ui.webhook.hint.wecom': 'WeCom グループ → グループボット → ボット追加で Webhook URL をコピーします',
     'ui.webhook.hint.discord': 'Discord チャンネル → チャンネル編集 → 連携 → Webhook で Webhook URL をコピーします',
     'ui.webhook.hint.slack': 'Slack アプリ → Incoming Webhooks で作成し、Webhook URL をコピーします',
+    'ui.webhook.hint.telegram': '@BotFather でボットを作成してトークンを取得し、chat_id を含む sendMessage URL を入力します',
+    'ui.webhook.hint.serverchan': 'ServerChan（Turbo）で SendKey を取得し、sctapi.ftqq.com の送信 URL を入力します',
+    'ui.webhook.hint.pushplus': 'PushPlus でトークンを取得して上の「セキュリティシークレット」に入力し、URL に https://www.pushplus.plus/send を指定します',
+    'ui.webhook.hint.gotify': 'Gotify サーバーでアプリを作成してトークンを「セキュリティシークレット」に入力し、/message エンドポイント URL を指定します',
     'ui.webhook.urlPlaceholder.bark': 'https://api.day.app/<デバイスキー>',
+    'ui.webhook.urlPlaceholder.telegram': 'https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>',
+    'ui.webhook.urlPlaceholder.serverchan': 'https://sctapi.ftqq.com/<SendKey>.send',
+    'ui.webhook.urlPlaceholder.pushplus': 'https://www.pushplus.plus/send',
+    'ui.webhook.urlPlaceholder.gotify': 'https://gotify.example.com/message',
     'ui.webhook.testNeedUrl': '先に https:// で始まる URL を入力してください',
     'ui.webhook.err.sign': '署名検証に失敗しました：署名シークレットがボットの設定と一致するか確認してください',
     'ui.webhook.err.security': 'ボットのセキュリティ制限にブロックされました：署名シークレット、キーワード、IP 許可リストを確認してください',
@@ -2104,6 +2161,9 @@ Object.assign(STRINGS_UI, {
     "ui.history.insights.medianApproval": "承認応答中央値",
     "ui.history.insights.na": "—",
     "ui.history.exportMd": "Markdown をエクスポート",
+    'ui.field.tabTitleBadge': 'タブタイトル通知',
+    'ui.tabTitleBadge.label': '非フォーカス時にタブタイトルへ通知マークを表示',
+    'ui.tabTitleBadge.desc': 'ウィンドウが非フォーカス時にブラウザのタブタイトルへ 🔔 (N) / ✅ を付与しバッジを同期します。フォーカス復帰で自動クリアされます',
   },
   "ru": {
     "ui.loading": "Загрузка…",
@@ -2403,7 +2463,7 @@ Object.assign(STRINGS_UI, {
     "ui.subagentErr.desc": "Уведомлять только когда фоновый субагент столкнулся с ошибкой, заблокирован или исчерпал токены; нормально завершённые субагенты остаются без уведомлений, чтобы не засорять экран",
     "ui.sec.webhook": "Webhook при отсутствии",
     "ui.webhook.privacyNote": "Конфиденциальность: исходящий Webhook отправляет только обезличенные структурные метаданные (тип события, название сессии, длительность хода/число инструментов, метка времени); текст ответа ИИ, содержимое чата, предпросмотр команд одобрения и подробные исходные ошибки никогда не отправляются, а типичные шаблоны токенов/секретов автоматически маскируются как *** перед отправкой. URL webhook, секрет подписи, пользовательские заголовки и пользовательский JSON-шаблон не включаются в экспорт настроек и диагностические отчёты.",
-    'ui.webhook.intro': 'Когда вас нет за компьютером, автоматически отправляйте уведомления о завершении задачи, запросах одобрения или ошибках в телефон или группового бота — Feishu, DingTalk, WeCom, Bark и др.',
+    'ui.webhook.intro': 'Когда вас нет за компьютером, автоматически отправляйте уведомления о завершении задачи, запросах одобрения или ошибках в телефон или группового бота — Feishu, DingTalk, WeCom, Bark, ServerChan, Telegram и др.',
     'ui.webhook.privacyShort': 'Конфиденциальность: отправляются только обезличенные структурные метаданные (тип события, название сессии, длительность/инструменты, время) — никогда не ответы ИИ, текст чата, предпросмотр команд или исходные ошибки; токены/секреты маскируются как ***, а URL, секрет, заголовки и шаблон не попадают в экспорт настроек и диагностические отчёты.',
     'ui.webhook.group.destination': 'Получатель',
     'ui.webhook.group.triggers': 'Правила запуска',
@@ -2415,6 +2475,10 @@ Object.assign(STRINGS_UI, {
     'ui.webhook.tpl.wecom': 'WeCom',
     'ui.webhook.tpl.discord': 'Discord',
     'ui.webhook.tpl.slack': 'Slack',
+    'ui.webhook.tpl.telegram': 'Telegram',
+    'ui.webhook.tpl.serverchan': 'ServerChan',
+    'ui.webhook.tpl.pushplus': 'PushPlus',
+    'ui.webhook.tpl.gotify': 'Gotify',
     'ui.webhook.hint.generic': 'Принимайте POST JSON на своём сервере; URL должен начинаться с https://',
     'ui.webhook.hint.bark': 'Скопируйте адрес отправки (с ключом устройства) на главном экране приложения Bark',
     'ui.webhook.hint.ntfy': 'Подпишитесь на тему в ntfy и укажите https://ntfy.sh/имя_темы',
@@ -2423,7 +2487,15 @@ Object.assign(STRINGS_UI, {
     'ui.webhook.hint.wecom': 'В группе WeCom → Бот группы → Добавить бота скопируйте URL webhook',
     'ui.webhook.hint.discord': 'В канале Discord → Изменить канал → Интеграции → Webhooks скопируйте URL webhook',
     'ui.webhook.hint.slack': 'Создайте Incoming Webhook в приложении Slack и скопируйте URL webhook',
+    'ui.webhook.hint.telegram': 'Создайте бота через @BotFather для получения токена и укажите URL sendMessage с параметром chat_id',
+    'ui.webhook.hint.serverchan': 'Получите SendKey в ServerChan (Turbo) и укажите URL отправки на sctapi.ftqq.com',
+    'ui.webhook.hint.pushplus': 'Получите токен PushPlus, укажите его в поле «Секрет проверки» выше и используйте URL https://www.pushplus.plus/send',
+    'ui.webhook.hint.gotify': 'Создайте приложение на сервере Gotify, укажите токен в поле «Секрет проверки» и введите URL эндпоинта /message',
     'ui.webhook.urlPlaceholder.bark': 'https://api.day.app/<ключ_устройства>',
+    'ui.webhook.urlPlaceholder.telegram': 'https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>',
+    'ui.webhook.urlPlaceholder.serverchan': 'https://sctapi.ftqq.com/<SendKey>.send',
+    'ui.webhook.urlPlaceholder.pushplus': 'https://www.pushplus.plus/send',
+    'ui.webhook.urlPlaceholder.gotify': 'https://gotify.example.com/message',
     'ui.webhook.testNeedUrl': 'Сначала укажите URL, начинающийся с https://',
     'ui.webhook.err.sign': 'Проверка подписи не пройдена: убедитесь, что секрет подписи совпадает с настройками бота',
     'ui.webhook.err.security': 'Сработала защита бота: проверьте секрет подписи, ключевое слово или белый список IP',
@@ -2718,6 +2790,9 @@ Object.assign(STRINGS_UI, {
     "ui.history.insights.medianApproval": "Медиана одобрения",
     "ui.history.insights.na": "—",
     "ui.history.exportMd": "Экспорт Markdown",
+    'ui.field.tabTitleBadge': 'Индикатор в заголовке вкладки',
+    'ui.tabTitleBadge.label': 'Показывать маркер в заголовке вкладки, когда окно не в фокусе',
+    'ui.tabTitleBadge.desc': 'Добавляет 🔔 (N) / ✅ в заголовок вкладки и обновляет значок приложения, пока окно не активно, и автоматически очищает при возврате фокуса',
   },
   "ko": {
     "ui.loading": "로딩 중…",
@@ -3017,7 +3092,7 @@ Object.assign(STRINGS_UI, {
     "ui.subagentErr.desc": "백그라운드 하위 에이전트가 오류를 겪거나 차단되거나 토큰을 모두 쓸 때만 알림을 보내요. 정상 완료된 하위 에이전트는 조용히 유지해서 알림이 넘치지 않게 해요",
     "ui.sec.webhook": "자리 비움 Webhook 푸시",
     "ui.webhook.privacyNote": "개인정보 안내: 외부 Webhook은 정리된 구조 메타데이터(이벤트 유형, 세션 제목, 턴 소요 시간/도구 횟수, 타임스탬프)만 전송하며 AI 답변 텍스트, 채팅 내용, 승인 명령 미리보기, 원시 오류 세부 정보는 절대 보내지 않아요. 일반적인 토큰/시크릿 패턴은 전송 전에 ***로 자동 마스킹됩니다. Webhook 주소, 서명 시크릿, 사용자 지정 헤더와 사용자 지정 JSON 템플릿은 \"설정 내보내기\"와 \"진단 보고서\"에 포함되지 않아요.",
-    'ui.webhook.intro': '자리를 비울 때 작업 완료, 승인 필요, 오류 알림을 Feishu, DingTalk, WeCom, Bark 같은 휴대폰이나 그룹 봇으로 자동 전송해요.',
+    'ui.webhook.intro': '자리를 비울 때 작업 완료, 승인 필요, 오류 알림을 Feishu, DingTalk, WeCom, Bark, ServerChan, Telegram 같은 휴대폰이나 그룹 봇으로 자동 전송해요.',
     'ui.webhook.privacyShort': '개인정보 안내: 구조 메타데이터(이벤트 유형·세션 제목·소요 시간/도구 횟수·타임스탬프)만 전송하며 AI 답변, 채팅 내용, 명령 미리보기, 원시 오류는 보내지 않아요. 토큰/시크릿은 ***로 마스킹되고 주소·시크릿·헤더·템플릿은 설정 내보내기나 진단 보고서에 포함되지 않아요.',
     'ui.webhook.group.destination': '전송 대상',
     'ui.webhook.group.triggers': '트리거 규칙',
@@ -3029,6 +3104,10 @@ Object.assign(STRINGS_UI, {
     'ui.webhook.tpl.wecom': 'WeCom (위컴)',
     'ui.webhook.tpl.discord': 'Discord',
     'ui.webhook.tpl.slack': 'Slack',
+    'ui.webhook.tpl.telegram': 'Telegram',
+    'ui.webhook.tpl.serverchan': 'ServerChan',
+    'ui.webhook.tpl.pushplus': 'PushPlus',
+    'ui.webhook.tpl.gotify': 'Gotify',
     'ui.webhook.hint.generic': '자체 서버에서 POST JSON을 받습니다. 주소는 https://로 시작해야 해요',
     'ui.webhook.hint.bark': 'Bark 앱 홈 화면에서 기기 키가 포함된 푸시 주소를 복사하세요',
     'ui.webhook.hint.ntfy': 'ntfy에서 토픽을 구독하고 https://ntfy.sh/토픽 이름을 입력하세요',
@@ -3037,7 +3116,15 @@ Object.assign(STRINGS_UI, {
     'ui.webhook.hint.wecom': 'WeCom 그룹 → 그룹 봇 → 봇 추가에서 Webhook 주소를 복사하세요',
     'ui.webhook.hint.discord': 'Discord 채널 → 채널 편집 → 연동 → Webhook에서 Webhook 주소를 복사하세요',
     'ui.webhook.hint.slack': 'Slack 앱 → Incoming Webhooks에서 생성하고 Webhook 주소를 복사하세요',
+    'ui.webhook.hint.telegram': '@BotFather에서 봇을 만들어 토큰을 받고, chat_id가 포함된 sendMessage 주소를 입력하세요',
+    'ui.webhook.hint.serverchan': 'ServerChan(Turbo)에서 SendKey를 확인하고 sctapi.ftqq.com 푸시 주소를 입력하세요',
+    'ui.webhook.hint.pushplus': 'PushPlus에서 토큰을 발급받아 위 "보안 검증 시크릿"에 입력하고 주소에는 https://www.pushplus.plus/send를 입력하세요',
+    'ui.webhook.hint.gotify': 'Gotify 서버에서 앱 토큰을 발급받아 "보안 검증 시크릿"에 입력하고 서버 /message 엔드포인트 주소를 입력하세요',
     'ui.webhook.urlPlaceholder.bark': 'https://api.day.app/<기기_키>',
+    'ui.webhook.urlPlaceholder.telegram': 'https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>',
+    'ui.webhook.urlPlaceholder.serverchan': 'https://sctapi.ftqq.com/<SendKey>.send',
+    'ui.webhook.urlPlaceholder.pushplus': 'https://www.pushplus.plus/send',
+    'ui.webhook.urlPlaceholder.gotify': 'https://gotify.example.com/message',
     'ui.webhook.testNeedUrl': '먼저 https://로 시작하는 주소를 입력하세요',
     'ui.webhook.err.sign': '서명 검증에 실패했어요: 서명 시크릿이 봇 설정과 일치하는지 확인하세요',
     'ui.webhook.err.security': '봇 보안 차단이 발생했어요: 서명 시크릿, 키워드, IP 허용 목록을 확인하세요',
@@ -3332,6 +3419,9 @@ Object.assign(STRINGS_UI, {
     "ui.history.insights.medianApproval": "승인 중앙 응답",
     "ui.history.insights.na": "—",
     "ui.history.exportMd": "Markdown 내보내기",
+    'ui.field.tabTitleBadge': '탭 제목 알림',
+    'ui.tabTitleBadge.label': '비활성 상태에서 탭 제목에 알림 표시',
+    'ui.tabTitleBadge.desc': '창이 비활성화되어 있을 때 브라우저 탭 제목 앞에 🔔 (N) / ✅ 표시를 붙이고 앱 배지를 동기화하며, 창으로 돌아오면 자동으로 지웁니다',
   },
 })
 const I18N_PACK_LANGS = [
@@ -3552,6 +3642,7 @@ const FIELD_LABELS = {
   get mutedWorkspaces() { return tUi('ui.field.mutedWorkspaces') },
   get digestWindowSec() { return tUi('ui.field.digestWindowSec') },
   get autoDismissToasts() { return tUi('ui.field.autoDismissToasts') },
+  get tabTitleBadge() { return tUi('ui.field.tabTitleBadge') },
   get workspaceRules() { return tUi('ui.field.workspaceRules') },
   get webhookTargetsPatch() { return tUi('ui.field.webhookTargets') },
 }
@@ -4281,10 +4372,11 @@ function deliveryFailureInfo(sc, tFn) {
 // ── 标签页标题标记 + 应用角标（纯逻辑 + 可注入宿主对象，便于单测）──────────────
 function stripPresenceTitlePrefix(title) {
   let s = String(title || '')
+  const re = /^(?:🔔|✅) (?:\(\d+\+?\) )?/u
   for (;;) {
-    if (s.startsWith('🔔 ')) { s = s.slice(3); continue }
-    if (s.startsWith('✅ ')) { s = s.slice(2); continue }
-    return s
+    const next = s.replace(re, '')
+    if (next === s) return s
+    s = next
   }
 }
 function presenceMarkerFor(urgent, unread) {
@@ -4292,10 +4384,15 @@ function presenceMarkerFor(urgent, unread) {
   if (unread) return '✅'
   return ''
 }
-function titleWithPresenceMarker(title, urgent, unread) {
+function titleWithPresenceMarker(title, urgent, unread, count) {
   const base = stripPresenceTitlePrefix(title)
   const marker = presenceMarkerFor(urgent, unread)
   if (!marker || !base) return base
+  const n = typeof count === 'number' ? Math.floor(count) : Number.NaN
+  if (Number.isFinite(n) && n > 1) {
+    const countLabel = n > 99 ? '99+' : String(n)
+    return marker + ' (' + countLabel + ') ' + base
+  }
   return marker + ' ' + base
 }
 // 从会话摘要里数「待处理」：急件 = 待批准/待输入， 未读完成 = 后台跑完但没看。
@@ -4337,6 +4434,7 @@ function createPresenceIndicator(opts) {
   const win = o.window || (typeof window !== 'undefined' ? window : null)
   const nav = o.navigator || (typeof navigator !== 'undefined' ? navigator : null)
   let disposed = false
+  let enabled = o.enabled !== false
   let lastCounts = { urgent: 0, unread: 0, total: 0 }
   // WS-2：L1 Web 通知消费端附加的未读/急件计数（与会话摘要计数合并驱动标题/角标）
   let extraCounts = { urgent: 0, unread: 0 }
@@ -4352,23 +4450,36 @@ function createPresenceIndicator(opts) {
     try { if (nav && typeof nav.clearAppBadge === 'function') void Promise.resolve(nav.clearAppBadge()).catch(() => {}) } catch { /* ignore */ }
   }
   const restore = () => {
-    try { if (doc) doc.title = stripPresenceTitlePrefix(String(doc.title || '')) } catch { /* ignore */ }
+    try {
+      if (doc) {
+        const raw = String(doc.title || '')
+        const base = stripPresenceTitlePrefix(raw)
+        if (base !== raw) doc.title = base
+      }
+    } catch { /* ignore */ }
     clearBadge()
   }
   const apply = () => {
-    if (disposed) return
+    if (disposed || !enabled) return
+    const unfocused = isUnfocused()
+    if (!unfocused) {
+      if (extraCounts.urgent > 0 || extraCounts.unread > 0) {
+        extraCounts = { urgent: 0, unread: 0 }
+      }
+      restore()
+      return
+    }
     const urgent = lastCounts.urgent + extraCounts.urgent
     const unread = lastCounts.unread + extraCounts.unread
     const total = lastCounts.total + extraCounts.urgent + extraCounts.unread
-    const unfocused = isUnfocused()
     try {
-      if (unfocused && nav && typeof nav.setAppBadge === 'function' && total > 0) void Promise.resolve(nav.setAppBadge(total)).catch(() => {})
+      if (nav && typeof nav.setAppBadge === 'function' && total > 0) void Promise.resolve(nav.setAppBadge(total)).catch(() => {})
       else if (total <= 0) clearBadge()
     } catch { /* ignore */ }
     try {
       if (!doc) return
       const base = stripPresenceTitlePrefix(String(doc.title || ''))
-      if (unfocused && total > 0) doc.title = titleWithPresenceMarker(base, urgent > 0, unread > 0)
+      if (total > 0) doc.title = titleWithPresenceMarker(base, urgent > 0, unread > 0, total)
       else if (base !== String(doc.title || '')) doc.title = base
     } catch { /* ignore */ }
   }
@@ -4383,6 +4494,15 @@ function createPresenceIndicator(opts) {
     extraCounts = { urgent: Math.max(0, Number(urgent) || 0), unread: Math.max(0, Number(unread) || 0) }
     apply()
   }
+  const setEnabled = (flag) => {
+    if (disposed) return
+    enabled = flag !== false
+    if (!enabled) {
+      restore()
+      return
+    }
+    apply()
+  }
   const onFocusActivity = () => { if (!disposed) apply() }
   try { if (win && typeof win.addEventListener === 'function') { win.addEventListener('focus', onFocusActivity); win.addEventListener('blur', onFocusActivity) } } catch { /* ignore */ }
   try { if (doc && typeof doc.addEventListener === 'function') doc.addEventListener('visibilitychange', onFocusActivity) } catch { /* ignore */ }
@@ -4393,7 +4513,7 @@ function createPresenceIndicator(opts) {
     try { if (doc && typeof doc.removeEventListener === 'function') doc.removeEventListener('visibilitychange', onFocusActivity) } catch { /* ignore */ }
     restore()
   }
-  return { sync, update: sync, setExtraCounts, restore, dispose, isUnfocused }
+  return { sync, update: sync, setExtraCounts, setEnabled, restore, dispose, isUnfocused }
 }
 
 // 主按钮跟随 health 的**第一个动作**（2026-11-30 用户截图发现：绿色"安装时已验证通过"状态下
@@ -5031,7 +5151,7 @@ function writeSettingsTab(tab) {
 }
 
 // 0.7.1: away-from-desk webhook + DSH 0.4 subagent error alert UI constants.
-const WEBHOOK_TEMPLATE_OPTIONS = ['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack']
+const WEBHOOK_TEMPLATE_OPTIONS = ['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack', 'telegram', 'serverchan', 'pushplus', 'gotify']
 const WEBHOOK_TEMPLATE_LABEL_KEYS = {
   generic: 'ui.webhook.tpl.generic',
   bark: 'ui.webhook.tpl.bark',
@@ -5041,9 +5161,13 @@ const WEBHOOK_TEMPLATE_LABEL_KEYS = {
   wecom: 'ui.webhook.tpl.wecom',
   discord: 'ui.webhook.tpl.discord',
   slack: 'ui.webhook.tpl.slack',
+  telegram: 'ui.webhook.tpl.telegram',
+  serverchan: 'ui.webhook.tpl.serverchan',
+  pushplus: 'ui.webhook.tpl.pushplus',
+  gotify: 'ui.webhook.tpl.gotify',
 }
-const WEBHOOK_PAYLOAD_FORMAT_TEMPLATES = ['feishu', 'dingtalk', 'wecom', 'discord', 'slack']
-const WEBHOOK_SECRET_TEMPLATES = ['feishu', 'dingtalk']
+const WEBHOOK_PAYLOAD_FORMAT_TEMPLATES = ['feishu', 'dingtalk', 'wecom', 'discord', 'slack', 'telegram', 'serverchan', 'pushplus', 'gotify']
+const WEBHOOK_SECRET_TEMPLATES = ['feishu', 'dingtalk', 'pushplus', 'gotify']
 const WEBHOOK_PLACEHOLDER_TOKENS = ['title', 'body', 'type', 'session', 'timestamp', 'host', 'event']
 const WEBHOOK_URL_PLACEHOLDERS = {
   generic: 'https://your-server.example/webhook',
@@ -5053,6 +5177,10 @@ const WEBHOOK_URL_PLACEHOLDERS = {
   wecom: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...',
   discord: 'https://discord.com/api/webhooks/...',
   slack: 'https://hooks.slack.com/services/...',
+  telegram: 'https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>',
+  serverchan: 'https://sctapi.ftqq.com/<SendKey>.send',
+  pushplus: 'https://www.pushplus.plus/send',
+  gotify: 'https://gotify.example.com/message',
 }
 const WEBHOOK_TRIGGER_OPTIONS = ['away', 'urgent', 'always']
 const WEBHOOK_TRIGGER_LABEL_KEYS = {
@@ -5108,7 +5236,11 @@ function webhookSupportsSecret(v) {
 }
 function webhookUrlPlaceholder(v) {
   const t = normalizeWebhookTemplate(v)
-  if (t === 'bark') return tUi('ui.webhook.urlPlaceholder.bark')
+  if (t === 'bark' || t === 'telegram' || t === 'serverchan' || t === 'pushplus' || t === 'gotify') {
+    const k = 'ui.webhook.urlPlaceholder.' + t
+    const translated = typeof tUi === 'function' ? tUi(k) : k
+    if (translated && translated !== k) return translated
+  }
   if (t === 'generic') return tUi('ui.webhook.urlPlaceholder')
   return WEBHOOK_URL_PLACEHOLDERS[t] || tUi('ui.webhook.urlPlaceholder')
 }
@@ -5772,7 +5904,7 @@ body[data-ds-dark-theme] .dshnotify-wh-test-btn:hover:not(:disabled),body[data-d
       const idSuffix = surface === 'base' ? '-base' : ''
       const domId = (base) => base + idSuffix
       const HISTORY_INSIGHTS_ROUTE = '/api/dsh-notify/history/insights'
-      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, soundVolume: 100, choices: [], minDurationSec: 0, minDurationSecDraft: null, repeatPendingSec: 0, repeatPendingSecDraft: null, escalatePendingToWebhook: false, notifySubagentErrors: false, digestWindowSec: 0, autoDismissToasts: true, workspaceRules: {}, idleEnabled: false, idleSeconds: 60, idleSecondsDraft: null, quietStart: '', quietEnd: '', quietDays: [], graceSeconds: 6, graceSecondsDraft: null, alwaysNotify: false, clickEnabled: true, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', ttsRate: 1.0, ttsPreviewing: false, ttsPreviewStatus: '', ttsPreviewFailed: false, voices: [], voicesLoadFailed: false, customSounds: {}, historyEnabled: true, historyItems: [], historyInsights: null, historyReadFailed: false, historyLoadError: '', historyRefreshing: false, deletePendingId: '', reportCopyState: '', settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], mutedWorkspaces: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', saveErrorKey: '', configLoadFailed: false, clearPending: false, autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', historySessionFilter: 'all', copiedHistoryKey: '', copiedHistoryFailed: false, pickingAudio: '', sectionOpen: {}, muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, testKind: 'success', previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, snoozeBusy: false, settingsLoadFailure: null, webPermission: null, activeTab: readSettingsTab(), importOpen: false, importText: '', importError: '', importSuccess: '', importing: false, webhookEnabled: false, webhookUrl: '', webhookTemplate: 'generic', webhookTrigger: 'away', webhookPayloadFormat: 'text', webhookQuietPolicy: 'follow-local', webhookKinds: [], webhookUrlVisible: false, hasWebhookSecret: false, webhookSecret: '', webhookSecretDirty: false, webhookSecretVisible: false, webhookSecretWarn: false, webhookHeaderRows: [], webhookTemplateDraft: '', webhookHeadersDirty: false, webhookTemplateDirty: false, webhookStoredHeadersCount: 0, webhookStoredTemplateSet: false, webhookStoredTemplateLength: 0, webhookTestStatus: '', webhookTestFailed: false, webhookTesting: false, webhookTargets: [], webhookTargetsDirty: false, webhookTargetsSaving: false, webhookTargetEditingId: '', webhookTargetTestState: {}, diagOpen: null })
+      const [state, setState] = React.useState({ enabled: true, types: [], typesMode: 'all', sounds: {}, soundVolume: 100, choices: [], minDurationSec: 0, minDurationSecDraft: null, repeatPendingSec: 0, repeatPendingSecDraft: null, escalatePendingToWebhook: false, notifySubagentErrors: false, digestWindowSec: 0, autoDismissToasts: true, tabTitleBadge: true, workspaceRules: {}, idleEnabled: false, idleSeconds: 60, idleSecondsDraft: null, quietStart: '', quietEnd: '', quietDays: [], graceSeconds: 6, graceSecondsDraft: null, alwaysNotify: false, clickEnabled: true, pauseButtons: false, approvalButtons: false, approveEnabled: false, ttsEnabled: false, ttsVoice: '', ttsRate: 1.0, ttsPreviewing: false, ttsPreviewStatus: '', ttsPreviewFailed: false, voices: [], voicesLoadFailed: false, customSounds: {}, historyEnabled: true, historyItems: [], historyInsights: null, historyReadFailed: false, historyLoadError: '', historyRefreshing: false, deletePendingId: '', reportCopyState: '', settingsApplyFailed: false, firstRunWriteFailed: false, mutedSessions: [], mutedWorkspaces: [], respectSystemDnd: false, language: 'auto', uiLocaleVersion: 0, muteExpanded: readMuteExpanded(), fullTitles: {}, renameDraft: null, renameNotice: null, loading: true, saved: false, saveError: '', saveErrorKey: '', configLoadFailed: false, clearPending: false, autoStatus: '', selfCheck: null, inflight: {}, installDismissed: readInstallDismissed(), graceNotice: '', customSoundError: null, historyShown: 20, historyKindFilter: 'all', historyQuery: '', historySessionFilter: 'all', copiedHistoryKey: '', copiedHistoryFailed: false, pickingAudio: '', sectionOpen: {}, muteFilter: '', muteNotice: '', openSelect: null, selectActive: 0, testKind: 'success', previewNote: '', stickyNote: '', timeNotice: '', snoozeUntil: 0, snoozeBusy: false, settingsLoadFailure: null, webPermission: null, activeTab: readSettingsTab(), importOpen: false, importText: '', importError: '', importSuccess: '', importing: false, webhookEnabled: false, webhookUrl: '', webhookTemplate: 'generic', webhookTrigger: 'away', webhookPayloadFormat: 'text', webhookQuietPolicy: 'follow-local', webhookKinds: [], webhookUrlVisible: false, hasWebhookSecret: false, webhookSecret: '', webhookSecretDirty: false, webhookSecretVisible: false, webhookSecretWarn: false, webhookHeaderRows: [], webhookTemplateDraft: '', webhookHeadersDirty: false, webhookTemplateDirty: false, webhookStoredHeadersCount: 0, webhookStoredTemplateSet: false, webhookStoredTemplateLength: 0, webhookTestStatus: '', webhookTestFailed: false, webhookTesting: false, webhookTargets: [], webhookTargetsDirty: false, webhookTargetsSaving: false, webhookTargetEditingId: '', webhookTargetTestState: {}, diagOpen: null })
       // WS-2：从 status 读取 channel/platform；/status 未到前用 hintInitialPlatform() 防错闪，到达后无条件覆盖。
       const statusSnap = state && state.selfCheck && typeof state.selfCheck === 'object' ? state.selfCheck : null
       const initialHint = statusSnap === null ? hintInitialPlatform() : null
@@ -5996,6 +6128,7 @@ body[data-ds-dark-theme] .dshnotify-wh-test-btn:hover:not(:disabled),body[data-d
             notifySubagentErrors: d.notifySubagentErrors === true,
             digestWindowSec: normalizeDigestWindowSec(d.digestWindowSec),
             autoDismissToasts: d.autoDismissToasts !== false,
+            tabTitleBadge: d.tabTitleBadge !== false,
             workspaceRules: normalizeWorkspaceRules(d.workspaceRules),
             alwaysNotify: d.alwaysNotify === true, clickEnabled: d.clickEnabled !== false, pauseButtons: false,
             approvalButtons: d.approvalButtons === true, approveEnabled: d.approveEnabled === true,
@@ -6258,6 +6391,7 @@ body[data-ds-dark-theme] .dshnotify-wh-test-btn:hover:not(:disabled),body[data-d
         notifySubagentErrors: s.notifySubagentErrors === true,
         digestWindowSec: normalizeDigestWindowSec(s.digestWindowSec),
         autoDismissToasts: s.autoDismissToasts !== false,
+        tabTitleBadge: s.tabTitleBadge !== false,
         workspaceRules: normalizeWorkspaceRules(s.workspaceRules),
         quietStart: s.quietStart, quietEnd: s.quietEnd, quietDays: normalizeQuietDays(s.quietDays),
         approvalGraceMs: Math.max(0, Math.min(60000, Math.round(s.graceSeconds) * 1000)),
@@ -6550,12 +6684,15 @@ body[data-ds-dark-theme] .dshnotify-wh-test-btn:hover:not(:disabled),body[data-d
             // 不重查状态行会一直显示「系统免打扰门控：关」。
             // B3：静音起止时间也会改变 Host 的 quietNow，保存 quietStart/quietEnd 后立刻重拉状态行。
             if (keys.includes('enabled') || keys.includes('respectSystemDnd') || keys.includes('language') ||
-              keys.includes('quietStart') || keys.includes('quietEnd') || keys.includes('clickEnabled')) {
+              keys.includes('quietStart') || keys.includes('quietEnd') || keys.includes('clickEnabled') || keys.includes('tabTitleBadge')) {
               void fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } })
                 .then(r => r.ok ? r.json() : null)
                 .then(d => {
                   if (!aliveFlag.current) return
-                  if (d) setState(s => ({ ...s, selfCheck: d }))
+                  if (d) {
+                    try { notifyStatusObserved(d) } catch { /* ignore */ }
+                    setState(s => ({ ...s, selfCheck: d }))
+                  }
                   if (keys.includes('respectSystemDnd')) {
                     const stillOn = !!(stateRef.current && stateRef.current.respectSystemDnd === true)
                     if (!stillOn) {
@@ -6575,7 +6712,7 @@ body[data-ds-dark-theme] .dshnotify-wh-test-btn:hover:not(:disabled),body[data-d
       // 不再每次都做全量序列化）。last === '' 是 409 收敛的强制重排信号，必须绕过指纹短路。
       const autoSaveFields = (s) => [
         s.enabled, s.types, s.typesMode, s.sounds, s.soundVolume, s.idleEnabled, s.idleSeconds, s.quietStart, s.quietEnd, s.quietDays,
-        s.graceSeconds, s.minDurationSec, s.repeatPendingSec, s.escalatePendingToWebhook, s.digestWindowSec, s.autoDismissToasts, s.workspaceRules, s.alwaysNotify, s.clickEnabled, s.approvalButtons, s.approveEnabled, s.ttsEnabled,
+        s.graceSeconds, s.minDurationSec, s.repeatPendingSec, s.escalatePendingToWebhook, s.digestWindowSec, s.autoDismissToasts, s.tabTitleBadge, s.workspaceRules, s.alwaysNotify, s.clickEnabled, s.approvalButtons, s.approveEnabled, s.ttsEnabled,
         s.ttsVoice, s.ttsRate, s.customSounds, s.historyEnabled, s.mutedSessions, s.mutedWorkspaces, s.respectSystemDnd, s.language,
         s.notifySubagentErrors, s.webhookEnabled, s.webhookUrl, s.webhookTemplate, s.webhookTrigger,
         s.webhookPayloadFormat, s.webhookQuietPolicy, s.webhookKinds,
@@ -7190,6 +7327,7 @@ body[data-ds-dark-theme] .dshnotify-wh-test-btn:hover:not(:disabled),body[data-d
                   graceSecondsDraft: null,
                   alwaysNotify: cfg.alwaysNotify === true,
                   clickEnabled: cfg.clickEnabled !== false,
+                  tabTitleBadge: cfg.tabTitleBadge !== false,
                   pauseButtons: false,
                   approvalButtons: cfg.approvalButtons === true,
                   approveEnabled: cfg.approveEnabled === true,
@@ -8989,6 +9127,11 @@ body[data-ds-dark-theme] .dshnotify-wh-test-btn:hover:not(:disabled),body[data-d
         h('div', tabPanelProps('general'),
           cardGroup(tUi('ui.header.basicsGroup'), [
             languageRow,
+            h('div', { className: 'dshnotify-row', 'data-role': 'tab-title-badge-row' },
+              h('div', null,
+                h('div', { className: 'dshnotify-rowtitle' }, tUi('ui.tabTitleBadge.label')),
+                h('div', { className: 'dshnotify-rowdesc' }, tUi('ui.tabTitleBadge.desc'))),
+              toggleSwitch(state.tabTitleBadge !== false, () => setState(s => ({ ...s, tabTitleBadge: !(s.tabTitleBadge !== false), saved: false })), tUi('ui.tabTitleBadge.label'))),
             // 测试入口：发一条示例提醒，并把真实结果（成功 / 失败原因）回显出来
             state.enabled && h('div', { className: 'dshnotify-row' },
               h('div', null,
@@ -9902,10 +10045,18 @@ body[data-ds-dark-theme] .dshnotify-wh-test-btn:hover:not(:disabled),body[data-d
         ctx.effect(() => mountHealthBanner(), 'dsh-notification: health banner')
 
         let presenceIndicatorRef = null
+        let tabTitleBadgeEnabled = true
+        const syncTabTitleBadgeEnabled = (flag) => {
+          const next = flag !== false
+          tabTitleBadgeEnabled = next
+          if (presenceIndicatorRef && typeof presenceIndicatorRef.setEnabled === 'function') {
+            try { presenceIndicatorRef.setEnabled(next) } catch { /* ignore */ }
+          }
+        }
         // P1：标签页标题标记（🔔 待批准/待输入、✅ 未读完成）+ 应用角标。
         // 只读 sessions 摘要计数（认不出形状就不计数）；dispose 必须还原标题并清角标。
         ctx.effect(() => {
-          const indicator = createPresenceIndicator({})
+          const indicator = createPresenceIndicator({ enabled: tabTitleBadgeEnabled })
           presenceIndicatorRef = indicator
           const getSessionStatusSvc = () => {
             try {
@@ -10000,7 +10151,7 @@ body[data-ds-dark-theme] .dshnotify-wh-test-btn:hover:not(:disabled),body[data-d
             } catch { /* ignore */ }
           }
           const markUnfocused = (ev) => {
-            if (!isUnfocused()) return
+            if (!tabTitleBadgeEnabled || !isUnfocused()) return
             if (ev.kind === 'approval' || ev.kind === 'needs-input') urgent += 1
             else unread += 1
             if (presenceIndicatorRef && typeof presenceIndicatorRef.setExtraCounts === 'function') {
@@ -10008,7 +10159,7 @@ body[data-ds-dark-theme] .dshnotify-wh-test-btn:hover:not(:disabled),body[data-d
               return
             }
             try {
-              document.title = titleWithPresenceMarker(document.title, urgent > 0, urgent === 0 && unread > 0)
+              document.title = titleWithPresenceMarker(document.title, urgent > 0, urgent === 0 && unread > 0, urgent + unread)
               markerApplied = true
             } catch { /* ignore */ }
             try {
@@ -10096,7 +10247,13 @@ body[data-ds-dark-theme] .dshnotify-wh-test-btn:hover:not(:disabled),body[data-d
           const onFocusOrVisible = () => {
             if (!isUnfocused()) clearBadgeAndMarker()
           }
-          const onStatusObserved = (d) => activateIfNeeded(d)
+          const onStatusObserved = (d) => {
+            if (d && typeof d.tabTitleBadge === 'boolean') {
+              syncTabTitleBadgeEnabled(d.tabTitleBadge)
+              if (d.tabTitleBadge === false) clearBadgeAndMarker()
+            }
+            activateIfNeeded(d)
+          }
           statusObservedListeners.add(onStatusObserved)
           try {
             window.addEventListener('focus', onFocusOrVisible)
@@ -10115,6 +10272,10 @@ body[data-ds-dark-theme] .dshnotify-wh-test-btn:hover:not(:disabled),body[data-d
                     retryTimer?.unref?.()
                   }
                   return
+                }
+                if (typeof d.tabTitleBadge === 'boolean') {
+                  syncTabTitleBadgeEnabled(d.tabTitleBadge)
+                  if (d.tabTitleBadge === false) clearBadgeAndMarker()
                 }
                 activateIfNeeded(d)
               })
@@ -10367,6 +10528,7 @@ body[data-ds-dark-theme] .dshnotify-wh-test-btn:hover:not(:disabled),body[data-d
                 if (disposed || !d) return
                 if (Number.isFinite(d.idleMs) && d.idleMs >= 1000) idleNotifyMs = d.idleMs
                 idleNotifyEnabled = d.idleEnabled === true
+                if (typeof d.tabTitleBadge === 'boolean') syncTabTitleBadgeEnabled(d.tabTitleBadge)
                 rearmIdleNotify()
               })
               .catch(() => {})

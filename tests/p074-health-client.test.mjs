@@ -178,7 +178,7 @@ test('FIELD_LABELS: covers all configFields keys incl quietStart/quietEnd/minDur
 })
 
 // ── 3. Webhook contract constants: client mirrors server ────────────────────
-test('webhook contract constants: client mirrors server (20 forbidden headers / 7 placeholders / 8 templates / 3 triggers)', () => {
+test('webhook contract constants: client mirrors server (20 forbidden headers / 7 placeholders / 12 templates / 3 triggers)', () => {
   const extractSet = (name) => {
     const re = new RegExp('const ' + name + ' = new Set\\(\\[([\\s\\S]*?)\\]\\)')
     const m = clientSrc.match(re)
@@ -198,11 +198,11 @@ test('webhook contract constants: client mirrors server (20 forbidden headers / 
 
   assert.equal(clientForbidden.length, 20)
   assert.equal(clientPlaceholders.length, 7)
-  assert.equal(clientTemplates.length, 8)
+  assert.equal(clientTemplates.length, 12)
   assert.equal(clientTriggers.length, 3)
 
   assert.equal(WEBHOOK_TEMPLATE_PLACEHOLDERS.length, 7)
-  assert.equal(WEBHOOK_TEMPLATES.length, 8)
+  assert.equal(WEBHOOK_TEMPLATES.length, 12)
   assert.equal(WEBHOOK_TRIGGERS.length, 3)
   assert.equal(FORBIDDEN_WEBHOOK_HEADERS.length, 20)
 

@@ -1,8 +1,12 @@
 // origin: deepseek-v4.1-flash/w073-w2-webhook | 2026-12-27T00:00:00+08:00 | Single-source zero-dep webhook contract: shared templates/limits/SSRF URL, secret, custom header & JSON template validators
 
-export const WEBHOOK_TEMPLATES = Object.freeze(['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack'])
+export const WEBHOOK_TEMPLATES = Object.freeze([
+  'generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack',
+  'telegram', 'serverchan', 'pushplus', 'gotify',
+])
 export const WEBHOOK_TRIGGERS = Object.freeze(['away', 'urgent', 'always'])
 export const WEBHOOK_SIGNING_TEMPLATES = Object.freeze(['dingtalk', 'feishu'])
+export const WEBHOOK_TOKEN_SECRET_TEMPLATES = Object.freeze(['pushplus', 'gotify'])
 export const WEBHOOK_EVENT_KINDS = Object.freeze(['success', 'approval', 'needs-input', 'error', 'idle'])
 export const WEBHOOK_PAYLOAD_FORMATS = Object.freeze(['text', 'card'])
 export const WEBHOOK_QUIET_POLICIES = Object.freeze(['follow-local', 'allow-urgent', 'allow-all', 'block-all'])

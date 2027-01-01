@@ -8,6 +8,7 @@ import {
   WEBHOOK_TEMPLATES,
   WEBHOOK_TRIGGERS,
   WEBHOOK_SIGNING_TEMPLATES,
+  WEBHOOK_TOKEN_SECRET_TEMPLATES,
   MAX_WEBHOOK_URL_LEN,
   MAX_WEBHOOK_SECRET_LEN,
   MAX_WEBHOOK_CUSTOM_HEADERS,
@@ -41,6 +42,7 @@ export {
   WEBHOOK_TEMPLATES,
   WEBHOOK_TRIGGERS,
   WEBHOOK_SIGNING_TEMPLATES,
+  WEBHOOK_TOKEN_SECRET_TEMPLATES,
   WEBHOOK_EVENT_KINDS,
   WEBHOOK_PAYLOAD_FORMATS,
   WEBHOOK_QUIET_POLICIES,
@@ -386,6 +388,116 @@ export function buildWebhookPayload(options = {}) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ text: summaryText }),
+    }
+  }
+
+  if (tpl === 'telegram') {
+    if (format === 'card') {
+      const badge = eventKind === 'error'
+        ? '❌'
+        : eventKind === 'approval'
+          ? '🔔'
+          : eventKind === 'needs-input'
+            ? '❓'
+            : eventKind === 'idle'
+              ? '💤'
+              : eventKind === 'digest'
+                ? '📥'
+                : '✅'
+      const cardText = [`${badge} ${cardDisplayTitle}`, cardDescription, `[${eventKind}]`]
+        .filter(Boolean)
+        .join('\n')
+      return {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          text: cardText,
+          disable_web_page_preview: true,
+        }),
+      }
+    }
+    return {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        text: summaryText || cardDisplayTitle,
+        disable_web_page_preview: true,
+      }),
+    }
+  }
+
+  if (tpl === 'serverchan') {
+    const desp = format === 'card'
+      ? [`**${cardDisplayTitle}**`, cardDescription, `\`${eventKind}\` · ${safeTimestamp}`]
+        .filter(Boolean)
+        .join('\n\n')
+      : (cardDescription || summaryText || safeTitle || 'DSH')
+    return {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: safeTitle || 'DSH Notification',
+        desp,
+      }),
+    }
+  }
+
+  if (tpl === 'pushplus') {
+    const secretCheck = typeof secret === 'string' && secret.length > 0
+      ? validateWebhookSecret(secret)
+      : null
+    const pushplusPayload = {
+      title: safeTitle || 'DSH Notification',
+      content: format === 'card'
+        ? [`### ${cardDisplayTitle}`, cardDescription, `> ${eventKind} · ${safeTimestamp}`]
+          .filter(Boolean)
+          .join('\n\n')
+        : (cardDescription || summaryText || safeTitle || 'DSH'),
+      template: format === 'card' ? 'markdown' : 'txt',
+    }
+    if (secretCheck && secretCheck.ok && secretCheck.secret.length > 0) {
+      pushplusPayload.token = secretCheck.secret
+    }
+    return {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(pushplusPayload),
+    }
+  }
+
+  if (tpl === 'gotify') {
+    const secretCheck = typeof secret === 'string' && secret.length > 0
+      ? validateWebhookSecret(secret)
+      : null
+    const validSecret = (secretCheck && secretCheck.ok && secretCheck.secret.length > 0)
+      ? secretCheck.secret
+      : ''
+    const priority = (eventKind === 'approval' || eventKind === 'error')
+      ? 8
+      : eventKind === 'needs-input'
+        ? 6
+        : 4
+    const gotifyPayload = format === 'card'
+      ? {
+        title: safeTitle || 'DSH Notification',
+        message: [`**${cardDisplayTitle}**`, cardDescription, `\`${eventKind}\` · ${safeTimestamp}`]
+          .filter(Boolean)
+          .join('\n\n'),
+        priority,
+        extras: { 'client::display': { contentType: 'text/markdown' } },
+      }
+      : {
+        title: safeTitle || 'DSH Notification',
+        message: cardDescription || summaryText || safeTitle || 'DSH',
+        priority,
+      }
+    return {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(validSecret ? { 'X-Gotify-Key': validSecret } : {}),
+      },
+      body: JSON.stringify(gotifyPayload),
     }
   }
 
@@ -770,10 +882,11 @@ export async function sendWebhookNotification(options = {}) {
     customTemplateBody = rendered.body
   }
 
-  // Only DingTalk / Feishu validate and use the signing secret. A stale/invalid
-  // secret passed with any other template is ignored (never fails delivery).
+  // Signing templates (DingTalk / Feishu) and token-secret templates (PushPlus / Gotify)
+  // validate and use the optional secret. A stale/invalid secret passed with any other
+  // template is ignored (never fails delivery).
   let safeSecret = ''
-  if (WEBHOOK_SIGNING_TEMPLATES.includes(tpl)) {
+  if (WEBHOOK_SIGNING_TEMPLATES.includes(tpl) || WEBHOOK_TOKEN_SECRET_TEMPLATES.includes(tpl)) {
     const secretCheck = validateWebhookSecret(secret)
     if (!secretCheck.ok) {
       return { ok: false, status: 0, host: check.host, error: 'invalid-secret', timeout: false }
@@ -790,7 +903,7 @@ export async function sendWebhookNotification(options = {}) {
         subtitle,
         body,
         timestamp,
-        secret: tpl === 'feishu' ? safeSecret : '',
+        secret: (tpl === 'feishu' || WEBHOOK_TOKEN_SECRET_TEMPLATES.includes(tpl)) ? safeSecret : '',
         nowMs: signNowMs,
         payloadFormat,
       })

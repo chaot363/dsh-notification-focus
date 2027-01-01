@@ -810,7 +810,7 @@ test('history webhook badges: English locale shows Webhook timeout + English too
 })
 
 // ── 5. Zero native <select>, preserved checkbox count ───────────────────────
-test('no native select/option; checkbox count preserved (14) with and without secret row', async () => {
+test('no native select/option; checkbox count preserved (15) with and without secret row', async () => {
   for (const tpl of ['generic', 'dingtalk']) {
     const m = await mountSettings('panel', {
       config: { rev: 0, webhookTemplate: tpl, webhookUrl: 'https://example.com/hook', webhookEnabled: true },
@@ -820,7 +820,7 @@ test('no native select/option; checkbox count preserved (14) with and without se
       assert.equal(findAll(tree, (h) => h.type === 'select' || h.type === 'option').length, 0,
         tpl + ': 不得渲染原生 select/option')
       const checkboxes = findAll(tree, (h) => h.type === 'input' && h.props && h.props.type === 'checkbox')
-      assert.equal(checkboxes.length, 14, tpl + ': checkbox 数量必须保持 14（实际 ' + checkboxes.length + '）')
+      assert.equal(checkboxes.length, 15, tpl + ': checkbox 数量必须保持 15（实际 ' + checkboxes.length + '）')
     } finally {
       m.root.unmount()
     }

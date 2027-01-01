@@ -136,6 +136,7 @@ export function registerRoutes(deps) {
       webhookTargets: (typeof h.effectiveWebhookTargets === 'function' ? h.effectiveWebhookTargets() : (Array.isArray(h.WEBHOOK_TARGETS) ? h.WEBHOOK_TARGETS : [])).map(redactWebhookTargetForClient),
       digestWindowSec: Number.isFinite(h.DIGEST_WINDOW_SEC) ? h.DIGEST_WINDOW_SEC : 0,
       autoDismissToasts: Boolean(h.AUTO_DISMISS_TOASTS),
+      tabTitleBadge: Boolean(h.TAB_TITLE_BADGE),
       workspaceRules: h.WORKSPACE_RULES && typeof h.WORKSPACE_RULES === 'object' ? { ...h.WORKSPACE_RULES } : {},
       notifySubagentErrors: h.NOTIFY_SUBAGENT_ERRORS,
       // 并发版本号（F15）：client 每次 POST 带回它看到的 rev；不匹配即 409，不让旧视图的差量覆盖新值。
@@ -213,6 +214,9 @@ export function registerRoutes(deps) {
     }
     if (has('autoDismissToasts') && typeof s.autoDismissToasts === 'boolean') {
       h.AUTO_DISMISS_TOASTS = s.autoDismissToasts
+    }
+    if (has('tabTitleBadge') && typeof s.tabTitleBadge === 'boolean') {
+      h.TAB_TITLE_BADGE = s.tabTitleBadge
     }
     // 🔒 安全红线：导入绝不应用 webhookUrl / webhookEnabled / webhookSecret /
     // webhookCustomHeaders / webhookCustomTemplate / webhookTargets / mutedWorkspaces / workspaceRules（parseImportedConfig 已剥离，这里纵深防御）。

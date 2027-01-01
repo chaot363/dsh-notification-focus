@@ -125,6 +125,8 @@ export const DEFAULT_STATE = Object.freeze({
   digestWindowSec: 0,
   // 0.8.0 自动清除已处理/过期通知（布尔，默认 true；非敏感，可导出/导入）。
   autoDismissToasts: true,
+  // 0.7.5+ 标签页标题角标与未读计数（布尔，默认 true；非敏感，可导出/导入）。
+  tabTitleBadge: true,
   // 0.8.0 按工作区规则（规范化路径 -> 'muted'|'urgent-only'|'always-notify'，最多 50 条，含本机路径绝不导出/导入）。
   workspaceRules: Object.freeze({}),
   // 0.7.4 W3：待处理提醒重复推一下（秒，0=关闭；非零钳制 30..1800）、离席首次升级 Webhook、
@@ -401,6 +403,9 @@ export function validateState(state, now = Date.now(), platform = process.platfo
   if (typeof state.autoDismissToasts === 'boolean') {
     out.autoDismissToasts = state.autoDismissToasts
   }
+  if (typeof state.tabTitleBadge === 'boolean') {
+    out.tabTitleBadge = state.tabTitleBadge
+  }
   // 0.8.0 按工作区规则（规范化路径 -> 'muted'|'urgent-only'|'always-notify'，最多 50 条）。
   if (isPlainObject(state.workspaceRules)) {
     const seen = new Set()
@@ -475,6 +480,7 @@ export function mergeDefaults(partial, platform = process.platform) {
       : DEFAULT_STATE.webhookTargets.slice(),
     digestWindowSec: clean.digestWindowSec !== undefined ? clean.digestWindowSec : DEFAULT_STATE.digestWindowSec,
     autoDismissToasts: clean.autoDismissToasts !== undefined ? clean.autoDismissToasts : DEFAULT_STATE.autoDismissToasts,
+    tabTitleBadge: clean.tabTitleBadge !== undefined ? clean.tabTitleBadge : DEFAULT_STATE.tabTitleBadge,
     workspaceRules: clean.workspaceRules !== undefined ? { ...clean.workspaceRules } : { ...DEFAULT_STATE.workspaceRules },
     repeatPendingSec: clean.repeatPendingSec !== undefined ? clean.repeatPendingSec : DEFAULT_STATE.repeatPendingSec,
     escalatePendingToWebhook: clean.escalatePendingToWebhook !== undefined ? clean.escalatePendingToWebhook : DEFAULT_STATE.escalatePendingToWebhook,

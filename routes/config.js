@@ -329,6 +329,9 @@ export function registerConfigRoutes(shared) {
               if (typeof body.autoDismissToasts === 'boolean') {
                 h.AUTO_DISMISS_TOASTS = body.autoDismissToasts
               }
+              if (typeof body.tabTitleBadge === 'boolean') {
+                h.TAB_TITLE_BADGE = body.tabTitleBadge
+              }
               if (Object.prototype.hasOwnProperty.call(body, 'workspaceRules') && typeof h.normalizeWorkspaceRulesMap === 'function') {
                 const rules = h.normalizeWorkspaceRulesMap(body.workspaceRules, h.runtimePlatform)
                 if (rules !== null) h.WORKSPACE_RULES = rules
@@ -456,6 +459,7 @@ export function registerConfigRoutes(shared) {
           quietDays: Array.isArray(h.QUIET_DAYS) ? [...h.QUIET_DAYS] : [],
           digestWindowSec: Number.isFinite(h.DIGEST_WINDOW_SEC) ? h.DIGEST_WINDOW_SEC : 0,
           autoDismissToasts: Boolean(h.AUTO_DISMISS_TOASTS),
+          tabTitleBadge: Boolean(h.TAB_TITLE_BADGE),
           webhookTargets: Array.isArray(h.WEBHOOK_TARGETS) ? h.WEBHOOK_TARGETS : [],
           workspaceRules: h.WORKSPACE_RULES && typeof h.WORKSPACE_RULES === 'object' ? { ...h.WORKSPACE_RULES } : {},
           notifySubagentErrors: h.NOTIFY_SUBAGENT_ERRORS,

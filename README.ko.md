@@ -9,9 +9,11 @@
 [![tests](https://github.com/chaot363/dsh-notification-focus/actions/workflows/ci.yml/badge.svg)](https://github.com/chaot363/dsh-notification-focus/actions/workflows/ci.yml)
 ![6 Languages](https://img.shields.io/badge/6%20Languages-EN%20%7C%20%E7%AE%80%E4%B8%AD%20%7C%20%E7%B9%81%E4%B8%AD%20%7C%20%E6%97%A5%E6%9C%AC%E8%AA%9E%20%7C%20%E9%9F%A9%EA%B5%AD%EC%96%B4%20%7C%20%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-4B5563)
 
-**DeepSeek Harness를 위한 집중 인식 알림 — 화면을 보고 있을 때는 조용히, 자리를 떠나면 바로 알려줍니다: Windows는 네이티브 WinRT toast, macOS와 Linux는 네이티브 알림, DSH Web / 헤드리스 / 원격 세션은 표준 브라우저 알림으로 폴백합니다.**
+**DSH Desktop과 DSH Web 모두에서 동작하는 집중 인식 알림 — 화면을 보고 있을 때는 조용히, 다른 창으로 전환하면 즉시 알려 승인 요청·질문·작업 완료를 놓치지 않습니다.**
+- **데스크톱 & 웹 통합 지원:** Windows 네이티브 WinRT toast, macOS(`terminal-notifier` / `osascript`) 및 Linux Freedesktop D-Bus 네이티브 알림과 더불어, DSH Web 브라우저 알림 및 켜고 끌 수 있는 **`🔔 / ✅ (N)` 탭 제목·App Badge**를 제공합니다.
+- **실전 워크플로 중심:** 실시간 TTS 음성 안내(`0.5×–2.0×`), 집중 인식 조용한 시간, **12개 템플릿 메타데이터 전용 자리 비움 Webhook**(`Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`, `Telegram`, `ServerChan`, `PushPlus`, `Gotify`), **Windows / Linux 선택형 알림 내 승인**(macOS는 네이티브 알림 + TTS + Webhook 제공).
 
-> **모든 데스크톱에서 네이티브로 전달하며 범용 폴백을 함께 제공합니다:** Windows 10/11은 네이티브 WinRT toast, macOS는 `terminal-notifier` / `osascript` 폴백(`afplay`, `say`, `choose file`, 집중 모드 DND), Linux는 네이티브 Freedesktop D-Bus 알림(PipeWire/PulseAudio, `spd-say` / `espeak-ng`, `zenity` / `kdialog`, GNOME / dunst / KDE DND), DSH Web·헤드리스·원격 세션은 표준 브라우저 `Notification` API로 폴백합니다. **DSH Desktop 0.3 / 0.4** (`engines.dsh >=0.3.0-rc.1`)와 호환되며 관리자 권한이 필요 없고 선택형 자리 비움 메타데이터 Webhook을 지원합니다. **기본적으로 외부 네트워크 호출은 0회이며, Webhook을 명시적으로 켜고 설정했을 때만 외부 HTTPS 요청이 발생합니다** (기본 OFF).
+> **기본 외부 네트워크 호출 0회 & 관리자 권한 불필요:** **DSH Desktop 0.3 / 0.4**(`engines.dsh >=0.3.0-rc.1`) 및 **DSH Web**과 호환되며, 외부 HTTPS 요청은 자리 비움 Webhook을 명시적으로 켜고 설정한 경우에만 발생합니다(기본 OFF).
 
 [English](https://github.com/chaot363/dsh-notification-focus/blob/main/README.md#english) | [简体中文](https://github.com/chaot363/dsh-notification-focus/blob/main/README.md#简体中文) | [繁體中文](./README.zh-TW.md) | [日本語](./README.ja.md) | [한국어](#한국어) | [Русский](./README.ru.md)
 
@@ -88,7 +90,7 @@ DSH Desktop을 위한 크로스 플랫폼 집중 인식 알림입니다. 언제 
 
 - 관리자 권한이 필요 없고, **기본적으로 외부 네트워크 호출은 0회이며 Webhook을 명시적으로 켜고 설정했을 때만 외부 HTTPS 요청이 발생합니다**, npm 런타임 의존성도 0개입니다. DSH 알림 ID가 이미 있으면 재사용하고, 플러그인이 직접 등록해야 할 때는 `HKCU`에만 씁니다(시작 메뉴 바로가기 및 설치 표식 포함). `DSH_NOTIFICATION_NO_AUTOREG=1`로 자동 등록을 끌 수 있습니다.
 - Windows 전역 알림 스위치가 꺼져 있으면, 한 번도 성공적으로 전달된 적이 없고 자동 수리도 하지 않은 첫 설치 때만 한 번 켭니다. 이후에는 설정 화면의 버튼으로만 가능합니다.
-- 기본적으로 유일한 `fetch` 대상은 DSH 자체 로컬 플러그인 라우트(동일 출처)입니다. 유일한 명시적 선택 예외는 **자리 비움 메타데이터 Webhook**(기본 OFF)으로, 8개 템플릿(`Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`), 3개 트리거(`away`, `urgent`, `always`), 단일 소스 공개 HTTPS + SSRF 계약(`webhook-contract.js`, `redirect: 'error'`), 유한 재시도/백오프(`Retry-After` 존중), **`dropped`** 관측성(큐 가득 참/정리를 기록과 원격 측정에 기록), 선택형 안전 사용자 지정 헤더(최대 8개, 금지/홉바이홉 이름 거부)와 `generic` 템플릿 전용 사용자 지정 JSON 템플릿, 비민감 원격 측정 카운터, URL 입력 마스킹, **Webhook 테스트** 버튼을 제공합니다. 외부 Webhook은 **정리된 구조 메타데이터**(이벤트 유형, 세션 제목, 턴 소요 시간/도구 횟수, 타임스탬프)만 전송하며 **AI 답변 텍스트, 채팅 내용, 승인 명령 미리보기, 원시 오류 메시지는 절대 보내지 않습니다**. 일반적인 토큰/시크릿 패턴은 전송 전에 `***`로 자동 마스킹됩니다. 일반 텍스트/리치 카드 페이로드(카드는 Feishu / DingTalk / WeCom / Discord / Slack용이며 메타데이터만 포함), 이벤트 유형별 필터(`success` / `approval` / `needs-input` / `error` / `idle`), 독립적인 음소거 시간대 정책(`follow-local` / `allow-urgent` / `allow-all` / `block-all`)을 지원합니다. 5개 Webhook 민감/사용자 지정 필드 모두 —— **`webhookUrl`, `webhookEnabled`, `webhookSecret`, `webhookCustomHeaders`, `webhookCustomTemplate`**(주소, 스위치, 서명 시크릿, 사용자 지정 헤더, 사용자 지정 JSON 템플릿) —— 가 **설정 백업/내보내기/가져오기와 진단 보고서**에서 자동으로 제거됩니다.
+- 기본적으로 유일한 `fetch` 대상은 DSH 자체 로컬 플러그인 라우트(동일 출처)입니다. 유일한 명시적 선택 예외는 **자리 비움 메타데이터 Webhook**(기본 OFF)으로, 12개 템플릿(`Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`, `Telegram`, `ServerChan`, `PushPlus`, `Gotify`), 3개 트리거(`away`, `urgent`, `always`), 단일 소스 공개 HTTPS + SSRF 계약(`webhook-contract.js`, `redirect: 'error'`), 유한 재시도/백오프(`Retry-After` 존중), **`dropped`** 관측성(큐 가득 참/정리를 기록과 원격 측정에 기록), 선택형 안전 사용자 지정 헤더(최대 8개, 금지/홉바이홉 이름 거부)와 `generic` 템플릿 전용 사용자 지정 JSON 템플릿, 비민감 원격 측정 카운터, URL 입력 마스킹, **Webhook 테스트** 버튼을 제공합니다. 외부 Webhook은 **정리된 구조 메타데이터**(이벤트 유형, 세션 제목, 턴 소요 시간/도구 횟수, 타임스탬프)만 전송하며 **AI 답변 텍스트, 채팅 내용, 승인 명령 미리보기, 원시 오류 메시지는 절대 보내지 않습니다**. 일반적인 토큰/시크릿 패턴은 전송 전에 `***`로 자동 마스킹됩니다. 일반 텍스트/리치 카드 페이로드(카드는 Feishu / DingTalk / WeCom / Discord / Slack용이며 메타데이터만 포함), 이벤트 유형별 필터(`success` / `approval` / `needs-input` / `error` / `idle`), 독립적인 음소거 시간대 정책(`follow-local` / `allow-urgent` / `allow-all` / `block-all`)을 지원합니다. 5개 Webhook 민감/사용자 지정 필드 모두 —— **`webhookUrl`, `webhookEnabled`, `webhookSecret`, `webhookCustomHeaders`, `webhookCustomTemplate`**(주소, 스위치, 서명 시크릿, 사용자 지정 헤더, 사용자 지정 JSON 템플릿) —— 가 **설정 백업/내보내기/가져오기와 진단 보고서**에서 자동으로 제거됩니다.
 - 설정과 설치 표식은 플랫폼 상태 폴더(Windows `%LOCALAPPDATA%\dsh-notification`, macOS `~/Library/Application Support/dsh-notification`, Linux `${XDG_CONFIG_HOME:-~/.config}/dsh-notification`)에 저장되며, 기록은 Windows에서는 같은 폴더, macOS/Linux에서는 `$XDG_DATA_HOME/dsh-notification/`(기본 `~/.local/share/dsh-notification/`)에 저장됩니다. 전달 스크립트와 로그는 임시 폴더로 제한됩니다. Windows 레지스트리 쓰기는 `HKCU`만이며 macOS와 Linux는 레지스트리를 쓰지 않습니다.
 - 설정 화면의 원클릭 상태 확인, `#3`/`#4`용 **안내형 문제 해결 카드**와 원클릭 **무해화 진단 보고서 복사** 버튼(Windows/POSIX 개인 경로 `/Users/<name>`·`/home/<name>`, `errorTail`, 알림 본문, 세션 id, 모든 Webhook 자격 증명/헤더/템플릿 제거), 수동 수집용 `diagnose.ps1` 동봉.
 
@@ -105,9 +107,9 @@ DSH Desktop을 위한 크로스 플랫폼 집중 인식 알림입니다. 언제 
 - **Linux TTS 및 네이티브 선택기:** `spd-say` / `espeak-ng` / `espeak` 음성과 `zenity` / `kdialog` 오디오 선택기를 Freedesktop D-Bus 전달, fail-open DND와 함께 제공합니다.
 - **명시적 전달 채널:** `DSH_NOTIFICATION_CHANNEL`을 `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`으로 지정할 수 있습니다(아래 환경 변수 레퍼런스 참조).
 
-**0.7.4 하이라이트**
+**0.7.5 하이라이트**
 
-- **멀티 Webhook 라우팅(최대 4개 대상):** 독립적인 메타데이터 전용 HTTPS 대상(`webhookTargets`)을 최대 4개까지 구성할 수 있으며, 대상별 템플릿·트리거·이벤트 필터·조용한 시간 정책·리치 카드·쓰기 전용 HMAC-SHA256 서명 시크릿·사용자 지정 헤더를 지원합니다(백업과 진단에서 엄격히 제거되며 원본 대화·명령 텍스트는 전송하지 않습니다).
+- **멀티 Webhook 라우팅(최대 4개 대상, 12개 템플릿):** 독립적인 메타데이터 전용 HTTPS 대상(`webhookTargets`)을 최대 4개까지 12개 템플릿(`Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`, `Telegram`, `ServerChan`, `PushPlus`, `Gotify`)으로 구성할 수 있으며, 대상별 템플릿·트리거·이벤트 필터·조용한 시간 정책·리치 카드·쓰기 전용 HMAC-SHA256 서명 시크릿·사용자 지정 헤더를 지원합니다(백업과 진단에서 엄격히 제거되며 원본 대화·명령 텍스트는 전송하지 않습니다).
 - **버스트 요약 병합(`digestWindowSec`):** 선택형 `0`(끄기) 또는 `5..60`초 창으로 짧은 시간에 몰리는 완료·오류·유휴 알림을 하나로 묶어 전달하되, 승인(`approval`)과 입력 대기(`needs-input`)는 항상 즉시 우회하여 지연시키지 않습니다.
 - **Windows / Linux 자동 알림 정리(`autoDismissToasts`):** 승인이 처리되거나 세션으로 포커스가 돌아오면 오래된 데스크톱 알림을 자동으로 지웁니다(Windows 순수 ASCII `dismiss-toast.ps1`, Linux D-Bus `CloseNotification`; macOS는 네이티브 알림 + TTS + Webhook을 제공하며 알림 내 승인 버튼 및 자동 정리는 지원하지 않습니다).
 - **로컬 7일 인사이트, 무해화 Markdown 내보내기 및 워크스페이스 우선순위 규칙:** 로컬 기록 기반 7일 KPI 스트립(`GET /history/insights?days=7`, 승인 응답 시간 중앙값 포함, 외부 텔레메트리 없음), 무해화 Markdown 내보내기(`GET /history/export?format=md`), 워크스페이스별 `muted` / `urgent-only` / `always-notify` 규칙(`workspaceRules`, 로컬 전용), 모듈형 `src/client/**` 번들러 및 5모듈 `routes/*.js` 아키텍처.
@@ -152,7 +154,7 @@ DSH Desktop을 위한 크로스 플랫폼 집중 인식 알림입니다. 언제 
 **CLI 빠른 설치:**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.4
+dsh.cmd plugin add dsh-notification-focus@0.7.5
 ```
 
 **또는 DSH UI에서 설치:**
@@ -160,7 +162,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.4
 1. DSH에서 **플러그인 → 플러그인 추가**를 열고 다음을 입력합니다:
 
 ```
-dsh-notification-focus@0.7.4
+dsh-notification-focus@0.7.5
 ```
 
 > 버전을 반드시 고정하세요. DSH에 포함된 pnpm은 출시 후 최소 24시간의 유예 기간을 두므로, 방금 업데이트한 뒤 패키지 이름만 적으면 이전 버전이 설치될 수 있습니다. 설치 후 플러그인 페이지에서 버전을 확인하세요.
@@ -182,7 +184,7 @@ dsh-notification-focus@0.7.4
 | **집중 인식 및 시스템 방해 금지** | 예 — 활성 세션을 보고 있으면 억제. Windows 집중 지원, macOS Focus, Linux DND 시 음성·사용자 지정 소리 음소거 가능(승인 제외). 모든 DND 프로브는 fail-open | 앱 내 존재 인식만. 네이티브 toast/DND 오디오 제어 없음 | 드묾. 브라우저 권한과 OS 설정에 의존 |
 | **인자에 묶인 승인 동작** | 예(선택) — 실제 도구 호출 및 인자에 묶인 120초 이하 1회용 토큰. `ctx.approval.decide/request` 미호출 | 앱 내 카드가 공식 경로. Windows 알림 기록에 토큰을 노출하지 않음 | DSH 승인 파이프라인에 직접 연결 불가 |
 | **TTS + 사용자 지정 소리 + 6개 UI 언어** | 예 — Windows 기본 8음 + 무음, **8개 로컬 오디오 형식**(`.wav`, `.mp3`, `.m4a`, `.wma`, `.aac`, `.flac`, `.ogg`, `.opus`, ≤ 25 MB; Windows에서 `.ogg`/`.opus` 재생은 설치된 시스템 코덱에 따라 달라짐), 음성 선택과 속도 `ttsRate` 0.5×–2.0×(Windows SAPI / macOS `say` / Linux `spd-say` 또는 `espeak-ng`), 6개 언어 | toast용 TTS/사용자 지정 소리/다국어 팩 없음 | 플러그인마다 다름. 대개 브라우저 오디오만 |
-| **기본 외부 네트워크 없음** | 기본은 예 — Webhook을 명시적으로 켜고 설정했을 때만 외부 HTTPS 요청이 발생합니다. 선택형 '자리 비움 메타데이터 Webhook'은 기본 OFF(8개 템플릿, 단일 소스 공개 HTTPS + SSRF 계약, 유한 재시도, 원본 대화/모델 텍스트 전송 안 함). `HKCU`에만 기록, 관리자 권한 불필요 | 예(로컬 데스크톱) | 전달에 중계/푸시 서비스가 필요한 경우가 많음 |
+| **기본 외부 네트워크 없음** | 기본은 예 — Webhook을 명시적으로 켜고 설정했을 때만 외부 HTTPS 요청이 발생합니다. 선택형 '자리 비움 메타데이터 Webhook'은 기본 OFF(12개 템플릿, 단일 소스 공개 HTTPS + SSRF 계약, 유한 재시도, 원본 대화/모델 텍스트 전송 안 함). `HKCU`에만 기록, 관리자 권한 불필요 | 예(로컬 데스크톱) | 전달에 중계/푸시 서비스가 필요한 경우가 많음 |
 | **정직한 트레이드오프** | Windows 10/11은 WinRT 구현 플래그십(클릭 이동 지원). macOS는 `terminal-notifier` / `osascript`와 `afplay` / `say` 기반 네이티브 구현(내장 `osascript`는 클릭 이동 미지원, `terminal-notifier`가 클릭 포커스 추가), Linux는 Freedesktop 알림과 선택형 D-Bus 승인 동작. DSH Web과 헤드리스 환경은 브라우저 Notification API로 폴백. DSH Desktop 0.3 / 0.4(`>=0.3.0-rc.1`) 지원; 선택형 자리 비움 메타데이터 Webhook(기본 OFF); Wayland 포커스 가져오기는 컴포지터 정책에 의존 | 네이티브 Windows toast 스타일이나 오디오 제어 없음 | 브라우저에서 크로스 플랫폼이지만 OS 연동 및 개인정보 경계가 약함 |
 
 ### DSH Desktop 버전 호환성
@@ -205,7 +207,7 @@ dsh-notification-focus@0.7.4
 | 유휴 알림 | ON/OFF 및 대기 시간(1–86400초) |
 | 시간 | 요일별 음소거 시간대(`quietDays`, 자정 걸침 지원); 설정 내 **빠른 스누즈**(`15m/30m/1h/2h`); 보류 중 반복 알림(`repeatPendingSec`, 최대 3회); 최소 턴 시간 필터(`minDurationSec`, 빠른 선택 `0s / 10s / 30s`, 완료 알림 전용) |
 | 하위 에이전트 오류 알림 | 선택형 DSH 0.4+ 하위 에이전트 오류 알림(정상 완료 시 조용) |
-| 자리 비움 Webhook | 기본 OFF; 메타데이터만; 8개 템플릿; 3개 트리거(`away` / `urgent` / `always`); 단일 소스 공개 HTTPS + DNS 검증 SSRF 계약(`redirect: 'error'`); 유한 재시도/백오프와 `dropped` 관측성; 선택형 안전 사용자 지정 헤더(최대 8개)와 `generic` 전용 사용자 지정 JSON 템플릿 실시간 미리보기; 설정 내 실시간 비민감 원격 측정 스트립(`Sent/Failed/Dropped/Retries`); 쓰기 전용 서명 시크릿(`hasWebhookSecret`); URL 마스킹; **Webhook 테스트**; 일반 텍스트/리치 카드 페이로드(Feishu / DingTalk / WeCom / Discord / Slack용, 메타데이터만), 이벤트 유형별 필터(`success` / `approval` / `needs-input` / `error` / `idle`), 독립적인 음소거 시간대 정책(`follow-local` / `allow-urgent` / `allow-all` / `block-all`); 정리된 구조 메타데이터(이벤트 유형, 세션 제목, 소요 시간/도구 요약, 타임스탬프)만 전송하며 AI 답변 텍스트, 채팅 내용, 승인 명령 미리보기, 원시 오류 메시지는 절대 보내지 않음; 토큰/시크릿 패턴은 `***`로 마스킹; 주소, 서명 시크릿, 사용자 지정 헤더, 사용자 지정 템플릿은 설정 내보내기와 진단 보고서에서 제외 |
+| 자리 비움 Webhook | 기본 OFF; 메타데이터만; 12개 템플릿(`Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`, `Telegram`, `ServerChan`, `PushPlus`, `Gotify`); 3개 트리거(`away` / `urgent` / `always`); 단일 소스 공개 HTTPS + DNS 검증 SSRF 계약(`redirect: 'error'`); 유한 재시도/백오프와 `dropped` 관측성; 선택형 안전 사용자 지정 헤더(최대 8개)와 `generic` 전용 사용자 지정 JSON 템플릿 실시간 미리보기; 설정 내 실시간 비민감 원격 측정 스트립(`Sent/Failed/Dropped/Retries`); 쓰기 전용 서명 시크릿(`hasWebhookSecret`); URL 마스킹; **Webhook 테스트**; 일반 텍스트/리치 카드 페이로드(Feishu / DingTalk / WeCom / Discord / Slack용, 메타데이터만), 이벤트 유형별 필터(`success` / `approval` / `needs-input` / `error` / `idle`), 독립적인 음소거 시간대 정책(`follow-local` / `allow-urgent` / `allow-all` / `block-all`); 정리된 구조 메타데이터(이벤트 유형, 세션 제목, 소요 시간/도구 요약, 타임스탬프)만 전송하며 AI 답변 텍스트, 채팅 내용, 승인 명령 미리보기, 원시 오류 메시지는 절대 보내지 않음; 토큰/시크릿 패턴은 `***`로 마스킹; 주소, 서명 시크릿, 사용자 지정 헤더, 사용자 지정 템플릿은 설정 내보내기와 진단 보고서에서 제외 |
 | 설정 및 백업 | 휴대용 JSON 설정 내보내기 및 가져오기(변동성 스누즈 상태, `mutedWorkspaces`, 5개 Webhook 민감/사용자 지정 필드 모두 제거: `webhookUrl`, `webhookEnabled`, `webhookSecret`, `webhookCustomHeaders`, `webhookCustomTemplate`) |
 | 음성 및 소리 | TTS ON/OFF, 음성 선택(`speak.ps1` / `say` / `spd-say` / `espeak-ng`), 속도 `ttsRate` **0.5×–2.0×**, 실시간 TTS 음성·속도 미리듣기, 사용자 지정 오디오 선택(`Browse…` / `choose file` / `zenity` / `kdialog`) 8개 형식, 볼륨 슬라이더 `0–100%` + 즉시 미리듣기, 시스템 DND 시 음성/사용자 지정 소리 음소거 |
 | macOS 사운드 | 14개 macOS 네이티브 시스템 사운드, `say -v` 음성, 즉시 미리듣기 |
@@ -220,7 +222,7 @@ dsh-notification-focus@0.7.4
 - 알림 문구, 세션 이름, 명령 미리보기는 OS 알림 센터(Windows 알림 센터, macOS 알림 센터 또는 Linux Freedesktop 데몬)를 거쳐 시스템 설정에 따라 보관됩니다. 플러그인 자체 기록에는 요약만 저장되며(200건 / 7일) 언제든 지울 수 있습니다.
 - 「한 번만 승인」 토큰은 Windows 알림 기록에 함께 보관되므로, 같은 계정의 동일 권한 프로세스가 120초 안에 읽어 재사용할 수 있습니다. 그래서 기본적으로 꺼져 있으며, 중요한 승인은 DSH 카드에서 확인하는 것이 좋습니다.
 - DSH ID를 재사용하므로 알림은 **DeepSeek Harness** 이름으로 전송되며, DSH 자체 알림과 시스템 한도 및 「모두 지우기」를 공유합니다. 다른 앱의 ID를 빌리지 않습니다.
-- 진단 내보내기와 안내형 문제 해결 카드의 원클릭 **무해화 진단 보고서 복사**에는 알림 상태, 프로브 결과, 최근 오류만 포함되며 알림 본문, 세션 id, 네트워크 요청은 포함되지 않습니다. Windows/POSIX 사용자 경로(`/Users/<name>`, `/home/<name>`)와 `errorTail`은 무해화되고, 5개 Webhook 민감/사용자 지정 필드(`webhookUrl`, `webhookEnabled`, `webhookSecret`, `webhookCustomHeaders`, `webhookCustomTemplate`)는 진단과 설정 백업/내보내기/가져오기에서 자동 제거됩니다(보고서에는 `signed=yes`, `customHeaders=N`, `customTemplate=yes` 같은 비민감 플래그만 표시). **기본적으로 외부 네트워크 호출은 없으며, Webhook을 명시적으로 켜고 설정했을 때만 외부 HTTPS 요청이 발생합니다.** 선택형 자리 비움 Webhook을 명시적으로 켜더라도(8개 템플릿, 3개 트리거, 단일 소스 공개 HTTPS + SSRF 계약, 유한 재시도/백오프, 메타데이터만 담긴 일반 텍스트/리치 카드, 이벤트 유형별 필터, 독립적인 음소거 시간대 정책) **정리된 구조 메타데이터**(이벤트 유형, 세션 제목, 턴 소요 시간/도구 횟수, 타임스탬프)만 전송되며 **AI 답변 텍스트, 채팅 내용, 승인 명령 미리보기, 원시 오류 세부 정보는 절대 전송하지 않습니다**. 일반적인 토큰/시크릿 패턴은 전송 전에 `***`로 자동 마스킹되고, Webhook 주소, 서명 시크릿, 사용자 지정 헤더, 사용자 지정 JSON 템플릿은 설정 내보내기와 진단 번들에서 제외됩니다.
+- 진단 내보내기와 안내형 문제 해결 카드의 원클릭 **무해화 진단 보고서 복사**에는 알림 상태, 프로브 결과, 최근 오류만 포함되며 알림 본문, 세션 id, 네트워크 요청은 포함되지 않습니다. Windows/POSIX 사용자 경로(`/Users/<name>`, `/home/<name>`)와 `errorTail`은 무해화되고, 5개 Webhook 민감/사용자 지정 필드(`webhookUrl`, `webhookEnabled`, `webhookSecret`, `webhookCustomHeaders`, `webhookCustomTemplate`)는 진단과 설정 백업/내보내기/가져오기에서 자동 제거됩니다(보고서에는 `signed=yes`, `customHeaders=N`, `customTemplate=yes` 같은 비민감 플래그만 표시). **기본적으로 외부 네트워크 호출은 없으며, Webhook을 명시적으로 켜고 설정했을 때만 외부 HTTPS 요청이 발생합니다.** 선택형 자리 비움 Webhook을 명시적으로 켜더라도(12개 템플릿: `Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`, `Telegram`, `ServerChan`, `PushPlus`, `Gotify`, 3개 트리거, 단일 소스 공개 HTTPS + SSRF 계약, 유한 재시도/백오프, 메타데이터만 담긴 일반 텍스트/리치 카드, 이벤트 유형별 필터, 독립적인 음소거 시간대 정책) **정리된 구조 메타데이터**(이벤트 유형, 세션 제목, 턴 소요 시간/도구 횟수, 타임스탬프)만 전송되며 **AI 답변 텍스트, 채팅 내용, 승인 명령 미리보기, 원시 오류 세부 정보는 절대 전송하지 않습니다**. 일반적인 토큰/시크릿 패턴은 전송 전에 `***`로 자동 마스킹되고, Webhook 주소, 서명 시크릿, 사용자 지정 헤더, 사용자 지정 JSON 템플릿은 설정 내보내기와 진단 번들에서 제외됩니다.
 
 ### 플랫폼별 알려진 제한 및 FAQ
 

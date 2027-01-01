@@ -52,7 +52,7 @@ function assertAsciiHeaders(headers) {
 test('constants are frozen and exact', () => {
   assert.ok(Object.isFrozen(WEBHOOK_TEMPLATES))
   assert.ok(Object.isFrozen(WEBHOOK_TRIGGERS))
-  assert.deepEqual([...WEBHOOK_TEMPLATES], ['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack'])
+  assert.deepEqual([...WEBHOOK_TEMPLATES], ['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack', 'telegram', 'serverchan', 'pushplus', 'gotify'])
   assert.deepEqual([...WEBHOOK_TRIGGERS], ['away', 'urgent', 'always'])
   assert.equal(MAX_WEBHOOK_URL_LEN, 2048)
 })

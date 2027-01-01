@@ -55,6 +55,6 @@ body:
     attributes:
       label: Plugin, DSH and OS versions / 插件、DSH 与操作系统版本
       description: Optional, helps gauge compatibility.
-      placeholder: "dsh-notification-focus@0.7.4 / DSH 0.4.0 / Windows 11, macOS 15.2 or Ubuntu 24.04"
+      placeholder: "dsh-notification-focus@0.7.5 / DSH 0.4.0 / Windows 11, macOS 15.2 or Ubuntu 24.04"
     validations:
       required: false

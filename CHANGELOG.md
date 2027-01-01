@@ -6,6 +6,16 @@ Requires **DSH Desktop `>=0.3.0-rc.1`** from `0.6.2` onwards (compatible with **
 
 ## [Unreleased]
 
+## [0.7.5] - 2027-01-02
+
+### Added
+- **4 new away metadata-only Webhook templates (12 templates total):** added **Telegram**, **ServerChan / Server酱**, **PushPlus**, and **Gotify** alongside the existing 8 templates (`Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`), with optional write-only token support (`PushPlus` body token / `Gotify` `X-Gotify-Key` header), urgency-mapped priority, rich/markdown card formatting, and full URL/secret redaction plus DNS-checked SSRF protection.
+- **Upgraded Desktop & Web Tab Title Badge (`tabTitleBadge`, default `true`):** added a dedicated General tab switch, counted pending/completion indicator `🔔 (N)` / `✅ (N)` (`99+` cap), exact preservation of original leading title whitespace, and immediate clear on focus/return or disable.
+
+### Changed
+- **Full 6-language UI & README parity:** synchronized all 6 locales (`en`, `zh`, `zh-Hant`, `ja`, `ko`, `ru`) at **Host 306 / Client 627 keys × 6 locales**, expanded bilingual npm SEO keywords (54 terms), and refreshed benefit-first marketplace copy (`docs/MARKETPLACE-LISTING-0.7.5.yml`) and 10 Showcase PNGs emphasizing Desktop & Web coverage.
+- **Platform capability clarity:** in-toast approval actions and auto-dismiss remain opt-in for Windows and Linux only; macOS continues to use native notifications + TTS + Webhook.
+
 ## [0.7.4] - 2026-12-31
 
 ### Added
@@ -197,7 +207,8 @@ Requires **DSH Desktop `>=0.3.0-rc.1`** from `0.6.2` onwards (compatible with **
 ### Fixed
 - Health probe accuracy and consolidated notification-enum handling; uninstall order and permissions documentation aligned with actual behaviour.
 
-[Unreleased]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.4...HEAD
+[Unreleased]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.5...HEAD
+[0.7.5]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.1...v0.7.2

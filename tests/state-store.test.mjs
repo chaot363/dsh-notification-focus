@@ -654,7 +654,7 @@ test('SECURITY: all 5 sensitive webhook keys are STRICTLY stripped from exportCo
 test('state-store re-exports WEBHOOK_TEMPLATES / WEBHOOK_TRIGGERS / validWebhookUrl aligned with webhook-contract', () => {
   assert.equal(WEBHOOK_TEMPLATES, contract.WEBHOOK_TEMPLATES)
   assert.equal(WEBHOOK_TRIGGERS, contract.WEBHOOK_TRIGGERS)
-  assert.deepEqual([...WEBHOOK_TEMPLATES], ['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack'])
+  assert.deepEqual([...WEBHOOK_TEMPLATES], ['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack', 'telegram', 'serverchan', 'pushplus', 'gotify'])
   assert.deepEqual([...WEBHOOK_TRIGGERS], ['away', 'urgent', 'always'])
 
   const good = [

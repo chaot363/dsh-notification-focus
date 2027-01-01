@@ -29,7 +29,7 @@ test('contract constants are frozen and exact', () => {
   assert.equal(Object.isFrozen(FORBIDDEN_WEBHOOK_HEADERS), true)
   assert.equal(Object.isFrozen(WEBHOOK_TEMPLATE_PLACEHOLDERS), true)
 
-  assert.deepEqual([...WEBHOOK_TEMPLATES], ['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack'])
+  assert.deepEqual([...WEBHOOK_TEMPLATES], ['generic', 'bark', 'ntfy', 'feishu', 'dingtalk', 'wecom', 'discord', 'slack', 'telegram', 'serverchan', 'pushplus', 'gotify'])
   assert.deepEqual([...WEBHOOK_TRIGGERS], ['away', 'urgent', 'always'])
   assert.deepEqual([...WEBHOOK_SIGNING_TEMPLATES], ['dingtalk', 'feishu'])
   assert.deepEqual([...WEBHOOK_TEMPLATE_PLACEHOLDERS], ['title', 'body', 'type', 'session', 'timestamp', 'host', 'event'])
