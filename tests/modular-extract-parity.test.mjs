@@ -264,7 +264,7 @@ test('package.json 与 package.publish.json files 都包含全部 Host 模块', 
   const local = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   const pubPath = join(root, 'package.publish.json')
   const pub = existsSync(pubPath) ? JSON.parse(readFileSync(pubPath, 'utf8')) : null
-  const requiredModules = ['gating-policy.js', 'toast-text.js', 'toast-script.js', 'webhook-contract.js', 'approval-flow.js', 'routes.js', 'delivery.js', 'digest-buffer.js', 'dismiss-toast.ps1']
+  const requiredModules = ['gating-policy.js', 'toast-text.js', 'toast-script.js', 'webhook-contract.js', 'approval-flow.js', 'routes.js', 'delivery.js', 'digest-buffer.js', 'dsh-contract.js', 'event-router.js', 'linux/**', 'dismiss-toast.ps1']
   for (const f of requiredModules) {
     assert.ok(local.files.includes(f), 'package.json files missing ' + f)
     if (!pub) continue
@@ -273,7 +273,7 @@ test('package.json 与 package.publish.json files 都包含全部 Host 模块', 
   if (pub) {
     const localSet = [...local.files].sort()
     const pubSet = pub.files.filter((f) => f !== 'LICENSE').sort()
-    assert.equal(pub.files.length, 49, 'package.publish.json files must stay 49 entries')
+    assert.equal(pub.files.length, 52, 'package.publish.json files must stay 52 entries')
     assert.deepEqual(localSet, pubSet, 'package.json and package.publish.json files must stay aligned')
   }
   if (!pub) t.diagnostic('package.publish.json absent (public mirror) - publish manifest assertions skipped')
@@ -299,7 +299,7 @@ test('extracted modules have zero circular imports and never import ./index.js',
   const root = dirname(dirname(fileURLToPath(import.meta.url)))
   const graph = new Map()
   const routeModules = ['routes/presence.js', 'routes/config.js', 'routes/health.js', 'routes/media.js', 'routes/history.js']
-  const files = ['index.js', 'approval-flow.js', 'routes.js', ...routeModules, 'delivery.js', 'gating-policy.js', 'toast-text.js', 'toast-script.js', 'state-store.js', 'history-store.js', 'channel.js', 'health.js', 'regfix.js', 'selfcheck.js', 'identity.js', 'linux-notify.js', 'macos-notify.js', 'i18n.js', 'pause-actions.js', 'approval-actions.js', 'idle-prompt.js', 'system-dnd.js', 'webhook.js', 'webhook-contract.js', 'bytes-decode.js']
+  const files = ['index.js', 'approval-flow.js', 'routes.js', ...routeModules, 'delivery.js', 'dsh-contract.js', 'event-router.js', 'gating-policy.js', 'toast-text.js', 'toast-script.js', 'state-store.js', 'history-store.js', 'channel.js', 'health.js', 'regfix.js', 'selfcheck.js', 'identity.js', 'linux-notify.js', 'macos-notify.js', 'i18n.js', 'pause-actions.js', 'approval-actions.js', 'idle-prompt.js', 'system-dnd.js', 'webhook.js', 'webhook-contract.js', 'bytes-decode.js']
   for (const f of files) {
     const src = readFileSync(join(root, f), 'utf8')
     const inSubdir = f.includes('/')

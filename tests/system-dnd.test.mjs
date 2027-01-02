@@ -787,8 +787,8 @@ test('Host 接线：设置字段/生命周期/门控调用/status 形状都在',
 
 test('Client 接线：开关文案/说明/读回/自动保存字段都在，且两入口共用渲染', () => {
   const client = readFileSync(resolve(root, 'client.js'), 'utf8')
-  assert.ok(client.includes('系统免打扰时静音语音/自定义提示音'), '缺开关文案')
-  assert.ok(client.includes('仅影响语音播报与自定义音，不影响通知本身；读取失败时不静音'), '缺说明文案')
+  assert.ok(client.includes('跟随系统免打扰'), '缺开关文案')
+  assert.ok(client.includes('系统开启免打扰时静音语音与自定义音效'), '缺说明文案')
   assert.ok(client.includes('respectSystemDnd: d.respectSystemDnd === true'), 'GET 必须读回')
   assert.ok(client.includes('respectSystemDnd: s.respectSystemDnd'), '自动保存 diff 必须包含该字段')
   assert.ok(client.includes('respectSystemDnd: false'), '初始 state 默认关')

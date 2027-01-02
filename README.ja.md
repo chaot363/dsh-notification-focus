@@ -107,6 +107,13 @@ DSH Desktop のためのクロスプラットフォームなフォーカス対�
 - **Linux の TTS とネイティブピッカー：** `spd-say` / `espeak-ng` / `espeak` の読み上げと `zenity` / `kdialog` の音声ピッカーを、Freedesktop D-Bus 配信と fail-open DND と組み合わせます。
 - **配信チャネルの明示指定：** `DSH_NOTIFICATION_CHANNEL` に `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web` を指定できます（下の環境変数リファレンス参照）。
 
+**0.7.6 ハイライト**
+
+- **DSH `0.4.1-alpha.2` ネイティブ対応：** Computer Use（CUA）静音ウィンドウ、設定可能なスケジュールタスク通知モード、リモート Web ミラー通知トグルを追加。
+- **Webhook Pro マルチターゲット管理：** 最大 4 つの独立した離席時メタデータ専用 Webhook 送信先を設定画面で直接管理（チャネル／ワークスペース別ルーティング、有効／無効、テスト、編集、削除、ドメインのマスク表示、設定エクスポート・診断レポートへの平文漏えいゼロ）。
+- **ライト／ダーク両テーマの洗練とスクロールホイール静音時間帯ピッカー：** ライト・ダーク双方の境界線ノイズを削減し、モノクロのオーディオフェーダーと SVG アイコン、統一 4 列の履歴 KPI バー、「毎日」チップ付き 2 列スクロールホイール静音時間帯ピッカー、単位付き数値入力、6 言語の自然な文言へ刷新。
+- **即時表示とアイドル時 0.0% CPU：** Electron レンダラー／GPU のアイドルアニメーションを排除（`backdrop-filter` および `infinite` アニメーションなし）、ノンブロッキングなコールド `/status?fast=1`、タブ／TTS 音声一覧／履歴の遅延読み込み、0ms ウォーム再表示キャッシュを実装。
+
 **0.7.5 ハイライト**
 
 - **マルチ Webhook ルーティング（最大 4 送信先・12 テンプレート）：** 最大 4 つの独立したメタデータ専用 HTTPS 送信先（`webhookTargets`）を 12 テンプレート（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`、`Telegram`、`ServerChan`、`PushPlus`、`Gotify`）で設定でき、テンプレート・トリガー・イベント種別フィルター・静音ポリシー・リッチカード・書き込み専用 HMAC-SHA256 署名シークレット・カスタムヘッダーを個別に管理します（バックアップや診断からは厳格に除去され、生の会話やコマンド本文は送信しません）。
@@ -154,7 +161,7 @@ DSH Desktop のためのクロスプラットフォームなフォーカス対�
 **CLI での簡易インストール：**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.5
+dsh.cmd plugin add dsh-notification-focus@0.7.6
 ```
 
 **または DSH の UI から：**
@@ -162,7 +169,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.5
 1. DSH で**プラグイン → プラグインを追加**を開き、次を入力します：
 
 ```
-dsh-notification-focus@0.7.5
+dsh-notification-focus@0.7.6
 ```
 
 > バージョンを固定してください。DSH 同梱の pnpm は公開から 24 時間の最短経過時間を必要とするため、直後のアップデートでパッケージ名のみだと古い版が選ばれることがあります。インストール後にプラグインページでバージョンを確認してください。

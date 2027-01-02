@@ -107,6 +107,13 @@ Focus-aware cross-platform notifications for DSH Desktop across Windows, macOS, 
 - **Linux TTS & native picker:** `spd-say` / `espeak-ng` / `espeak` speech and `zenity` / `kdialog` audio picker, alongside Freedesktop D-Bus delivery and fail-open DND.
 - **Explicit delivery channel:** set `DSH_NOTIFICATION_CHANNEL` to `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web` (see the environment variables reference below).
 
+**0.7.6 highlights**
+
+- **DSH `0.4.1-alpha.2` native readiness:** adds Computer Use (CUA) quiet window support, configurable scheduled task notification mode, and a remote Web mirror toggle.
+- **Webhook Pro multi-target management:** manage up to 4 independent metadata-only away Webhook targets directly in Settings with per-channel/workspace routing, enable/disable, test, edit, and remove controls, masked domain display, and zero plaintext credential leakage in backups or diagnostics.
+- **Refined Light/Dark UI & scroll-wheel quiet-hours picker:** polished Ceramic & Obsidian Atelier styling across Light and Dark modes with reduced border noise, monochrome audio fader and SVG iconography, unified 4-column History KPI bar, dual-column scroll-wheel quiet-hours picker with an explicit Daily chip, inline unit-wrapped numeric inputs, and refreshed 6-language copy.
+- **Instant-open & 0.0% idle CPU performance:** eliminated idle Electron renderer/GPU animations (zero `backdrop-filter` or `infinite` animations), added non-blocking cold `/status?fast=1`, lazy-loaded tabs/TTS voices/history, and a 0ms warm reopen hydration cache.
+
 **0.7.5 highlights**
 
 - **Multi-Webhook routing (up to 4 targets, 12 templates):** configure up to 4 independent metadata-only HTTPS targets (`webhookTargets`) across 12 templates (`Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`, `Telegram`, `ServerChan`, `PushPlus`, `Gotify`) with per-target template, trigger, event-kind filter, quiet policy, rich card toggle, write-only HMAC-SHA256 signing secret, and custom headers — strictly redacted from backups and diagnostics, never sending raw chat or command text.
@@ -154,7 +161,7 @@ Requirements: **DSH Desktop 0.3 / 0.4** (`>=0.3.0-rc.1`; 0.2.x is not supported 
 **Quick CLI Install:**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.5
+dsh.cmd plugin add dsh-notification-focus@0.7.6
 ```
 
 **Or install from the DSH UI:**
@@ -162,7 +169,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.5
 1. In DSH, open **Plugins → Add plugin** and enter:
 
 ```
-dsh-notification-focus@0.7.5
+dsh-notification-focus@0.7.6
 ```
 
 > Pin the version. DSH bundles pnpm with a 24-hour minimum release age, so a bare package name can resolve to an older release right after an update. Check the version on the plugin page after installing.
@@ -401,6 +408,13 @@ MIT (see the bundled `LICENSE`). Third-party licenses are in `THIRD_PARTY_NOTICE
 - **Linux 语音与原生选择器：** `spd-say` / `espeak-ng` / `espeak` 语音播报与 `zenity` / `kdialog` 音频选择器，配合 Freedesktop D-Bus 通知与 fail-open 免打扰探测。
 - **显式投递通道：** 可通过 `DSH_NOTIFICATION_CHANNEL` 指定 `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`（见下方环境变量参考）。
 
+**0.7.6 亮点**
+
+- **DSH `0.4.1-alpha.2` 原生适配：** 新增 Computer Use（CUA）静默窗口、可配置的定时任务通知模式与远程 Web 镜像通知开关。
+- **Webhook Pro 多目标管理：** 在设置页直接管理最多 4 个独立离席元数据 Webhook 目标，支持按通道/工作区路由、启停、测试、编辑与移除，域名掩码展示，配置导出与诊断报告零明文泄露。
+- **浅深双主题界面精修与滚轮静默时段选择器：** 精修浅色/深色双主题视觉层次，降低边框噪点，升级单色音频推子与 SVG 图标、统一 4 列历史 KPI 条、带「每日」快捷芯片的双列滚轮静默时段选择器、内联单位数值输入框与 6 语自然文案。
+- **瞬开与 0.0% 闲置 CPU 性能：** 移除 Electron 渲染器/GPU 空闲动画（零 `backdrop-filter` 与 `infinite` 动画），引入非阻塞冷启动 `/status?fast=1`、按需懒加载分页/TTS 语音列表/历史记录，以及 0ms 温重开水合缓存。
+
 **0.7.5 亮点**
 
 - **多路元数据 Webhook（最多 4 目标、12 模板）：** 支持同时配置最多 4 个独立 HTTPS Webhook 目标（`webhookTargets`），覆盖 12 种模板（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`、`Telegram`、`Server酱`、`PushPlus`、`Gotify`），各自拥有模板、触发时机、事件类型筛选、静音策略、富卡片开关、只写 HMAC-SHA256 加签密钥与自定义请求头；配置备份与诊断严格剥离凭据，绝不发送原始对话或命令文本。
@@ -448,7 +462,7 @@ MIT (see the bundled `LICENSE`). Third-party licenses are in `THIRD_PARTY_NOTICE
 **命令行快速安装：**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.5
+dsh.cmd plugin add dsh-notification-focus@0.7.6
 ```
 
 **或在 DSH 界面安装：**
@@ -456,7 +470,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.5
 1. 在 DSH 打开 **插件 → 添加插件**，输入：
 
 ```
-dsh-notification-focus@0.7.5
+dsh-notification-focus@0.7.6
 ```
 
 > 请带上版本号。DSH 内置的 pnpm 有 24 小时最短发布年龄限制，刚发版后只写包名可能解析到旧版本。装完在插件页确认版本号。

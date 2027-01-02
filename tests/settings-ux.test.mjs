@@ -275,16 +275,16 @@ test('审批秒数：内联提示用 clampGrace，输入框 max 仍为 60', () =
 })
 
 test('历史：空态 + 明示最近 20 条/200 条/7 天 + 显示更多', () => {
-  assert.ok(client.includes('还没有通知记录'), '空列表要有空态')
-  assert.ok(client.includes('这里显示最近 '), '必须明示当前显示条数（随展开更新，体验官 P3-5）')
-  assert.ok(client.includes('最多保留 200 条 / 7 天'), '保留策略要写清')
+  assert.ok(client.includes('暂无通知记录'), '空列表要有空态')
+  assert.ok(client.includes('显示最近 '), '必须明示当前显示条数（随展开更新，体验官 P3-5）')
+  assert.ok(client.includes('最近 200 条 / 7 天'), '保留策略要写清')
   assert.ok(client.includes('显示更多'), '超过 20 条要有"显示更多"')
   assert.ok(client.includes('state.historyShown'), '分页展示条数要可增')
 })
 
 test('免打扰：过滤框 + 收起全部对话，默认折叠语义与既有断言不冲突', () => {
   assert.ok(client.includes('搜索工作区或会话名'), '过滤输入框')
-  assert.ok(client.includes('收起全部对话'), '一键收起全部对话按钮（评审改名：收的是对话不是工作区）')
+  assert.ok(client.includes('收起全部'), '一键收起全部按钮')
   assert.ok(client.includes('filterMuteGroups(allGroups, state.muteFilter)'), '过滤必须走纯函数')
   assert.ok(client.includes('暂未获取到会话'), '原有空态文案保留（per-session-mute 测试依赖）')
   assert.ok(client.includes('没有匹配的工作区或会话'), '过滤无命中要单独提示')
@@ -292,7 +292,7 @@ test('免打扰：过滤框 + 收起全部对话，默认折叠语义与既有�
 })
 
 test('语音与自定义音：严格渐进披露（TTS 关闭隐藏控件）+ 统一说明保留语音优先规则', () => {
-  assert.ok(client.includes('只播放语音播报，自定义音被忽略'), '同时开启规则说明')
+  assert.ok(client.includes('开启语音播报时优先播报'), '同时开启规则说明')
   assert.ok(client.includes("ttsEffectiveAvailable && state.ttsEnabled && h('div', { className: 'dshnotify-row' }"), 'TTS 关闭隐藏朗读语音与语速控件')
   assert.ok(!client.includes('disabled: !state.ttsEnabled'), '不再渲染被禁用的下拉/滑杆')
   assert.ok(!client.includes("tUi('ui.voice.disabledHint')"), '不再重复渲染禁用提示')
@@ -367,7 +367,7 @@ test('安装横幅：知道了 → 写 localStorage token；新 token 才再显�
 
 // ── B9 / B10（2026-12-12）：/test 绕过静音时段的界面标注 + 设置文件损坏常驻提示 ──
 test('B9：示例提醒行如实标注"测试通知会绕过静音时段"（只改文案，不改 /test 行为）', () => {
-  assert.ok(client.includes('立刻弹一条示例提醒，只用于确认通知链路；测试通知会绕过静音时段'),
+  assert.ok(client.includes('发送测试通知，验证弹窗与声音（绕过静音时段）'),
     '示例提醒行必须补上"绕过静音时段"的如实提示')
   assert.ok(!client.includes('测试通知会绕过静音时段！'), '文案不带感叹号')
   // 行为不动：仍是 TEST_ROUTE 的 POST，只读断言在 test-route.test.mjs 里另测

@@ -283,3 +283,26 @@ test('C-04 /report: single response carries both prefilled issue url and scrubbe
   const decoded = decodeURIComponent(bodyParam)
   assert.ok(decoded.includes(j.text.slice(0, Math.min(j.text.length, 200))), 'url body must reuse the same report text')
 })
+
+test('Path A /status?fast=1: returns immediately with probing:true without awaiting slow ensureNotificationReady', async () => {
+  let ensureCalls = 0
+  const host = makeHost({
+    selfState: null,
+    selfCheckAt: 0,
+    ensureNotificationReady: () => { ensureCalls += 1; return new Promise(() => {}) },
+    selfCheckPayload: () => ({ ok: false, text: 'checking' }),
+  })
+  const routes = registerHostRoutes(host)
+  const route = routes.get(PATHS.STATUS_PATH)
+  let status = 0; let body = ''
+  const started = Date.now()
+  await route(
+    { method: 'GET', url: PATHS.STATUS_PATH + '?fast=1', headers: {} },
+    { set statusCode(c) { status = c }, setHeader() {}, end(b) { body = String(b || '') } },
+  )
+  const elapsed = Date.now() - started
+  assert.equal(status, 200)
+  assert.ok(elapsed < 500, 'fast=1 must not block on slow probe, elapsed=' + elapsed)
+  assert.equal(ensureCalls, 1, 'fast=1 should still trigger background probe')
+  assert.equal(JSON.parse(body).probing, true)
+})

@@ -512,8 +512,8 @@ async function mount(which = 'panel') {
 const FIFTEEN_LABELS = [
   '启用通知提醒', '任务完成', '需要批准', '等你回答', '出错', '在场也提醒', '启用空闲提醒',
   '点通知回到 DSH', '审批通知显示操作按钮', '允许通知内批准一次', '语音播报',
-  '系统免打扰时静音语音/自定义提示音', '记录通知', '自动清除已处理的系统通知',
-  '未聚焦时在标签页标题显示提醒标记',
+  '跟随系统免打扰', '记录通知', '自动清除已处理的系统通知',
+  '标签页未读角标',
 ]
 
 test('渲染：15 个开关齐备、预设条三钮在位、折叠分区默认展开', async () => {
@@ -531,7 +531,7 @@ test('渲染：15 个开关齐备、预设条三钮在位、折叠分区默认�
     assert.ok(text.includes('快速预设'))
     const timingHead = findOne(tree, (h) => h.type === 'button' && h.props && h.props['data-section'] === 'timing')
     assert.ok(timingHead && timingHead.props['aria-expanded'] === 'true', '折叠分区默认展开')
-    assert.ok(findOne(tree, (h) => h.props && h.props['aria-label'] === '审批等待（秒）'), '默认展开时审批秒数输入可见')
+    assert.ok(findOne(tree, (h) => h.props && h.props['aria-label'] === '审批延迟（秒）'), '默认展开时审批秒数输入可见')
   } finally { root.unmount() }
 })
 
@@ -567,11 +567,11 @@ test('渲染：折叠分区点开合后内容收起再展开，开关始终可�
     const collapsed = await root.settle()
     const head2 = findOne(collapsed, (h) => h.type === 'button' && h.props && h.props['data-section'] === 'timing')
     assert.equal(head2.props['aria-expanded'], 'false')
-    assert.equal(findOne(collapsed, (h) => h.props && h.props['aria-label'] === '审批等待（秒）'), null, '收起后内容不渲染')
+    assert.equal(findOne(collapsed, (h) => h.props && h.props['aria-label'] === '审批延迟（秒）'), null, '收起后内容不渲染')
     assert.ok(findOne(collapsed, (h) => h.props && h.props['aria-label'] === '启用通知提醒'), '核心开关不受影响')
     head2.props.onClick()
     const reopened = await root.settle()
-    assert.ok(findOne(reopened, (h) => h.props && h.props['aria-label'] === '审批等待（秒）'), '再点恢复展开')
+    assert.ok(findOne(reopened, (h) => h.props && h.props['aria-label'] === '审批延迟（秒）'), '再点恢复展开')
   } finally { root.unmount() }
 })
 
@@ -713,11 +713,13 @@ test('渲染：历史总数标题、按会话筛选、逐条复制', async () =>
     const items = findAll(tree, (h) => String(h.props && h.props.className || '').split(/\s+/).includes('dshnotify-hitem'))
     assert.equal(items.length, 3)
     // 会话筛选 chip：点 sess-beta 后只剩 Beta 一条
-    const chip = findOne(tree, (h) => h.type === 'button' && collectText(h).join('') === 'sess-beta')
+    const chip = findOne(tree, (h) => h.type === 'button' && h.props && h.props.title === 'sess-beta' && collectText(h).join('') === 'Beta')
     assert.ok(chip, '会话筛选 chip 必须由历史条目生成')
     chip.props.onClick()
     const filtered = await root.settle()
-    const fText = collectText(filtered).join('\n')
+    const fItems = findAll(filtered, (h) => String(h.props && h.props.className || '').split(/\s+/).includes('dshnotify-hitem'))
+    assert.equal(fItems.length, 1, '按会话筛选后只保留该会话的历史条目')
+    const fText = fItems.map((n) => collectText(n).join(' ')).join('\n')
     assert.ok(fText.includes('Beta') && !fText.includes('Alpha'), '按会话筛选后只显示该会话条目')
     // 切回全部后再测复制：点「全部会话」
     const allChip = findOne(filtered, (h) => h.type === 'button' && collectText(h).join('') === '全部会话')

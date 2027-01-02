@@ -3,8 +3,38 @@
 import { spawn as nodeSpawn } from 'node:child_process'
 import { existsSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  AUDIO_PLAYERS,
+  CINNAMON_DESKTOP_RE,
+  GNOME_DESKTOP_RE,
+  KDE_DESKTOP_RE,
+  PICKER_BACKENDS,
+  TTS_BACKENDS,
+  busEnvFor,
+  defaultWhich,
+  detectLinuxEnv,
+  detectLinuxSandbox,
+  detectWaylandCompositor,
+  detectWslgEnvironment,
+  parseGsettingsInvertedBool,
+  parseGvariantBool,
+  parseMakoMode,
+  parseStrictBool,
+  preferredLinuxDndOrder,
+  probeWaylandCompositorDnd,
+  safeHas,
+} from './linux/environment.js'
+
+export {
+  busEnvFor,
+  detectLinuxEnv,
+  detectLinuxSandbox,
+  detectWaylandCompositor,
+  detectWslgEnvironment,
+  probeWaylandCompositorDnd,
+}
 
 const MAX_STDERR_TAIL = 16384
 const MAX_STDOUT_BUFFER = 65536
@@ -24,9 +54,6 @@ const CAPABILITIES_CACHE_TTL_MS = 60 * 1000
 const DEFAULT_GDBUS_CALL_TIMEOUT_MS = 2500
 
 const AUDIO_EXT_RE = /\.(wav|mp3|m4a|wma|aac|flac|ogg|opus)$/i
-const GNOME_DESKTOP_RE = /gnome|ubuntu|unity/i
-const CINNAMON_DESKTOP_RE = /cinnamon/i
-const KDE_DESKTOP_RE = /kde|plasma/i
 // NUL + ASCII controls except tab (0x09), newline (0x0a) and CR (0x0d)
 const CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g
 // Strict single-line strip: NUL + all C0 controls + DEL (used for TTS text / dialog prompt)
@@ -35,10 +62,7 @@ const STRICT_CONTROL_RE = /[\x00-\x1f\x7f]/g
 // Does the text contain control chars (incl. tab/newline/CR) other than none at all?
 const ANY_CONTROL_RE = /[\x00-\x1f\x7f]/
 
-const AUDIO_PLAYERS = ['pw-play', 'paplay', 'ffplay', 'aplay', 'canberra-gtk-play']
 const PREVIEW_WAV_PLAYERS = ['pw-play', 'paplay', 'aplay', 'ffplay']
-const TTS_BACKENDS = ['spd-say', 'espeak-ng', 'espeak']
-const PICKER_BACKENDS = ['zenity', 'kdialog', 'qarma']
 const PICKER_AUDIO_FILTER = '*.wav *.mp3 *.m4a *.wma *.aac *.flac *.ogg *.opus'
 const LANG_RE = /^[a-zA-Z]{2,3}(?:-(?:[a-zA-Z]{2,4}|[0-9]{3})){0,2}$/
 const VOICE_RE = /^(?!-)[\p{L}\p{M}\p{N} ._()+-]{1,100}$/u
@@ -107,30 +131,6 @@ export function mapSoundToLinuxName(sound) {
   return ''
 }
 
-/**
- * Inject auto-discovered `DBUS_SESSION_BUS_ADDRESS` into a child spawn env when resolved.
- */
-export function busEnvFor(safeEnv, info) {
-  const base = safeEnv && typeof safeEnv === 'object' ? safeEnv : {}
-  const addr = info && typeof info.busAddress === 'string' ? info.busAddress.trim() : ''
-  if (!addr) return base
-  if (base.DBUS_SESSION_BUS_ADDRESS === addr) return base
-  return { ...base, DBUS_SESSION_BUS_ADDRESS: addr }
-}
-
-function extractUnixSocketPath(addr) {
-  if (typeof addr !== 'string') return ''
-  const trimmed = addr.trim()
-  if (!trimmed.startsWith('unix:path=')) return ''
-  const rest = trimmed.slice('unix:path='.length)
-  const end = rest.search(/[,;]/)
-  const rawPath = end === -1 ? rest : rest.slice(0, end)
-  try {
-    return decodeURIComponent(rawPath)
-  } catch {
-    return rawPath
-  }
-}
 const GDBUS_MONITOR_ARGS = [
   'monitor',
   '--session',
@@ -158,173 +158,11 @@ let capabilitiesCache = null
 // Last observed DND probe result (for capability summaries)
 let lastDndProbe = null
 
-function defaultWhich(env) {
-  return (name) => {
-    if (typeof name !== 'string' || !name) return null
-    const pathVar = String(env?.PATH || '')
-    if (!pathVar) return null
-    const exts = process.platform === 'win32' ? ['', '.exe', '.cmd', '.bat'] : ['']
-    for (const dir of pathVar.split(delimiter)) {
-      if (!dir) continue
-      for (const ext of exts) {
-        const candidate = join(dir, name + ext)
-        try {
-          if (existsSync(candidate)) return candidate
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-    return null
-  }
-}
-
-function safeHas(whichFn, name) {
-  if (typeof whichFn !== 'function') return false
-  try {
-    return Boolean(whichFn(name))
-  } catch {
-    return false
-  }
-}
-
 function safeCall(fn, fallback) {
   try {
     return fn()
   } catch {
     return fallback
-  }
-}
-
-/**
- * Detect Linux session bus, notification backend, audio backend and DND source.
- * Never throws. All probes are injectable for cross-OS unit tests.
- */
-export function detectLinuxEnv({ env = process.env, whichFn, fsExistsFn, getuidFn } = {}) {
-  const safeEnv = env && typeof env === 'object' ? env : {}
-  const hasFile = typeof fsExistsFn === 'function' ? fsExistsFn : existsSync
-  const hasBin = typeof whichFn === 'function' ? whichFn : defaultWhich(safeEnv)
-
-  let hasSessionBus = false
-  let busAddress = ''
-
-  try {
-    const addr = safeEnv.DBUS_SESSION_BUS_ADDRESS
-    if (typeof addr === 'string' && addr.trim() !== '') {
-      const trimmedAddr = addr.trim()
-      const sockPath = extractUnixSocketPath(trimmedAddr)
-      const shouldCheckSocket = typeof fsExistsFn === 'function' || process.platform === 'linux'
-      if (sockPath && shouldCheckSocket) {
-        if (safeCall(() => hasFile(sockPath), false)) {
-          hasSessionBus = true
-          busAddress = trimmedAddr
-        }
-      } else {
-        hasSessionBus = true
-        busAddress = trimmedAddr
-      }
-    }
-  } catch {
-    /* ignore */
-  }
-
-  if (!hasSessionBus) {
-    try {
-      const uid = typeof getuidFn === 'function' ? getuidFn() : process.getuid?.()
-      if (uid !== undefined && uid !== null) {
-        const busPath = `/run/user/${uid}/bus`
-        if (safeCall(() => hasFile(busPath), false)) {
-          hasSessionBus = true
-          busAddress = `unix:path=${busPath}`
-        }
-      }
-    } catch {
-      /* ignore */
-    }
-  }
-
-  // Probe each binary at most once per call
-  const cache = new Map()
-  const has = (name) => {
-    if (!cache.has(name)) cache.set(name, safeHas(hasBin, name))
-    return cache.get(name)
-  }
-
-  const hasGdbus = has('gdbus')
-  const backend = hasGdbus ? 'gdbus' : has('notify-send') ? 'notify-send' : 'none'
-
-  let audioBackend = 'none'
-  for (const player of AUDIO_PLAYERS) {
-    if (has(player)) {
-      audioBackend = player
-      break
-    }
-  }
-
-  let desktop = ''
-  try {
-    desktop = String(safeEnv.XDG_CURRENT_DESKTOP || safeEnv.DESKTOP_SESSION || '')
-  } catch {
-    desktop = ''
-  }
-
-  let hasDisplay = false
-  try {
-    hasDisplay = Boolean(safeEnv.DISPLAY || safeEnv.WAYLAND_DISPLAY)
-  } catch {
-    hasDisplay = false
-  }
-
-  // Cinnamon is explicitly NOT GNOME (uses its own schema/keys).
-  const isCinnamon = CINNAMON_DESKTOP_RE.test(desktop)
-  const isGnomeLike = !isCinnamon && GNOME_DESKTOP_RE.test(desktop)
-  const isKdeLike = KDE_DESKTOP_RE.test(desktop)
-
-  let dndSource = 'none'
-  if (isKdeLike && hasGdbus) {
-    dndSource = 'kde-gdbus'
-  } else if (isCinnamon && has('gsettings')) {
-    dndSource = 'cinnamon-gsettings'
-  } else if (isGnomeLike && has('gsettings')) {
-    dndSource = 'gsettings'
-  } else if (has('dunstctl')) {
-    dndSource = 'dunstctl'
-  } else if (has('swaync-client')) {
-    dndSource = 'swaync'
-  } else if (has('xfconf-query')) {
-    dndSource = 'xfconf'
-  } else if (has('makoctl')) {
-    dndSource = 'mako'
-  } else if (hasGdbus) {
-    dndSource = 'kde-gdbus'
-  }
-
-  let ttsBackend = 'none'
-  for (const tts of TTS_BACKENDS) {
-    if (has(tts)) {
-      ttsBackend = tts
-      break
-    }
-  }
-
-  let pickerBackend = 'none'
-  for (const picker of PICKER_BACKENDS) {
-    if (has(picker)) {
-      pickerBackend = picker
-      break
-    }
-  }
-
-  return {
-    hasSessionBus,
-    busAddress,
-    backend,
-    audioBackend,
-    dndSource,
-    desktop,
-    ttsBackend,
-    pickerBackend,
-    hasDisplay,
   }
 }
 
@@ -335,6 +173,15 @@ function capabilitiesCacheKey(env) {
       String(safe.DBUS_SESSION_BUS_ADDRESS || ''),
       String(safe.XDG_CURRENT_DESKTOP || ''),
       String(safe.PATH || ''),
+      String(safe.FLATPAK_ID || ''),
+      String(safe.SNAP || ''),
+      String(safe.SNAP_NAME || ''),
+      String(safe.WSL_DISTRO_NAME || ''),
+      String(safe.WSL_INTEROP || ''),
+      String(safe.WAYLAND_DISPLAY || ''),
+      String(safe.PULSE_SERVER || ''),
+      String(safe.HYPRLAND_INSTANCE_SIGNATURE || ''),
+      String(safe.NIRI_SOCKET || ''),
     ].join('|')
   } catch {
     return ''
@@ -405,6 +252,12 @@ function parseQuotedStrings(text) {
 }
 
 function baseLinuxCapabilities(info, overrides = {}) {
+  const sandbox = info && info.sandbox && typeof info.sandbox === 'object'
+    ? { ...info.sandbox }
+    : { kind: 'none', portalRequired: false, guidanceCode: '' }
+  const wslg = info && info.wslg && typeof info.wslg === 'object'
+    ? { ...info.wslg }
+    : { isWsl: false, isWslg: false, guidanceCode: '' }
   return {
     backend: info.backend,
     serverName: '',
@@ -421,6 +274,8 @@ function baseLinuxCapabilities(info, overrides = {}) {
     ttsEngine: info.ttsBackend,
     dndSource: info.dndSource,
     dndStatus: null,
+    sandbox,
+    wslg,
     ...overrides,
   }
 }
@@ -430,6 +285,8 @@ function cloneCapabilities(value) {
   return {
     ...value,
     capabilities: Array.isArray(value.capabilities) ? value.capabilities.slice() : [],
+    ...(value.sandbox && typeof value.sandbox === 'object' ? { sandbox: { ...value.sandbox } } : {}),
+    ...(value.wslg && typeof value.wslg === 'object' ? { wslg: { ...value.wslg } } : {}),
   }
 }
 
@@ -490,6 +347,9 @@ export async function probeLinuxCapabilities(opts = {}) {
       ttsBackend: 'none',
       pickerBackend: 'none',
       hasDisplay: false,
+      sandbox: { kind: 'none', portalRequired: false, guidanceCode: '' },
+      wslg: { isWsl: false, isWslg: false, guidanceCode: '' },
+      compositor: '',
     }
   }
 
@@ -2751,80 +2611,10 @@ export function createLinuxActionMonitor(options = {}) {
   return { start, stop, track, status, isRetrying }
 }
 
-function parseStrictBool(out) {
-  const v = String(out || '')
-    .trim()
-    .replace(/^['"]|['"]$/g, '')
-    .toLowerCase()
-  if (v === 'true') return true
-  if (v === 'false') return false
-  return null
-}
-
-function parseGsettingsInvertedBool(out) {
-  // show-banners=false / display-notifications=false means DND is active.
-  const v = parseStrictBool(out)
-  if (v === null) return null
-  return !v
-}
-
-function parseGvariantBool(out) {
-  const lower = String(out || '').toLowerCase()
-  if (/\btrue\b/.test(lower)) return true
-  if (/\bfalse\b/.test(lower)) return false
-  return null
-}
-
-function parseMakoMode(out) {
-  const v = String(out || '').toLowerCase()
-  if (/\b(?:do-not-disturb|dnd)\b/.test(v)) return true
-  if (/\bdefault\b/.test(v)) return false
-  return null
-}
-
-function preferredDndOrder(serverName, desktop, isCinnamon, isGnomeLike) {
-  const baseOrder = [
-    'kde-gdbus',
-    'gsettings',
-    'cinnamon-gsettings',
-    'dunstctl',
-    'swaync',
-    'xfconf',
-    'mako',
-  ]
-  const srv = String(serverName || '').trim()
-  const desk = String(desktop || '').trim()
-  const front = []
-  const add = (key) => {
-    if (key && !front.includes(key)) front.push(key)
-  }
-
-  if (/gnome/i.test(srv)) add('gsettings')
-  else if (/cinnamon/i.test(srv)) add('cinnamon-gsettings')
-  else if (/dunst/i.test(srv)) add('dunstctl')
-  else if (/swaync|swaynotificationcenter/i.test(srv)) add('swaync')
-  else if (/mako/i.test(srv)) add('mako')
-  else if (/plasma|kde/i.test(srv)) add('kde-gdbus')
-  else if (/xfce4-notifyd|xfce/i.test(srv)) add('xfconf')
-
-  if (isCinnamon) add('cinnamon-gsettings')
-  else if (isGnomeLike) add('gsettings')
-  else if (KDE_DESKTOP_RE.test(desk)) add('kde-gdbus')
-  else if (/xfce/i.test(desk)) add('xfconf')
-  else if (/sway/i.test(desk)) {
-    add('swaync')
-    add('mako')
-    add('dunstctl')
-  }
-
-  for (const key of baseOrder) add(key)
-  return front
-}
-
 /**
- * Probe Linux DND state across desktops, ordered by detected `serverName` /
- * `XDG_CURRENT_DESKTOP`. First definitive boolean wins; all errors/timeouts
- * fail open with active:null.
+ * Probe Linux DND state across desktops and Wayland compositors (Hyprland/Niri/River/Sway),
+ * ordered by detected `serverName` / `XDG_CURRENT_DESKTOP` / compositor env.
+ * First definitive boolean wins; all errors/timeouts fail open with active:null.
  */
 export async function probeLinuxDnd({
   env = process.env,
@@ -2938,7 +2728,13 @@ export async function probeLinuxDnd({
       })
     }
 
-    const order = preferredDndOrder(effectiveServer, desktop, isCinnamon, isGnomeLike)
+    const order = preferredLinuxDndOrder({
+      serverName: effectiveServer,
+      desktop,
+      isCinnamon,
+      isGnomeLike,
+      env: safeEnv,
+    })
     const probes = []
     for (const key of order) {
       const p = probeMap.get(key)

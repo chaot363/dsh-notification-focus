@@ -107,6 +107,13 @@
 - **Linux 語音與原生選擇器：** `spd-say` / `espeak-ng` / `espeak` 語音播報與 `zenity` / `kdialog` 音訊選擇器，搭配 Freedesktop D-Bus 通知與 fail-open 勿擾探測。
 - **明確投遞通道：** 可透過 `DSH_NOTIFICATION_CHANNEL` 指定 `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`（見下方環境變數參考）。
 
+**0.7.6 亮點**
+
+- **DSH `0.4.1-alpha.2` 原生適配：** 新增 Computer Use（CUA）靜默視窗、可設定的排程任務通知模式與遠端 Web 鏡像通知開關。
+- **Webhook Pro 多目標管理：** 在設定頁直接管理最多 4 個獨立離席中繼資料 Webhook 目標，支援依通道／工作區路由、啟停、測試、編輯與移除，網域遮罩顯示，設定匯出與診斷報告零明文外洩。
+- **淺深雙主題介面精修與滾輪靜音時段選擇器：** 精修淺色／深色雙主題視覺層次，減少邊框雜訊，升級單色音訊推桿與 SVG 圖示、統一 4 欄紀錄 KPI 列、附「每日」快捷晶片的雙欄滾輪靜音時段選擇器、行內單位數值輸入框與 6 語自然文案。
+- **瞬開與 0.0% 閒置 CPU 效能：** 移除 Electron 算繪器／GPU 閒置動畫（零 `backdrop-filter` 與 `infinite` 動畫），導入非阻塞冷啟動 `/status?fast=1`、依需求延遲載入分頁／TTS 語音清單／歷史紀錄，以及 0ms 溫重開水合快取。
+
 **0.7.5 亮點**
 
 - **多路中繼資料 Webhook（最多 4 個目標、12 種範本）：** 可同時設定最多 4 個獨立 HTTPS Webhook 目標（`webhookTargets`），涵蓋 12 種範本（`Generic JSON`、`Bark`、`ntfy`、`Feishu`、`DingTalk`、`WeCom`、`Discord`、`Slack`、`Telegram`、`Server醬`、`PushPlus`、`Gotify`），各自擁有範本、觸發條件、事件類型篩選、靜音策略、富卡片開關、唯寫 HMAC-SHA256 加簽金鑰與自訂請求標頭；設定備份與診斷報告嚴格去識別化並移除憑證，絕不傳送原始對話或命令內容。
@@ -154,7 +161,7 @@
 **命令列快速安裝：**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.5
+dsh.cmd plugin add dsh-notification-focus@0.7.6
 ```
 
 **或透過 DSH 介面安裝：**
@@ -162,7 +169,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.5
 1. 在 DSH 開啟**外掛 → 新增外掛**，輸入：
 
 ```
-dsh-notification-focus@0.7.5
+dsh-notification-focus@0.7.6
 ```
 
 > 請務必釘選版本號。DSH 內建 pnpm 設有 24 小時最低發行年齡限制，剛更新後只寫套件名稱可能裝到舊版。安裝後請在外掛頁確認版本號。

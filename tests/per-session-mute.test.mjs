@@ -108,10 +108,10 @@ test('host: delivery gate drops muted sessions before history, audio and toast',
 
 // ---------- 3. client.js 源码守卫 ----------
 
-test('client: 🔔 mute control lives in settings only, before 更多设置', () => {
-  assert.ok(client.includes('🔔'), 'bell marker missing')
-  assert.ok(client.includes('🔕'), 'muted marker missing')
-  assert.ok(client.includes('🔔 会话免打扰'), 'section title missing')
+test('client: mute control lives in settings only, before 更多设置', () => {
+  assert.ok(client.includes("kind === 'bell'"), 'bell SVG icon missing')
+  assert.ok(client.includes("kind === 'bell-off'"), 'bell-off SVG icon missing')
+  assert.ok(client.includes("'ui.sec.mute': '会话免打扰'"), 'section title missing')
   assert.ok(client.indexOf('会话免打扰') < client.indexOf("'更多设置'"), 'mute section must sit before 更多设置')
   assert.ok(client.includes('暂未获取到会话'), 'empty session list must not white-screen')
   assert.ok(client.includes('mutedSessions: s.mutedSessions'), 'config fields must include mutedSessions')
@@ -159,7 +159,7 @@ test('client: archived hidden, no session id, DSH order, collapsed workspaces', 
   // i18n（2026-12-16）：按钮文案走词表 key（zh 值 '保存'/'取消' 在 STRINGS_UI）
   assert.ok(client.includes("className: 'dshnotify-mini dshnotify-mini-save', onClick: saveDraft }, tUi('ui.rename.save'))"), 'compact save button missing')
   assert.ok(client.includes("className: 'dshnotify-mini', onClick: () => setState(prev => ({ ...prev, renameDraft: null })) }, tUi('ui.rename.cancel'))"), 'compact cancel button missing')
-  assert.ok(client.includes('不点不会改任何数据'), 'consent notice missing')
+  assert.ok(client.includes('保存后生效且不再自动重命名'), 'consent notice missing')
   // UI：小标签跟在名字右边，点了才展开；同名保存和中途失败都要有反馈
   assert.ok(client.includes('dshnotify-mute-line'), 'inline name line missing')
   assert.ok(client.includes("className: 'dshnotify-name-btn'"), 'inline rename label missing')
@@ -180,7 +180,7 @@ test('client: archived hidden, no session id, DSH order, collapsed workspaces', 
   assert.ok(client.includes('dshnotify-wsgroup-open{border-bottom:none'), 'expanded group border must be removed')
   assert.ok(client.includes('dshnotify-mute-row-last'), 'last child border class missing')
   // 工作区之间粗线、子会话之间细线；编辑器默认用当前名字，建议需主动点 ✨
-  assert.ok(client.includes('border-bottom:2px solid var(--dsw-alias-border-l4'), 'thick group divider missing')
+  assert.ok(client.includes('.dshnotify-wsgroup{display:flex;align-items:center;gap:8px;min-height:42px;padding:6px 6px;border-radius:9px;border-bottom:.5px solid'), 'group divider missing')
   assert.ok(client.includes('.dshnotify-mute-row-last::after'), 'thick group boundary on last child missing')
   assert.ok(client.includes('renameDraft: { sessionId: s.id, value: currentName }'), 'editor must prefill current name')
   assert.ok(!client.includes('deriveShortTitle'), 'auto-suggestion must be removed')
@@ -276,8 +276,8 @@ test('Tier-1: 工作区整组静默开关（组级一键，走同一 saveMuted �
   assert.ok(client.includes('恢复本组提醒'), '组级恢复文案缺失')
   assert.ok(client.includes('e.stopPropagation(); toggleGroupMute(fullSessions)'), '组按钮点击必须阻止冒泡到组展开')
   assert.ok(client.includes('fullSessions.every((s) => groupMutedSet.has(s.id))'), '整组判定必须按未过滤完整组')
-  // 评审修复：图标必须是状态语义（默认 🔔 提醒中，全静默 🔕），不能反过来误导为默认不通知
-  assert.ok(client.includes("groupAllMuted ? '🔕' : '🔔'"), '组按钮图标必须是状态语义')
+  // 评审修复：图标必须是状态语义（单色线性 SVG：默认 bell 提醒中，全静默 bell-off），不能反过来误导为默认不通知
+  assert.ok(client.includes("uiIcon(groupAllMuted ? 'bell-off' : 'bell')"), '组按钮图标必须是状态语义')
   assert.ok(!client.includes('muteShowAllGroups'), '不再有前30截断/显示全部机制（评审改为全量折叠）')
   assert.ok(client.includes('mute-expanded.v2'), '展开状态 key 必须已升版（首次打开默认全折叠）')
   assert.ok(client.includes('for (const g of groups)'), '工作区分组必须全量渲染')

@@ -272,3 +272,125 @@ export function makeApprovalAnswerer(send, log) {
     }
   }
 }
+
+// ==== 0.8.0 Wave 1A: DSH 0.4.1+ CUA 静默窗、定时任务策略与多端焦点聚合（纯函数）====
+
+// CUA 桌面操作静默窗：仅延迟非紧急通知（success / idle）；
+// approval / needs-input / error 永远突破静默窗（绝不延迟紧急告警）。
+export function shouldDeferForCua({ kind, cuaActive, cuaQuietWindowMs } = {}) {
+  const win = Number(cuaQuietWindowMs)
+  if (!Number.isFinite(win) || win <= 0) return false
+  if (cuaActive !== true) return false
+  return kind === 'success' || kind === 'idle'
+}
+
+// 定时任务（header.origin === 'schedule'）通知策略：
+//   - 非 schedule 会话 → 永远放行（true）
+//   - 'silent'       → 抑制 success / error / idle；不静默吞掉显式 approval / needs-input
+//   - 'errors-only'  → 仅放行 error / approval / needs-input；抑制 success / idle
+//   - 'all'（或缺省） → 全部放行
+export function shouldNotifySchedule({ isSchedule, scheduleNotifyMode, kind } = {}) {
+  if (isSchedule !== true) return true
+  if (scheduleNotifyMode === 'silent') {
+    return kind === 'approval' || kind === 'needs-input'
+  }
+  if (scheduleNotifyMode === 'errors-only') {
+    return kind === 'error' || kind === 'approval' || kind === 'needs-input'
+  }
+  return true
+}
+
+// 多端焦点聚合（本地 Desktop + 远端 Tailcat Web 等多 owner 客户端）：
+// 丢弃超过 freshMs 的陈旧条目与时钟倒流/未来条目；
+//   - focused = true 当且仅当存在至少一个新鲜客户端 focused === true（若传入 sessionId，
+//     则客户端声明了 viewingSessionId/sessionId 时须匹配该 sessionId）；
+//   - away = true 当且仅当没有任何新鲜客户端处于 focused（全部未聚焦或无新鲜客户端 → 退回旧单槽语义）。
+export function aggregateMultiClientFocus(clientsMap, nowMs, { freshMs = FOCUS_FRESH_MS, sessionId, monoNow } = {}) {
+  const ttl = Number(freshMs)
+  const effectiveTtl = Number.isFinite(ttl) && ttl > 0 ? ttl : FOCUS_FRESH_MS
+  const nowNum = Number(nowMs)
+  const monoNum = monoNow !== undefined ? Number(monoNow) : NaN
+
+  let entries = []
+  if (clientsMap instanceof Map) {
+    entries = [...clientsMap.values()]
+  } else if (clientsMap && typeof clientsMap === 'object' && !Array.isArray(clientsMap)) {
+    entries = Object.values(clientsMap)
+  }
+
+  let freshCount = 0
+  let anyFocused = false
+  let matchedFocused = false
+  let activeSessionId
+  let latestFocusedTs = -1
+
+  for (const rec of entries) {
+    if (!rec || typeof rec !== 'object') continue
+
+    // 优先使用同基单调时钟（传入 monoNow 且记录带 atMono），否则使用墙钟 nowMs 与 at/atMono 比较
+    let refNow
+    let refTs
+    const recAtMono = Number(rec.atMono)
+    const recAt = Number(rec.at)
+    if (Number.isFinite(monoNum) && Number.isFinite(recAtMono) && recAtMono > 0) {
+      refNow = monoNum
+      refTs = recAtMono
+    } else if (Number.isFinite(recAt) && recAt > 0) {
+      refNow = nowNum
+      refTs = recAt
+    } else if (Number.isFinite(recAtMono) && recAtMono > 0) {
+      refNow = nowNum
+      refTs = recAtMono
+    } else {
+      continue
+    }
+
+    if (!Number.isFinite(refNow)) continue
+    const age = refNow - refTs
+    // 丢弃时钟超前（future）或超过 freshMs 的陈旧条目
+    if (age < 0 || age > effectiveTtl) continue
+
+    freshCount += 1
+    const isClientFocused = typeof rec.focused === 'boolean' ? rec.focused : rec.away === false
+    if (!isClientFocused) continue
+
+    anyFocused = true
+    const clientSid = typeof rec.viewingSessionId === 'string' && rec.viewingSessionId
+      ? rec.viewingSessionId
+      : (typeof rec.sessionId === 'string' && rec.sessionId ? rec.sessionId : undefined)
+
+    if (sessionId !== undefined && sessionId !== null && sessionId !== '') {
+      if (clientSid === undefined || clientSid === sessionId) {
+        matchedFocused = true
+        if (refTs >= latestFocusedTs) {
+          latestFocusedTs = refTs
+          activeSessionId = clientSid
+        }
+      }
+    } else {
+      matchedFocused = true
+      if (refTs >= latestFocusedTs) {
+        latestFocusedTs = refTs
+        activeSessionId = clientSid
+      }
+    }
+  }
+
+  if (freshCount === 0) {
+    return {
+      focused: false,
+      away: true,
+      freshCount: 0,
+      fallbackToLegacy: true,
+      activeSessionId: undefined,
+    }
+  }
+
+  return {
+    focused: matchedFocused,
+    away: !anyFocused,
+    freshCount,
+    fallbackToLegacy: false,
+    activeSessionId,
+  }
+}

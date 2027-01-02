@@ -502,12 +502,36 @@ test('i18n: 0.7.2 keys exist with exact copy in all 6 locales and matching place
   assert.deepEqual(placeholders(STRINGS_UI.en['ui.webhook.secretDesc']), ['provider'])
 })
 
-// ── 3. Contextual webhook signing secret in Tab 3 (rules) ───────────────────
+// ── 3. Contextual webhook signing secret in Tab 3 (rules, unified target edit + moreRules) ──
 const secretInputOf = (tree) => findOne(tree, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 安全校验密钥')
-const secretRowOf = (tree) => findOne(tree, (h) => isClass(h, 'dshnotify-webhook-secret-row'))
-const secretToggleOf = (row) => findOne(row, (h) => h.type === 'button' && isClass(h, 'dshnotify-mini'))
+const secretRowOf = (tree) => findOne(tree, (h) => isClass(h, 'dshnotify-secretrow'))
+const secretToggleOf = (tree) => findOne(tree, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-toggle-secret')
 const templateButtonOf = (tree) => findOne(tree, (h) => h.type === 'button' && h.props &&
   h.props['aria-haspopup'] === 'listbox' && h.props['aria-label'] === '推送平台')
+const targetCfg = (tpl, extra = {}) => ({
+  rev: 0,
+  webhookEnabled: true,
+  webhookTargets: [{
+    id: 'primary', name: '主推送目标', enabled: true, hasUrl: true, urlHost: 'example.com',
+    template: tpl, trigger: 'away', hasSecret: false, ...extra,
+  }],
+})
+const openTargetEditAndMore = async (root) => {
+  let tree = await root.settle()
+  const editBtn = findOne(tree, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-edit')
+  assert.ok(editBtn, '缺目标编辑按钮')
+  if (editBtn.props['aria-expanded'] !== 'true') {
+    editBtn.props.onClick()
+    tree = await root.settle()
+  }
+  const moreBtn = findOne(tree, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-more-rules')
+  assert.ok(moreBtn, '缺更多规则与高级设置按钮')
+  if (moreBtn.props['aria-expanded'] !== 'true') {
+    moreBtn.props.onClick()
+    tree = await root.settle()
+  }
+  return tree
+}
 const openTemplateOption = async (root, title) => {
   let tree = await root.settle()
   templateButtonOf(tree).props.onClick({ currentTarget: {} })
@@ -520,36 +544,27 @@ const openTemplateOption = async (root, title) => {
 
 test('webhookSecret UI: hidden for all non-DingTalk/Feishu templates, shown with full contract for dingtalk/feishu', async () => {
   for (const tpl of ['generic', 'bark', 'ntfy', 'wecom', 'discord', 'slack']) {
-    const m = await mountSettings('panel', {
-      config: { rev: 0, webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: tpl, webhookSecret: 'SHOULD_NOT_SHOW' },
-    })
+    const m = await mountSettings('panel', { config: targetCfg(tpl, { hasSecret: true }) })
     try {
-      assert.equal(secretRowOf(m.tree), null, tpl + ': 不得渲染加签密钥行')
-      assert.equal(secretInputOf(m.tree), null, tpl + ': 不得渲染加签密钥输入框')
-      const urlRow = findOne(m.tree, (h) => isClass(h, 'dshnotify-urlrow'))
+      const tree = await openTargetEditAndMore(m.root)
+      assert.equal(secretRowOf(tree), null, tpl + ': 不得渲染加签密钥行')
+      assert.equal(secretInputOf(tree), null, tpl + ': 不得渲染加签密钥输入框')
+      const urlRow = findOne(tree, (h) => isClass(h, 'dshnotify-urlrow'))
       assert.ok(urlRow, tpl + ': 缺 Webhook URL 行')
-      const fieldRow = findOne(m.tree, (h) => isClass(h, 'dshnotify-row') && isClass(h, 'dshnotify-webhook-field-row') &&
-        findOne(h, (x) => isClass(x, 'dshnotify-urlrow')))
-      assert.ok(fieldRow, tpl + ': Webhook URL 行必须带 dshnotify-webhook-field-row')
     } finally {
       m.root.unmount()
     }
   }
 
-  for (const [tpl, provider] of [['dingtalk', '钉钉'], ['feishu', '飞书']]) {
-    const m = await mountSettings('panel', {
-      config: { rev: 0, webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: tpl, webhookSecret: 'SEC_existing' },
-    })
+  for (const [tpl] of [['dingtalk', '钉钉'], ['feishu', '飞书']]) {
+    const m = await mountSettings('panel', { config: targetCfg(tpl, { hasSecret: true }) })
     try {
-      let row = secretRowOf(m.tree)
+      let tree = await openTargetEditAndMore(m.root)
+      let row = secretRowOf(tree)
       assert.ok(row, tpl + ': 必须渲染加签密钥行')
-      assert.ok(isClass(row, 'dshnotify-row'), '密钥行必须带 dshnotify-row')
-      assert.ok(isClass(row, 'dshnotify-webhook-field-row'), '密钥行必须带 dshnotify-webhook-field-row')
-      const rowText = collectText(row).join('\n')
-      assert.ok(rowText.includes('安全校验密钥（可选）'), tpl + ': 缺 secretTitle')
-      assert.ok(rowText.includes('若' + provider + '机器人开启了签名校验，请填写此处密钥；不会写入配置导出或诊断报告。'),
-        tpl + ': 缺本地化 provider 描述：' + rowText)
-      let input = secretInputOf(m.tree)
+      const advDrawer = findOne(tree, (h) => h.props && h.props['data-role'] === 'webhook-target-advanced')
+      assert.ok(advDrawer && collectText(advDrawer).join('\n').includes('安全校验密钥（可选）'), tpl + ': 缺 secretTitle')
+      let input = secretInputOf(tree)
       assert.ok(input, tpl + ': 缺密钥输入框')
       assert.equal(input.props.type, 'password', tpl + ': 默认必须 password 掩码')
       assert.ok(isClass(input, 'dshnotify-select') && isClass(input, 'dshnotify-secret-input'), '输入框必须带 dshnotify-select + dshnotify-secret-input')
@@ -558,8 +573,10 @@ test('webhookSecret UI: hidden for all non-DingTalk/Feishu templates, shown with
       assert.equal(input.props.maxLength, 512)
       assert.equal(input.props['aria-label'], 'Webhook 安全校验密钥')
       assert.equal(input.props.placeholder, '留空表示不启用签名校验')
-      assert.equal(input.props.value, 'SEC_existing', tpl + ': GET 回填 webhookSecret')
-      let toggle = secretToggleOf(row)
+      assert.equal(input.props.value, '', tpl + ': GET 不回明文密钥，write-only 输入框必须为空')
+      const clearBtn = findOne(tree, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-clear-secret')
+      assert.ok(clearBtn, tpl + ': hasSecret=true 时必须显示清除密钥按钮')
+      let toggle = secretToggleOf(tree)
       assert.ok(toggle, tpl + ': 缺显示/隐藏按钮')
       assert.equal(toggle.props.type, 'button')
       assert.equal(toggle.props['aria-pressed'], 'false')
@@ -568,147 +585,136 @@ test('webhookSecret UI: hidden for all non-DingTalk/Feishu templates, shown with
       let after = await m.root.settle()
       input = secretInputOf(after)
       assert.equal(input.props.type, 'text', tpl + ': 点显示后必须 text')
-      row = secretRowOf(after)
-      toggle = secretToggleOf(row)
+      toggle = secretToggleOf(after)
       assert.equal(toggle.props['aria-pressed'], 'true')
       assert.equal(collectText(toggle).join(''), '隐藏')
       toggle.props.onClick()
       after = await m.root.settle()
       assert.equal(secretInputOf(after).props.type, 'password', tpl + ': 点隐藏后必须回到 password')
-      assert.equal(secretToggleOf(secretRowOf(after)).props['aria-pressed'], 'false')
+      assert.equal(secretToggleOf(after).props['aria-pressed'], 'false')
     } finally {
       m.root.unmount()
     }
   }
 })
 
-test('webhookSecret template switch: hides secret row on other templates and resets visibility + test status', async () => {
-  const m = await mountSettings('panel', {
-    config: { rev: 0, webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: 'dingtalk', webhookSecret: 'SEC' },
-  })
+test('webhookSecret template switch: hides secret row on other templates and updates platform hint on dingtalk/feishu', async () => {
+  const m = await mountSettings('panel', { config: targetCfg('dingtalk', { hasSecret: true }) })
   try {
-    let tree = await m.root.settle()
-    secretToggleOf(secretRowOf(tree)).props.onClick()
-    tree = await m.root.settle()
-    assert.equal(secretInputOf(tree).props.type, 'text', '前置：先切到明文')
-    // Trigger a test status so reset-to-'' is observable.
-    findOne(tree, (h) => h.type === 'button' && collectText(h).join('') === '测试 Webhook').props.onClick()
-    await m.root.settle()
-    await delay(40)
-    tree = await m.root.settle()
-    assert.ok(findOne(tree, (h) => h.props && h.props.role === 'status' && isClass(h, 'dshnotify-inline-ok')), '前置：测试状态可见')
+    let tree = await openTargetEditAndMore(m.root)
+    assert.ok(secretRowOf(tree), '前置：钉钉显示密钥行')
+    assert.ok(collectText(findOne(tree, (h) => h.props && h.props['data-role'] === 'target-template-hint')).join('').includes('钉钉'))
 
     tree = await openTemplateOption(m.root, '通用 JSON')
     assert.equal(secretRowOf(tree), null, '切到 generic 后密钥行必须消失')
     assert.equal(secretInputOf(tree), null)
-    assert.equal(findOne(tree, (h) => h.props && h.props.role === 'status' && isClass(h, 'dshnotify-inline-ok')), null,
-      '切模板必须清空 webhookTestStatus')
 
     tree = await openTemplateOption(m.root, '钉钉')
     assert.ok(secretRowOf(tree), '切回 DingTalk 后密钥行必须回来')
-    assert.equal(secretInputOf(tree).props.type, 'password', '切模板后可见性必须重置为 password')
-    assert.equal(secretToggleOf(secretRowOf(tree)).props['aria-pressed'], 'false', 'aria-pressed 必须重置 false')
+    assert.equal(secretInputOf(tree).props.type, 'password', '密钥输入框保持 password 掩码')
 
-    secretToggleOf(secretRowOf(tree)).props.onClick()
-    tree = await m.root.settle()
-    assert.equal(secretInputOf(tree).props.type, 'text')
     tree = await openTemplateOption(m.root, '飞书')
-    assert.equal(secretInputOf(tree).props.type, 'password', 'DingTalk→Feishu 也必须重置可见性')
-    assert.ok(collectText(secretRowOf(tree)).join('\n').includes('飞书'), '切到飞书后描述 provider 必须是飞书')
+    assert.ok(secretRowOf(tree), '切到飞书后密钥行保持显示')
+    assert.ok(collectText(findOne(tree, (h) => h.props && h.props['data-role'] === 'target-template-hint')).join('').includes('飞书'), '切到飞书后平台提示更新为飞书')
   } finally {
     m.root.unmount()
   }
 })
 
-test('webhookSecret diff-save + validation: valid/empty saves to /config, invalid warns locally and never enters save diff', async () => {
-  const m = await mountSettings('panel', {
-    config: { rev: 0, webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: 'dingtalk', webhookSecret: '' },
-  })
+test('webhookSecret target save + clear + validation: valid secret saves via webhookTargetsPatch and scrubs draft; clearSecret sends clear flag', async () => {
+  const m = await mountSettings('panel', { config: targetCfg('dingtalk', { hasSecret: false }) })
   try {
-    let tree = await m.root.settle()
+    let tree = await openTargetEditAndMore(m.root)
     let input = secretInputOf(tree)
     assert.equal(input.props.value, '')
     input.props.onChange({ target: { value: 'SEC-new-123' } })
     tree = await m.root.settle()
     assert.equal(secretInputOf(tree).props.value, 'SEC-new-123')
-    assert.equal(findOne(tree, (h) => h.props && h.props.role === 'alert' && isClass(h, 'dshnotify-inline-warn')), null,
-      '合法密钥不得显示警告')
-    await delay(650)
+    const saveBtn = findOne(tree, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-targets-save')
+    assert.ok(saveBtn && !saveBtn.props.disabled)
+    saveBtn.props.onClick()
+    await m.root.settle()
+    await delay(40)
     tree = await m.root.settle()
-    const saved = configPosts().filter((p) => 'webhookSecret' in p)
-    assert.equal(saved.length, 1, '必须只保存一次 webhookSecret：' + JSON.stringify(configPosts()))
-    assert.deepEqual(saved[0], { webhookSecret: 'SEC-new-123', baseRev: 0 }, '保存差量必须只含 webhookSecret + baseRev')
+    const saved = configPosts().filter((p) => Array.isArray(p.webhookTargetsPatch))
+    assert.equal(saved.length, 1, '必须只保存一次 webhookTargetsPatch：' + JSON.stringify(configPosts()))
+    assert.equal(saved[0].webhookTargetsPatch[0].secret, 'SEC-new-123', '保存体必须携带新密钥')
+    assert.equal(saved[0].baseRev, 0, '保存体必须携带 baseRev')
+    assert.equal(secretInputOf(tree).props.value, '', '保存成功后草稿密钥必须立即清空防残留')
 
-    const postsBefore = configPosts().length
-    secretInputOf(tree).props.onChange({ target: { value: 'bad\nsecret' } })
+    // Clear stored secret -> sends clearSecret: true
+    const clearBtn = findOne(tree, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-clear-secret')
+    assert.ok(clearBtn, '保存后 hasSecret=true 必须显示清除密钥按钮')
+    clearBtn.props.onClick()
     tree = await m.root.settle()
-    let warn = findOne(tree, (h) => h.props && h.props.role === 'alert' && isClass(h, 'dshnotify-inline-warn'))
-    assert.ok(warn, '控制字符密钥必须显示内联警告')
-    assert.ok(collectText(warn).join('').includes('密钥无效'), '警告文案不符：' + collectText(warn).join(''))
-    await delay(650)
+    findOne(tree, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-targets-save').props.onClick()
+    await m.root.settle()
+    await delay(40)
     tree = await m.root.settle()
-    assert.equal(configPosts().length, postsBefore, '非法密钥绝不能进入保存差量')
-
-    secretInputOf(tree).props.onChange({ target: { value: 'x'.repeat(513) } })
-    tree = await m.root.settle()
-    warn = findOne(tree, (h) => h.props && h.props.role === 'alert' && isClass(h, 'dshnotify-inline-warn'))
-    assert.ok(warn, '超长密钥必须显示内联警告')
-    await delay(650)
-    tree = await m.root.settle()
-    assert.equal(configPosts().length, postsBefore, '超长密钥绝不能进入保存差量')
-
-    secretInputOf(tree).props.onChange({ target: { value: '' } })
-    tree = await m.root.settle()
-    assert.equal(findOne(tree, (h) => h.props && h.props.role === 'alert' && isClass(h, 'dshnotify-inline-warn')), null,
-      '空字符串是合法值，不得警告')
-    await delay(650)
-    tree = await m.root.settle()
-    const cleared = configPosts().filter((p) => 'webhookSecret' in p)
-    assert.equal(cleared.length, 2, '清空密钥也必须保存：' + JSON.stringify(configPosts()))
-    assert.equal(cleared[1].webhookSecret, '')
+    const cleared = configPosts().filter((p) => Array.isArray(p.webhookTargetsPatch))
+    assert.equal(cleared.length, 2, '清除密钥必须再次提交 webhookTargetsPatch：' + JSON.stringify(configPosts()))
+    assert.equal(cleared[1].webhookTargetsPatch[0].clearSecret, true)
+    assert.equal('secret' in cleared[1].webhookTargetsPatch[0], false, '清除密钥时不得再发送旧密钥')
   } finally {
     m.root.unmount()
   }
+  // Pure secret validation guard still rejects control chars and >512 length
+  const fnStart = clientSrc.indexOf('function webhookSecretValid(')
+  assert.ok(fnStart >= 0, 'client.js 缺少 webhookSecretValid')
+  const fnEnd = clientSrc.indexOf('\n}', fnStart) + 2
+  const webhookSecretValid = new Function(clientSrc.slice(fnStart, fnEnd) + '\nreturn webhookSecretValid;')()
+  assert.equal(webhookSecretValid(''), true)
+  assert.equal(webhookSecretValid('SEC-new-123'), true)
+  assert.equal(webhookSecretValid('bad\nsecret'), false, '控制字符密钥必须判非法')
+  assert.equal(webhookSecretValid('x'.repeat(513)), false, '超长密钥必须判非法')
 })
 
-test('Test webhook: POST body always carries { url, template, secret }; dingtalk/feishu send state secret, others send empty string', async () => {
+test('Test webhook: POST body carries targetId/template/payloadFormat; dingtalk/feishu send draft secret (omit when unchanged), others never leak secret', async () => {
   for (const [tpl, expectedSecret] of [['dingtalk', 'SEC_D'], ['feishu', 'SEC_F']]) {
-    const m = await mountSettings('panel', {
-      config: { rev: 0, webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: tpl, webhookSecret: expectedSecret },
-    })
+    const m = await mountSettings('panel', { config: targetCfg(tpl, { hasSecret: true }) })
     try {
-      const tree = await m.root.settle()
-      const testBtn = findOne(tree, (h) => h.type === 'button' && collectText(h).join('') === '测试 Webhook')
-      assert.ok(testBtn, tpl + ': 缺测试 Webhook 按钮')
-      testBtn.props.onClick()
+      let tree = await openTargetEditAndMore(m.root)
+      // Unchanged secret -> omitted from body so Host reuses stored secret
+      findOne(tree, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-test').props.onClick()
       await m.root.settle()
       await delay(40)
       await m.root.settle()
-      const call = fetchCalls.find((c) => c.method === 'POST' && c.url.includes('/api/dsh-notify/webhook/test'))
+      let call = fetchCalls.filter((c) => c.method === 'POST' && c.url.includes('/api/dsh-notify/webhook/test')).slice(-1)[0]
       assert.ok(call, tpl + ': 必须 POST /api/dsh-notify/webhook/test')
+      assert.deepEqual(JSON.parse(call.body), { targetId: 'primary', template: tpl, payloadFormat: 'text' })
+
+      // Typing a draft secret -> sends draft secret in test POST
+      secretInputOf(tree).props.onChange({ target: { value: expectedSecret } })
+      tree = await m.root.settle()
+      findOne(tree, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-test').props.onClick()
+      await m.root.settle()
+      await delay(40)
+      await m.root.settle()
+      call = fetchCalls.filter((c) => c.method === 'POST' && c.url.includes('/api/dsh-notify/webhook/test')).slice(-1)[0]
       assert.deepEqual(JSON.parse(call.body), {
-        url: 'https://example.com/hook', template: tpl, secret: expectedSecret, payloadFormat: 'text',
+        targetId: 'primary', template: tpl, payloadFormat: 'text', secret: expectedSecret,
       })
     } finally {
       m.root.unmount()
     }
   }
 
-  for (const tpl of ['generic', 'bark', 'ntfy', 'wecom', 'discord', 'slack']) {
-    const m = await mountSettings('panel', {
-      config: { rev: 0, webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: tpl, webhookSecret: 'SHOULD_NOT_LEAK' },
-    })
+  for (const [tpl, label] of [['generic', '通用 JSON'], ['bark', 'Bark'], ['ntfy', 'ntfy'], ['wecom', '企业微信'], ['discord', 'Discord'], ['slack', 'Slack']]) {
+    const m = await mountSettings('panel', { config: targetCfg('dingtalk', { hasSecret: true }) })
     try {
-      const tree = await m.root.settle()
-      findOne(tree, (h) => h.type === 'button' && collectText(h).join('') === '测试 Webhook').props.onClick()
+      let tree = await openTargetEditAndMore(m.root)
+      secretInputOf(tree).props.onChange({ target: { value: 'SHOULD_NOT_LEAK' } })
+      tree = await m.root.settle()
+      tree = await openTemplateOption(m.root, label)
+      findOne(tree, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-test').props.onClick()
       await m.root.settle()
       await delay(40)
       await m.root.settle()
-      const call = fetchCalls.find((c) => c.method === 'POST' && c.url.includes('/api/dsh-notify/webhook/test'))
+      const call = fetchCalls.filter((c) => c.method === 'POST' && c.url.includes('/api/dsh-notify/webhook/test')).slice(-1)[0]
       assert.ok(call, tpl + ': 必须 POST /api/dsh-notify/webhook/test')
       const body = JSON.parse(call.body)
-      assert.deepEqual(body, { url: 'https://example.com/hook', template: tpl, secret: '', payloadFormat: 'text' },
-        tpl + ': 非加签模板必须发送空 secret')
+      assert.equal('secret' in body, false, tpl + ': 非加签模板绝不得泄露 secret：' + JSON.stringify(body))
+      assert.deepEqual(body, { targetId: 'primary', template: tpl, payloadFormat: 'text' })
     } finally {
       m.root.unmount()
     }

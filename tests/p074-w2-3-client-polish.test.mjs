@@ -509,7 +509,7 @@ test('2. 单飞写队列：saveMuted 与 debounced save、连续两次 saveMuted
       timingBtn.props.onClick()
       tree = await m.root.settle()
     }
-    const graceInput = findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '审批等待（秒）')
+    const graceInput = findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '审批延迟（秒）')
     assert.ok(graceInput, '应找到审批等待输入框')
     graceInput.props.onChange({ target: { value: '9' } })
     tree = await m.root.settle()
@@ -733,31 +733,49 @@ test('7. 平滑数字输入：idleSeconds / graceSeconds / minDurationSec 清空
   try {
     let tree = m.tree
     // minDurationSec in general tab
-    const minInput = findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '最短回合耗时过滤')
+    const minInput = findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '忽略极短任务')
     assert.ok(minInput)
     minInput.props.onChange({ target: { value: '' } })
     tree = await m.root.settle()
-    assert.equal(findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '最短回合耗时过滤').props.value, '', 'minDurationSec 清空时不得立刻抢填 0')
-    findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '最短回合耗时过滤').props.onBlur()
+    assert.equal(findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '忽略极短任务').props.value, '', 'minDurationSec 清空时不得立刻抢填 0')
+    findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '忽略极短任务').props.onBlur()
     tree = await m.root.settle()
-    assert.equal(Number(findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '最短回合耗时过滤').props.value), 0, 'minDurationSec 失焦后应归位为 0')
+    assert.equal(Number(findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '忽略极短任务').props.value), 0, 'minDurationSec 失焦后应归位为 0')
 
     // Rules tab: graceSeconds & idleSeconds
     findOne(tree, (h) => h.type === 'button' && h.props['data-tab'] === 'rules').props.onClick()
     tree = await m.root.settle()
     const timingHead = findOne(tree, (h) => h.type === 'button' && h.props['data-section'] === 'timing')
     if (timingHead.props['aria-expanded'] === 'false') { timingHead.props.onClick(); tree = await m.root.settle() }
-    const idleHead = findOne(tree, (h) => h.type === 'button' && h.props['data-section'] === 'idle')
-    if (idleHead.props['aria-expanded'] === 'false') { idleHead.props.onClick(); tree = await m.root.settle() }
+    // idle is now a direct non-collapsible card (no collapsible header needed)
+    assert.equal(findOne(tree, (h) => h.type === 'button' && h.props['data-section'] === 'idle'), null, 'idle 卡片现为直接非折叠卡片')
+    const idleCard = findOne(tree, (h) => h.type === 'section' && h.props && h.props['data-group'] === 'idle')
+    assert.ok(idleCard, '应直接渲染 data-group="idle" 卡片')
+    const findIdleSwitch = (root) => {
+      const card = findOne(root, (h) => h.type === 'section' && h.props && h.props['data-group'] === 'idle')
+      return card && findOne(card, (h) => (h.type === 'input' && h.props && h.props.type === 'checkbox') || (h.type === 'button' && h.props && h.props.role === 'switch'))
+    }
+    const triggerSwitch = (sw) => {
+      if (sw.props.onChange) sw.props.onChange({ target: { checked: !sw.props.checked } })
+      else sw.props.onClick()
+    }
+    const idleSwitch = findIdleSwitch(tree)
+    assert.ok(idleSwitch, 'idle 卡片应包含空闲提醒总开关')
+    // Toggle idleEnabled off -> hides idleSeconds; toggle back on -> reveals idleSeconds cleanly
+    triggerSwitch(idleSwitch)
+    tree = await m.root.settle()
+    assert.equal(findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '空闲提醒等待时间（秒）'), null, '关闭 idleEnabled 后应隐藏等待秒数输入框')
+    triggerSwitch(findIdleSwitch(tree))
+    tree = await m.root.settle()
 
     // graceSeconds: typing '90' stays '90' until blur -> clamps to 60 + graceNotice
-    const graceInput = findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '审批等待（秒）')
+    const graceInput = findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '审批延迟（秒）')
     graceInput.props.onChange({ target: { value: '90' } })
     tree = await m.root.settle()
-    assert.equal(findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '审批等待（秒）').props.value, '90')
-    findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '审批等待（秒）').props.onBlur()
+    assert.equal(findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '审批延迟（秒）').props.value, '90')
+    findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '审批延迟（秒）').props.onBlur()
     tree = await m.root.settle()
-    assert.equal(Number(findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '审批等待（秒）').props.value), 60)
+    assert.equal(Number(findOne(tree, (h) => h.type === 'input' && h.props['aria-label'] === '审批延迟（秒）').props.value), 60)
     assert.ok(collectText(tree).join('\n').includes('已按 60 秒保存'), 'graceSeconds 失焦超界应显示提示')
 
     // idleSeconds: typing '' stays '' until blur -> clamps to 1
@@ -774,33 +792,76 @@ test('7. 平滑数字输入：idleSeconds / graceSeconds / minDurationSec 清空
 })
 
 // ── 8. Live generic custom webhook template JSON preview (zero network calls) ──
-test('8. Webhook 自定义 JSON 模板实时预览：合法模板零网络渲染示例 JSON，非法模板隐藏预览', async () => {
-  const m = await mountView('panel', { config: { enabled: true, webhookEnabled: true, webhookTemplate: 'generic', webhookUrl: 'https://example.com/hook' } })
+test('8. Webhook 自定义 JSON 模板实时预览：合法模板零网络渲染示例 JSON，非法模板显示错误提示', async () => {
+  const m = await mountView('panel', {
+    config: {
+      enabled: true,
+      webhookEnabled: true,
+      webhookTemplate: 'generic',
+      webhookUrl: 'https://example.com/hook',
+      webhookTargets: [
+        {
+          id: 'primary',
+          name: 'Primary',
+          enabled: true,
+          hasUrl: true,
+          urlHost: 'example.com',
+          template: 'generic',
+          trigger: 'away',
+          kinds: ['success'],
+          payloadFormat: 'text',
+          quietPolicy: 'follow-local',
+        },
+      ],
+    },
+  })
   try {
     let tree = m.tree
     findOne(tree, (h) => h.type === 'button' && h.props['data-tab'] === 'rules').props.onClick()
     tree = await m.root.settle()
     const whHead = findOne(tree, (h) => h.type === 'button' && h.props['data-section'] === 'webhook')
     if (whHead.props['aria-expanded'] === 'false') { whHead.props.onClick(); tree = await m.root.settle() }
-    const advHead = findOne(tree, (h) => h.type === 'button' && h.props['data-section'] === 'webhookAdvanced')
-    if (advHead.props['aria-expanded'] === 'false') { advHead.props.onClick(); tree = await m.root.settle() }
+
+    // Open target edit -> moreRules -> dryRun toggle
+    const editBtn = findOne(tree, (h) => h.type === 'button' && h.props['data-action'] === 'webhook-target-edit' && h.props['data-target-id'] === 'primary')
+    assert.ok(editBtn, '应找到目标编辑按钮')
+    editBtn.props.onClick()
+    tree = await m.root.settle()
+
+    const moreBtn = findOne(tree, (h) => h.type === 'button' && h.props['data-action'] === 'webhook-target-more-rules' && h.props['data-target-id'] === 'primary')
+    assert.ok(moreBtn, '应找到更多规则折叠按钮')
+    moreBtn.props.onClick()
+    tree = await m.root.settle()
+
+    assert.equal(findOne(tree, (h) => h.props && h.props['data-role'] === 'dry-run-code'), null, 'Dry-Run 预览默认应折叠')
+    const dryRunToggle = findOne(tree, (h) => h.type === 'button' && h.props['data-action'] === 'webhook-target-dry-run-toggle' && h.props['data-target-id'] === 'primary')
+    assert.ok(dryRunToggle, '应找到 Dry-Run 折叠切换按钮')
+    dryRunToggle.props.onClick()
+    tree = await m.root.settle()
 
     const testCallsBefore = fetchCalls.filter((c) => c.url.includes('/webhook/test')).length
-    const tplArea = findOne(tree, (h) => h.type === 'textarea' && h.props['aria-label'] === '自定义 Webhook JSON 模板')
+    const tplArea = findOne(tree, (h) => h.type === 'textarea' && h.props['data-field'] === 'target-custom-template')
     assert.ok(tplArea, '应找到自定义模板输入框')
     tplArea.props.onChange({ target: { value: '{"msg":"{{title}}","kind":"{{type}}"}' } })
     tree = await m.root.settle()
 
-    const preview = findOne(tree, (h) => h.props && h.props['data-role'] === 'webhook-template-preview')
-    assert.ok(preview, '合法自定义模板应显示实时预览框')
+    const preview = findOne(tree, (h) => h.props && h.props['data-role'] === 'dry-run-code')
+    assert.ok(preview, '合法自定义模板应渲染 Dry-Run 实时预览框')
     const previewTxt = collectText(preview).join('\n')
-    assert.ok(previewTxt.includes('"msg": "title"') && previewTxt.includes('"kind": "success"'), '预览内容应包含替换后的示例 JSON：' + previewTxt)
+    assert.ok(previewTxt.includes('"msg": "title"') && previewTxt.includes('"kind": "success"'), '预览内容应包含替换后的脱敏示例 JSON：' + previewTxt)
     assert.equal(fetchCalls.filter((c) => c.url.includes('/webhook/test')).length, testCallsBefore, '实时预览不得发起任何网络请求')
 
-    // Invalid JSON hides preview
-    findOne(tree, (h) => h.type === 'textarea' && h.props['aria-label'] === '自定义 Webhook JSON 模板').props.onChange({ target: { value: '{invalid' } })
+    // Invalid JSON shows inline error and disables save without rendering unvalidated template
+    findOne(tree, (h) => h.type === 'textarea' && h.props['data-field'] === 'target-custom-template').props.onChange({ target: { value: '{invalid' } })
     tree = await m.root.settle()
-    assert.equal(findOne(tree, (h) => h.props && h.props['data-role'] === 'webhook-template-preview'), null, '非法模板不得显示预览框')
+    const tplBox = findOne(tree, (h) => h.props && h.props['data-role'] === 'target-custom-template')
+    const errNode = findOne(tplBox, (h) => h.props && h.props.role === 'alert' && isClass(h, 'dshnotify-inline-error'))
+    assert.ok(errNode, '非法 JSON 模板应显示行内错误提示')
+    const badPreviewTxt = collectText(findOne(tree, (h) => h.props && h.props['data-role'] === 'dry-run-code')).join('\n')
+    assert.ok(!badPreviewTxt.includes('{invalid') && !badPreviewTxt.includes('"msg"'), '非法模板不得将无效内容渲染进 Dry-Run 预览')
+    const saveBtn = findOne(tree, (h) => h.type === 'button' && h.props['data-action'] === 'webhook-targets-save')
+    assert.ok(saveBtn && saveBtn.props.disabled === true, '非法模板应禁用保存按钮')
+    assert.equal(fetchCalls.filter((c) => c.url.includes('/webhook/test')).length, testCallsBefore, '非法模板校验不得发起任何网络请求')
   } finally {
     m.root.unmount()
   }

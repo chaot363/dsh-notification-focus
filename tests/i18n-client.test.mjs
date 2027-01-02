@@ -80,12 +80,12 @@ test('词表卫生：死键 ui.banner.openSystem 已从六语删除（全仓无�
 test('STRINGS_UI: zh 值与改造前关键字面量逐字一致（抽样钉住）', () => {
   assert.equal(STRINGS_UI.zh['ui.row.enabled'], '启用通知提醒')
   assert.equal(STRINGS_UI.zh['ui.savebar.default'], '设置改动会自动保存')
-  assert.equal(STRINGS_UI.zh['ui.dnd.title'], '系统免打扰时静音语音/自定义提示音')
-  assert.equal(STRINGS_UI.zh['ui.dnd.desc'], '仅影响语音播报与自定义音，不影响通知本身；读取失败时不静音')
-  assert.equal(STRINGS_UI.zh['ui.test.desc'], '立刻弹一条示例提醒，只用于确认通知链路；测试通知会绕过静音时段')
+  assert.equal(STRINGS_UI.zh['ui.dnd.title'], '跟随系统免打扰')
+  assert.equal(STRINGS_UI.zh['ui.dnd.desc'], '系统开启免打扰时静音语音与自定义音效')
+  assert.equal(STRINGS_UI.zh['ui.test.desc'], '发送测试通知，验证弹窗与声音（绕过静音时段）')
   assert.equal(STRINGS_UI.zh['ui.loadFailure.desc'], '设置文件损坏或无法读取，已按默认值加载；保存会重建配置文件')
   assert.equal(STRINGS_UI.zh['ui.mute.ungrouped'], '未分组')
-  assert.equal(STRINGS_UI.zh['ui.history.empty'], '还没有通知记录。发生通知后会在这里看到最近 20 条。')
+  assert.equal(STRINGS_UI.zh['ui.history.empty'], '暂无通知记录')
   assert.equal(STRINGS_UI.zh['ui.lang.auto'], '跟随 DSH 全局')
   // P3-3 补钉（2026-12-16）：以下 6 键值以 git HEAD 改造前字面量为准（git show HEAD:plugins/dsh-notification/client.js 核对：
   // '自检超时，请完全退出 DSH 后重试' / '已保存播报音色：' + voice / '系统默认' / '共 ' + n + ' 个对话' / 按钮 '保存'、'取消'）

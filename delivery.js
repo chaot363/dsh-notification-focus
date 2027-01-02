@@ -1,8 +1,9 @@
 // origin: deepseek-v4.1-flash/w073-w2b-host | 2026-12-27T00:00:00+08:00 | 0.7.3 Wave 2B Host delivery module: cross-platform delivery, audio/TTS dispatch, webhook orchestration
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, extname } from 'node:path'
 import { th, resolveLocale } from './i18n.js'
+import { classifyAudioPlaybackFailure } from './health.js'
 import { clampSoundVolume, redactSecrets } from './toast-text.js'
 import { isTypeAllowed, shouldSuppressRepeatedError, errorSignature, isFocusFresh, ERROR_COOLDOWN_MS, applyWorkspaceRuleToGate } from './gating-policy.js'
 import { isDndGated } from './system-dnd.js'
@@ -10,7 +11,7 @@ import { mapSoundToMacosName, validateMacosAudioPath } from './macos-notify.js'
 import { validateLinuxAudioPath } from './linux-notify.js'
 import { formatActionXml, buildToastActions } from './pause-actions.js'
 import { WEBHOOK_TRIGGERS, redactWebhookUrl } from './webhook-contract.js'
-import { shouldSendWebhook, dispatchWebhookTargets } from './webhook.js'
+import { shouldSendWebhook, evalWebhookDecision, dispatchWebhookTargets } from './webhook.js'
 import { DIGEST_ELIGIBLE_KINDS } from './digest-buffer.js'
 
 // 离席 Webhook 正文解析（0.7.4）：只信调用方显式给出的 metadata-only `webhookBody`；
@@ -578,36 +579,58 @@ async function deliverTyped(formatted, opts = {}) {
     }
     return historyId
   }
+  const resolveWorkspacePath = () => {
+    if (typeof opts.workspacePath === 'string' && opts.workspacePath.trim()) return opts.workspacePath.trim()
+    if (typeof sid === 'string' && sid && typeof h.resolveSessionWorkspace === 'function') {
+      try { return String(h.resolveSessionWorkspace(sid) || '') } catch { return '' }
+    }
+    return ''
+  }
   const evalWebhook = () => {
     if (opts.skipWebhook === true) return { send: false, payloadFormat: h.WEBHOOK_PAYLOAD_FORMAT || 'text', multiTargets: false }
     const freshFocus = isFocusFresh(Date.now(), h.focusState)
     const isAway = opts.escalationAwayOverride === true || !freshFocus || h.focusState.away === true
     // 0.7.4：静音时段独立 Webhook 策略 + 事件类型过滤（kinds/quietPolicy 由 W1 webhook.js 共享契约校验）。
     const quietActive = Boolean(opts.quietActive)
+    const workspacePath = resolveWorkspacePath()
     const targets = Array.isArray(h.WEBHOOK_TARGETS) && h.WEBHOOK_TARGETS.length > 0 ? h.WEBHOOK_TARGETS : null
     if (targets) {
       const enabledTargets = targets.filter((t) => t && t.enabled)
       if (enabledTargets.length === 0) {
         if (h.webhookTelemetry) h.webhookTelemetry.recordDecision('skippedDisabled', 'disabled')
-        return { send: false, payloadFormat: 'text', multiTargets: true, isAway, quietActive }
+        return { send: false, payloadFormat: 'text', multiTargets: true, isAway, quietActive, workspacePath }
       }
       const withUrl = enabledTargets.filter((t) => typeof t.url === 'string' && t.url.trim() !== '')
       if (withUrl.length === 0) {
         if (h.webhookTelemetry) h.webhookTelemetry.recordDecision('skippedNoUrl', 'no-url')
-        return { send: false, payloadFormat: 'text', multiTargets: true, isAway, quietActive }
+        return { send: false, payloadFormat: 'text', multiTargets: true, isAway, quietActive, workspacePath }
       }
-      const eligible = withUrl.some((t) => shouldSendWebhook({
-        enabled: true, url: t.url, trigger: t.trigger, kind: formatted.kind, isAway,
-        kinds: Array.isArray(t.kinds) ? t.kinds : [], quietActive, quietPolicy: t.quietPolicy || 'follow-local',
+      const decisions = withUrl.map((t) => ({
+        target: t,
+        decision: evalWebhookDecision({
+          enabled: true, url: t.url, trigger: t.trigger, kind: formatted.kind, isAway,
+          kinds: Array.isArray(t.kinds) ? t.kinds : [], quietActive, quietPolicy: t.quietPolicy || 'follow-local',
+          workspaces: Array.isArray(t.workspaces) ? t.workspaces : [], workspacePath,
+        }),
       }))
+      const eligible = decisions.some((d) => d.decision.send)
       if (!eligible) {
+        let anyWorkspaceSkipped = false
+        for (const d of decisions) {
+          if (d.decision.reason === 'workspace') {
+            anyWorkspaceSkipped = true
+            if (h.webhookTelemetry && typeof h.webhookTelemetry.recordSkip === 'function' && d.target && d.target.id) {
+              h.webhookTelemetry.recordSkip(d.target.id, 'workspace')
+            }
+          }
+        }
         const anyQuietOk = !quietActive || withUrl.some((t) => shouldSendWebhook({
           enabled: true, url: t.url, trigger: 'always', kind: formatted.kind, isAway: true,
           kinds: [], quietActive, quietPolicy: t.quietPolicy || 'follow-local',
         }))
         if (!anyQuietOk) {
           if (h.webhookTelemetry) h.webhookTelemetry.recordDecision('skippedQuiet', 'quiet')
-          return { send: false, payloadFormat: 'text', multiTargets: true, isAway, quietActive }
+          return { send: false, payloadFormat: 'text', multiTargets: true, isAway, quietActive, workspacePath }
         }
         const anyKindOk = withUrl.some((t) => shouldSendWebhook({
           enabled: true, url: t.url, trigger: 'always', kind: formatted.kind, isAway: true,
@@ -615,12 +638,12 @@ async function deliverTyped(formatted, opts = {}) {
         }))
         if (!anyKindOk) {
           if (h.webhookTelemetry) h.webhookTelemetry.recordDecision('skippedKind', 'kind')
-          return { send: false, payloadFormat: 'text', multiTargets: true, isAway, quietActive }
+          return { send: false, payloadFormat: 'text', multiTargets: true, isAway, quietActive, workspacePath }
         }
-        if (h.webhookTelemetry) h.webhookTelemetry.recordDecision('skippedNotAway', 'not-away')
-        return { send: false, payloadFormat: 'text', multiTargets: true, isAway, quietActive }
+        if (!anyWorkspaceSkipped && h.webhookTelemetry) h.webhookTelemetry.recordDecision('skippedNotAway', 'not-away')
+        return { send: false, payloadFormat: 'text', multiTargets: true, isAway, quietActive, workspacePath }
       }
-      return { send: process.env.DSH_NOTIFICATION_NO_TOAST !== '1' || Boolean(h.webhookFetchOverride), payloadFormat: 'text', multiTargets: true, isAway, quietActive }
+      return { send: process.env.DSH_NOTIFICATION_NO_TOAST !== '1' || Boolean(h.webhookFetchOverride), payloadFormat: 'text', multiTargets: true, isAway, quietActive, workspacePath }
     }
     const quietPolicy = h.WEBHOOK_QUIET_POLICY || 'follow-local'
     const webhookKinds = Array.isArray(h.WEBHOOK_KINDS) ? h.WEBHOOK_KINDS : []
@@ -672,11 +695,19 @@ async function deliverTyped(formatted, opts = {}) {
       }, {
         isAway: Boolean(whEval.isAway),
         quietActive: Boolean(whEval.quietActive),
+        workspacePath: whEval.workspacePath || '',
         allowLoopbackHttp: h.webhookAllowLoopbackOverride,
         sender: h.webhookSender,
         fetchFn: h.webhookFetchOverride || undefined,
       }).then((results) => {
         if (!Array.isArray(results)) return
+        if (h.webhookTelemetry && typeof h.webhookTelemetry.recordSkip === 'function') {
+          for (const r of results) {
+            if (r && r.skipped && r.skipReason === 'workspace' && r.targetId) {
+              h.webhookTelemetry.recordSkip(r.targetId, 'workspace')
+            }
+          }
+        }
         const attempted = results.filter((r) => r && !r.skipped)
         if (attempted.length === 0) return
         const anyOk = attempted.some((r) => r.ok)
@@ -688,7 +719,24 @@ async function deliverTyped(formatted, opts = {}) {
         if (!anyOk && firstFail) {
           h.actionDiag('webhook failed: host=' + String(firstFail.host || '') + ' err=' + outcomeReason.slice(0, 60))
         }
-        if (h.webhookTelemetry) h.webhookTelemetry.recordDecision(whStatus, outcomeReason)
+        if (h.webhookTelemetry && typeof h.webhookTelemetry.record === 'function') {
+          for (const r of attempted) {
+            const rReason = r.ok ? 'ok' : String(r.error || (r.status ? 'http-' + r.status : 'failed'))
+            h.webhookTelemetry.record({
+              ok: Boolean(r.ok),
+              status: r.status ?? null,
+              reason: rReason,
+              host: r.host || '',
+              targetId: r.targetId || '',
+              kind: formatted.kind,
+              timeout: Boolean(r.timeout),
+              dropped: Boolean(r.dropped),
+              attempts: r.attempts,
+            })
+          }
+        } else if (h.webhookTelemetry) {
+          h.webhookTelemetry.recordDecision(whStatus, outcomeReason)
+        }
         if (typeof h.recordWebhookOutcome === 'function') {
           const okItem = attempted.find((r) => r.ok)
           h.recordWebhookOutcome({ ok: anyOk, status: (okItem || firstFail)?.status ?? null, reason: outcomeReason, attempts: 1 })
@@ -913,12 +961,23 @@ function pumpAudioQueue() {
     audioJobRunning = false
     pumpAudioQueue()
   }
+  let stderrText = ''
+  const STDERR_CAP = 1024
   try {
     const scriptArgs = Array.isArray(job.args) ? job.args : []
     child = h.spawn(h.POWERSHELL_EXE, [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', job.script, ...scriptArgs,
-    ], { stdio: 'ignore', windowsHide: true, env: h.psEnv(job.extra) })
+    ], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, env: h.psEnv(job.extra) })
     audioChild = child
+    try {
+      if (child && child.stderr && typeof child.stderr.on === 'function') {
+        child.stderr.on('data', (chunk) => {
+          if (stderrText.length >= STDERR_CAP) return
+          const s = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '')
+          stderrText = (stderrText + s).slice(0, STDERR_CAP)
+        })
+      }
+    } catch { /* ignore */ }
   } catch (e) {
     h.diag('external audio FAILED: ' + (e?.message || String(e)))
     job.notifyFail('spawn throw')
@@ -943,6 +1002,20 @@ function pumpAudioQueue() {
   child.on('exit', (code) => {
     if (epoch !== audioQueueEpoch) { done(); return }
     h.actionDiag('external audio exit=' + code)
+    if (job.script === h.PLAY_FILE_SCRIPT) {
+      if (code === 0) {
+        h.lastAudioError = null
+      } else {
+        const audioFile = job.extra && typeof job.extra.DSH_NOTIFICATION_AUDIO_FILE === 'string'
+          ? job.extra.DSH_NOTIFICATION_AUDIO_FILE : ''
+        const rawExt = extname(audioFile).toLowerCase()
+        const classified = classifyAudioPlaybackFailure({ code, stderr: stderrText, ext: rawExt, platform: h.runtimePlatform })
+        if (classified && classified.code === 'UNSUPPORTED_CODEC_OR_DECODE_FAILED') {
+          const safeExt = /^\.[a-z0-9]{1,8}$/.test(rawExt) ? rawExt : ''
+          h.lastAudioError = { code: 'UNSUPPORTED_CODEC_OR_DECODE_FAILED', ext: safeExt, at: Date.now() }
+        }
+      }
+    }
     // 播放失败（退出码非 0）若 toast 已被静音，通知会完全无声——回调让 deliver 用默认音重投。
     if (code !== 0) job.notifyFail('exit=' + code)
     done()

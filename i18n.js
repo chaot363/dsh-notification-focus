@@ -368,6 +368,9 @@ const ZH = Object.freeze({
   'host.digest.bodyCounts': '完成 {success} · 出错 {error} · 空闲 {idle}',
   'host.digest.bodyWithSessions': '{counts}（{sessions}）',
   'host.webhook.invalidTargets': '多目标 Webhook 配置无效（最多 4 项，需合法 HTTPS 地址）',
+  'host.schedule.prefix': '[定时任务] ',
+  'host.codec.oggOpusHint': 'Windows 缺少 .ogg/.opus 音频解码器，请在 Microsoft Store 安装「Web 媒体扩展」或改用 .wav/.mp3 文件',
+  'host.cua.deferredNote': '桌面操作静默窗内已延迟非紧急通知',
 })
 
 const EN = Object.freeze({
@@ -678,6 +681,9 @@ const EN = Object.freeze({
   'host.digest.bodyCounts': 'Completed {success} · Errors {error} · Idle {idle}',
   'host.digest.bodyWithSessions': '{counts} ({sessions})',
   'host.webhook.invalidTargets': 'Invalid multi-webhook targets (up to 4 valid HTTPS endpoints)',
+  'host.schedule.prefix': '[Scheduled] ',
+  'host.codec.oggOpusHint': 'Windows is missing an .ogg/.opus audio codec; install "Web Media Extensions" from Microsoft Store or use a .wav/.mp3 file instead',
+  'host.cua.deferredNote': 'Non-urgent notification deferred during desktop automation quiet window',
 })
 
 const STRINGS_BASE = { zh: ZH, en: EN }

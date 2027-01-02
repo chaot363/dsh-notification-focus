@@ -266,7 +266,7 @@ function makeFetch(config, calls, postReply) {
 const delay = (ms) => new Promise((resolveDelay) => setTimeout(resolveDelay, ms))
 const BANNER_TITLE = '设置文件读取失败'
 const BANNER_DESC = '设置文件损坏或无法读取，已按默认值加载；保存会重建配置文件'
-const SAMPLE_NOTE = '测试通知会绕过静音时段'
+const SAMPLE_NOTE = '绕过静音时段'
 
 async function mountSettings(which, patch = {}, opts = {}) {
   const calls = []
@@ -371,8 +371,8 @@ test('保存响应仍带 settingsLoadFailure：提示保留，不误清', async 
 })
 
 // ── B5 系统免打扰门控开关（2026-12-12 新增）────────────────────────────────
-const DND_LABEL = '系统免打扰时静音语音/自定义提示音'
-const DND_DESC = '仅影响语音播报与自定义音，不影响通知本身；读取失败时不静音'
+const DND_LABEL = '跟随系统免打扰'
+const DND_DESC = '系统开启免打扰时静音语音与自定义音效'
 
 test('B5 系统免打扰开关：两入口都渲染、默认关、开启后自动保存 respectSystemDnd=true', async () => {
   for (const which of ['panel', 'bundle']) {
@@ -463,7 +463,7 @@ test('B5：切换「系统免打扰时静音」保存后重拉 /status', async (
   try {
     const statusBefore = calls.filter((call) => call.method === 'GET' && call.url.includes('/status')).length
     const toggle = findHost(tree, (host) => host.type === 'input' && host.props &&
-      host.props['aria-label'] === '系统免打扰时静音语音/自定义提示音')
+      host.props['aria-label'] === '跟随系统免打扰')
     assert.ok(toggle, '缺少系统免打扰静音开关')
     toggle.props.onChange()
     await root.settle()
@@ -502,7 +502,7 @@ test('G4：整组静默满额提示出现后，行内解除一条会话应清掉
     return n
   }
   const isMutedInlineBtn = (host) => host.type === 'button' && host.props &&
-    host.props['aria-pressed'] === 'true' && collectText(host).join('').includes('免打扰中')
+    host.props['aria-pressed'] === 'true' && collectText(host).join('').includes('已静音')
   // 假会话快照：满额组（x/y 均未静音）触发 200 上限提示；待解除组（a 已静音、b 未静音）供行内解除。
   fakeSessionsById = {
     'sess-x': { title: '满额组会话甲', updatedAt: 3000 },
@@ -772,7 +772,7 @@ test('F15 客户端 409→reload（mutedSessions）：被拒的免打扰不留�
     header.props.onClick()
     const expanded = await root.settle()
     const muteBtn = findHost(expanded, (host) => host.type === 'button' && host.props &&
-      String(host.props.className).includes('dshnotify-select') && String(host.props['aria-pressed']) === 'false' &&
+      String(host.props.className).includes('dshnotify-mutebtn') && String(host.props['aria-pressed']) === 'false' &&
       collectText(host).join('').includes('提醒中'))
     assert.ok(muteBtn, '找不到未静音会话的「提醒中」按钮')
     muteBtn.props.onClick() // 走真实 onClick → saveMuted(['sess-a']) → POST mutedAdd → 409 → 重载
@@ -780,10 +780,10 @@ test('F15 客户端 409→reload（mutedSessions）：被拒的免打扰不留�
     await delay(150)
     const after = await root.settle()
     const mutedBtn = findHost(after, (host) => host.type === 'button' && host.props &&
-      String(host.props.className).includes('dshnotify-select') && String(host.props['aria-pressed']) === 'true')
+      String(host.props.className).includes('dshnotify-mutebtn') && String(host.props['aria-pressed']) === 'true')
     assert.equal(mutedBtn, null, '409 重载后被拒的会话不得仍显示为「免打扰中」')
     const reminding = findHost(after, (host) => host.type === 'button' && host.props &&
-      String(host.props.className).includes('dshnotify-select') && String(host.props['aria-pressed']) === 'false')
+      String(host.props.className).includes('dshnotify-mutebtn') && String(host.props['aria-pressed']) === 'false')
     assert.ok(reminding, '重载后应回到宿主真值「提醒中」状态')
     assert.ok(collectText(reminding).join('').includes('提醒中'))
     assert.equal(configGets, 2, 'mutedSessions 的 409 也必须触发一次配置重载 GET')
@@ -842,7 +842,7 @@ test('F15 客户端 409 后重载期间的新编辑：保留新编辑（叠在�
     errorToggle.props.onChange()
     // 同时改一个换算型普通字段（审批等待秒数 6→9）：验证新编辑覆盖不只对 types 生效，
     // 且 graceSeconds→approvalGraceMs 的 state/config 映射在重载叠加时正确。
-    const graceInput = findHost(midReload, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '审批等待（秒）')
+    const graceInput = findHost(midReload, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '审批延迟（秒）')
     assert.ok(graceInput, '重载途中应仍可渲染审批等待秒数输入框')
     graceInput.props.onChange({ target: { value: '9' } })
     await root.settle()
@@ -853,7 +853,7 @@ test('F15 客户端 409 后重载期间的新编辑：保留新编辑（叠在�
     const errorAfter = findKindToggle(afterReload, '出错')
     assert.equal(successAfter.props.checked, true, '被拒的旧差量（关任务完成）必须被宿主真值覆盖回开启')
     assert.equal(errorAfter.props.checked, false, '409 后重载期间的新编辑（关出错）必须保留')
-    const graceAfter = findHost(afterReload, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '审批等待（秒）')
+    const graceAfter = findHost(afterReload, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '审批延迟（秒）')
     assert.equal(String(graceAfter.props.value), '9', '重载途中改的审批等待秒数（换算型字段）也必须保留')
     // 自动保存 effect 应在保留新编辑后按新 rev 只补发新差量。
     await delay(650)
@@ -949,7 +949,7 @@ test('F14 客户端：保存开启门控后首探针未到显示未知，待首�
   try {
     const first = await root.settle()
     assert.equal(statusCalls, 1, '前置：挂载时拉一次 /status')
-    const dndToggle = findHost(first, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '系统免打扰时静音语音/自定义提示音')
+    const dndToggle = findHost(first, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '跟随系统免打扰')
     assert.ok(dndToggle, '找不到系统免打扰门控开关')
     dndToggle.props.onChange()
     await root.settle()
@@ -1191,7 +1191,7 @@ test('F15 连续 409 收敛：重载在飞时新编辑的保存再遇 409 → �
     assert.equal(configGets, 2, '前置：第一次 409 应触发重载 GET #1')
     assert.equal(reloadResolvers.length, 1, '前置：GET #1 应处于挂起状态')
     // GET #1 仍挂起时改审批秒数 6→9；400ms 后自动保存仍用旧 revRef=4 → 再 409 → 触发 GET #2
-    const graceInput = findHost(tree, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '审批等待（秒）')
+    const graceInput = findHost(tree, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '审批延迟（秒）')
     assert.ok(graceInput, '找不到审批等待输入框')
     graceInput.props.onChange({ target: { value: '9' } })
     await root.settle()
@@ -1203,7 +1203,7 @@ test('F15 连续 409 收敛：重载在飞时新编辑的保存再遇 409 → �
     await delay(20)
     const after = await root.settle()
     assert.equal(findKindToggle(after, '任务完成').props.checked, true, '被拒的旧差量（关任务完成）必须被宿主真值覆盖回开启')
-    const graceAfter = findHost(after, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '审批等待（秒）')
+    const graceAfter = findHost(after, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '审批延迟（秒）')
     assert.equal(String(graceAfter.props.value), '9', '连续 409 收敛后，在途新编辑（审批秒数 9）仍必须保留')
     await delay(650)
     await root.settle()
@@ -1324,7 +1324,7 @@ test('F15 409 在途编辑边界：POST 挂起期间改的另一字段不被吞�
     assert.equal(typeof releaseFirstPost, 'function', '前置：第一次保存 POST 应已发出并挂起')
     const pendingTree = await root.settle()
     // POST 还在途（尚未回 409）→ 用户改另一字段：审批等待 6→9
-    const graceInput = findHost(pendingTree, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '审批等待（秒）')
+    const graceInput = findHost(pendingTree, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '审批延迟（秒）')
     assert.ok(graceInput, '找不到审批等待输入框')
     graceInput.props.onChange({ target: { value: '9' } })
     await root.settle()
@@ -1333,7 +1333,7 @@ test('F15 409 在途编辑边界：POST 挂起期间改的另一字段不被吞�
     await delay(30)
     const afterReload = await root.settle()
     const successAfter = findKindToggle(afterReload, '任务完成')
-    const graceAfter = findHost(afterReload, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '审批等待（秒）')
+    const graceAfter = findHost(afterReload, (host) => host.type === 'input' && host.props && host.props['aria-label'] === '审批延迟（秒）')
     assert.equal(successAfter.props.checked, true, '被拒的旧差量（关任务完成）必须被宿主真值覆盖回开启')
     assert.equal(String(graceAfter.props.value), '9', 'POST 在途 RTT 内改的另一字段（审批秒数 9）必须保留，不得被 409 快照吞掉')
     await delay(650) // 重载后自动补发新编辑

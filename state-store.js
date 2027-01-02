@@ -137,9 +137,16 @@ export const DEFAULT_STATE = Object.freeze({
   quietDays: [],
   // DSH 0.4 子代理出错提醒：默认关，纯非敏感布尔。
   notifySubagentErrors: false,
+  // 0.4.1 / 0.8.0 非敏感偏好：CUA 静默窗口（0..120000ms，0=关）、定时任务通知模式、远端 Web 镜像开关。
+  cuaQuietWindowMs: 0,
+  scheduleNotifyMode: 'errors-only',
+  remoteWebMirror: false,
   // 界面语言设置（i18n P1）：auto=跟随 DSH 全局语言（默认，与旧行为等价），其余为六种手动语言。
   language: 'auto',
 })
+
+export const CUA_QUIET_WINDOW_MAX_MS = 120000
+export const SCHEDULE_NOTIFY_MODES = Object.freeze(['errors-only', 'all', 'silent'])
 
 export const VOICE_RE = /^(?!-)[\p{L}\p{M}\p{N} ._()+-]{0,100}$/u
 // 允许中文路径；只挡控制字符/URL/通配符/UNC/引号，要求 Windows 绝对路径
@@ -406,6 +413,18 @@ export function validateState(state, now = Date.now(), platform = process.platfo
   if (typeof state.tabTitleBadge === 'boolean') {
     out.tabTitleBadge = state.tabTitleBadge
   }
+  if (typeof state.cuaQuietWindowMs === 'number' && Number.isFinite(state.cuaQuietWindowMs)) {
+    const clamped = Math.max(0, Math.min(CUA_QUIET_WINDOW_MAX_MS, Math.round(state.cuaQuietWindowMs)))
+    out.cuaQuietWindowMs = clamped === 0 ? 0 : clamped
+  }
+  if (state.scheduleNotifyMode !== undefined) {
+    out.scheduleNotifyMode = SCHEDULE_NOTIFY_MODES.includes(state.scheduleNotifyMode)
+      ? state.scheduleNotifyMode
+      : 'errors-only'
+  }
+  if (typeof state.remoteWebMirror === 'boolean') {
+    out.remoteWebMirror = state.remoteWebMirror
+  }
   // 0.8.0 按工作区规则（规范化路径 -> 'muted'|'urgent-only'|'always-notify'，最多 50 条）。
   if (isPlainObject(state.workspaceRules)) {
     const seen = new Set()
@@ -476,7 +495,12 @@ export function mergeDefaults(partial, platform = process.platform) {
     webhookCustomHeaders: clean.webhookCustomHeaders !== undefined ? { ...clean.webhookCustomHeaders } : { ...DEFAULT_STATE.webhookCustomHeaders },
     webhookCustomTemplate: clean.webhookCustomTemplate !== undefined ? clean.webhookCustomTemplate : DEFAULT_STATE.webhookCustomTemplate,
     webhookTargets: clean.webhookTargets !== undefined
-      ? clean.webhookTargets.map((t) => ({ ...t, kinds: t.kinds.slice(), customHeaders: { ...t.customHeaders } }))
+      ? clean.webhookTargets.map((t) => ({
+        ...t,
+        kinds: t.kinds.slice(),
+        workspaces: Array.isArray(t.workspaces) ? t.workspaces.slice() : [],
+        customHeaders: { ...t.customHeaders },
+      }))
       : DEFAULT_STATE.webhookTargets.slice(),
     digestWindowSec: clean.digestWindowSec !== undefined ? clean.digestWindowSec : DEFAULT_STATE.digestWindowSec,
     autoDismissToasts: clean.autoDismissToasts !== undefined ? clean.autoDismissToasts : DEFAULT_STATE.autoDismissToasts,
@@ -487,6 +511,9 @@ export function mergeDefaults(partial, platform = process.platform) {
     mutedWorkspaces: clean.mutedWorkspaces !== undefined ? clean.mutedWorkspaces.slice() : DEFAULT_STATE.mutedWorkspaces.slice(),
     quietDays: clean.quietDays !== undefined ? clean.quietDays.slice() : DEFAULT_STATE.quietDays.slice(),
     notifySubagentErrors: clean.notifySubagentErrors !== undefined ? clean.notifySubagentErrors : DEFAULT_STATE.notifySubagentErrors,
+    cuaQuietWindowMs: clean.cuaQuietWindowMs !== undefined ? clean.cuaQuietWindowMs : DEFAULT_STATE.cuaQuietWindowMs,
+    scheduleNotifyMode: clean.scheduleNotifyMode !== undefined ? clean.scheduleNotifyMode : DEFAULT_STATE.scheduleNotifyMode,
+    remoteWebMirror: clean.remoteWebMirror !== undefined ? clean.remoteWebMirror : DEFAULT_STATE.remoteWebMirror,
     language: clean.language !== undefined ? clean.language : DEFAULT_STATE.language,
   }
 }

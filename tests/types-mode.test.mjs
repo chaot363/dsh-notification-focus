@@ -209,6 +209,6 @@ test('config 路由: POST custom+[] 生效且响应正确；非法值回退 all'
 // ── 6. Client 界面文案：旧「全关仍全开」提示必须消失 ─────────────────────
 test('Client 提示语改为新语义，旧的"全关仍然四类都提醒"必须消失', () => {
   assert.ok(!clientSrc.includes('把四个都关掉仍然是四类都提醒'), '旧的误导提示必须删除')
-  assert.ok(clientSrc.includes('四类都关 = 这四类都不提醒'), '要有新语义说明')
+  assert.ok(clientSrc.includes('按场景分别开关提醒与提示音'), '要有新语义说明')
   assert.ok(clientSrc.includes('typesMode'), 'client 必须读写 typesMode')
 })

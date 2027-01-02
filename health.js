@@ -11,6 +11,7 @@
 
 import { th } from './i18n.js'
 import { WEBHOOK_TEMPLATES, WEBHOOK_TRIGGERS } from './state-store.js'
+import { formatDshContractSection } from './dsh-contract.js'
 
 /** SHQueryUserNotificationState 的枚举名（探针里的 qunsName 用同一套字符串） */
 export const QUNS_NAMES = {
@@ -778,6 +779,7 @@ export function buildDiagnosticReport({
   configSummary, enabled, typesMode, types, alwaysNotify, minDurationSec,
   quietNow, quietStart, quietEnd, snoozeActive, respectSystemDnd, mutedSessionsCount, lastSuppressed,
   webhookTargetsEnabledCount, digestWindowSec, autoDismissToasts, workspaceRulesCount,
+  dshContract,
   sensitiveValues, redactValues, knownSensitiveValues, sensitiveValueList,
 }, locale = 'zh') {
   const lines = []
@@ -1211,6 +1213,12 @@ export function buildDiagnosticReport({
     lines.push(th(locale, 'host.health.report.notDeliveredYet'))
   }
   put(th(locale, 'host.health.report.consecutiveFailures'), String(failStreak || 0))
+  if (dshContract && typeof dshContract === 'object') {
+    lines.push('')
+    for (const rawLine of formatDshContractSection(dshContract)) {
+      lines.push(scrubDiagnosticText(rawLine))
+    }
+  }
   let reportText = lines.join('\n')
   // 0.7.4：可选的值级精确擦除（已知敏感值清单，如 Webhook URL/密钥/自定义头/模板）。
   // 过滤短串、普通版本号与系统目录，避免误删 0.7.4、/usr/bin/env 等无害内容。
@@ -1243,4 +1251,39 @@ export function buildIssueUrl(text, repo = 'chaot363/dsh-notification-focus', lo
   const clipped = String(text || '').slice(0, 6000)
   const body = hint ? hint + '\n\n' + clipped : clipped
   return 'https://github.com/' + repo + '/issues/new?title=' + encodeURIComponent(title) + '&body=' + encodeURIComponent(body)
+}
+
+/**
+ * Classifies audio playback failures (e.g. play-file.ps1 stderr token
+ * UNSUPPORTED_CODEC_OR_DECODE_FAILED for .ogg/.opus on Windows) and returns
+ * a clean localized guidance key, or null when unrecognized.
+ */
+export function classifyAudioPlaybackFailure(detail) {
+  if (!detail) return null
+  const text = typeof detail === 'string'
+    ? detail
+    : [detail.code, detail.stderr, detail.stderrTail, detail.error, detail.message, detail.reason, detail.detail]
+        .filter((v) => typeof v === 'string' && v.trim() !== '')
+        .join(' ')
+  if (!text) return null
+  if (/UNSUPPORTED_CODEC_OR_DECODE_FAILED/i.test(text)) {
+    return {
+      code: 'UNSUPPORTED_CODEC_OR_DECODE_FAILED',
+      guidanceKey: 'host.codec.oggOpusHint',
+    }
+  }
+  const extHint = typeof detail === 'object' && detail !== null
+    ? String(detail.ext || detail.file || detail.path || '')
+    : text
+  const platformHint = typeof detail === 'object' && detail !== null && detail.platform
+    ? String(detail.platform)
+    : ''
+  const isWinPlatform = !platformHint || platformHint === 'win32' || /windows/i.test(platformHint)
+  if (isWinPlatform && /\.(?:ogg|opus)\b/i.test(extHint) && /(?:codec|decode|mediafailed|unsupported)/i.test(text)) {
+    return {
+      code: 'UNSUPPORTED_CODEC_OR_DECODE_FAILED',
+      guidanceKey: 'host.codec.oggOpusHint',
+    }
+  }
+  return null
 }

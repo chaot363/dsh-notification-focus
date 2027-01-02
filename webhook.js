@@ -17,7 +17,9 @@ import {
   MAX_WEBHOOK_CUSTOM_TEMPLATE_LEN,
   MAX_WEBHOOK_TARGETS,
   WEBHOOK_TARGET_ID_RE,
+  RESERVED_WEBHOOK_TARGET_IDS,
   MAX_WEBHOOK_TARGET_NAME_LEN,
+  MAX_WEBHOOK_TARGET_WORKSPACES,
   FORBIDDEN_WEBHOOK_HEADERS,
   WEBHOOK_TEMPLATE_PLACEHOLDERS,
   classifyHost,
@@ -32,6 +34,8 @@ import {
   WEBHOOK_PAYLOAD_FORMATS,
   WEBHOOK_QUIET_POLICIES,
   validateWebhookKinds,
+  normalizeWebhookWorkspacePath,
+  validateWebhookWorkspaces,
   validateWebhookTarget,
   validateWebhookTargets,
   redactWebhookTargetForClient,
@@ -55,7 +59,9 @@ export {
   MAX_WEBHOOK_CUSTOM_TEMPLATE_LEN,
   MAX_WEBHOOK_TARGETS,
   WEBHOOK_TARGET_ID_RE,
+  RESERVED_WEBHOOK_TARGET_IDS,
   MAX_WEBHOOK_TARGET_NAME_LEN,
+  MAX_WEBHOOK_TARGET_WORKSPACES,
   FORBIDDEN_WEBHOOK_HEADERS,
   WEBHOOK_TEMPLATE_PLACEHOLDERS,
   classifyHost,
@@ -66,6 +72,8 @@ export {
   validateWebhookCustomHeaders,
   validateWebhookCustomTemplate,
   renderWebhookCustomTemplate,
+  normalizeWebhookWorkspacePath,
+  validateWebhookWorkspaces,
   validateWebhookTarget,
   validateWebhookTargets,
   redactWebhookTargetForClient,
@@ -88,6 +96,7 @@ const NTFY_FALLBACK_TITLE = 'DSH Notification'
 
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F]/g
 const PRINTABLE_ASCII_RE = /^[\x20-\x7E]+$/
+const RESERVED_TARGET_IDS_SET = new Set(RESERVED_WEBHOOK_TARGET_IDS)
 
 /**
  * Official DingTalk custom-robot signing:
@@ -117,37 +126,67 @@ export function computeFeishuSign(secret, timestampSec) {
   return { timestamp: ts, sign }
 }
 
-export function shouldSendWebhook(options = {}) {
+function workspaceMatchKey(normPath) {
+  return /^[A-Za-z]:(?:\/|$)/.test(normPath) ? normPath.toLowerCase() : normPath
+}
+
+export function evalWebhookDecision(options = {}) {
   const {
     enabled, url, trigger = 'away', kind = 'success', isAway = false,
     kinds = [], quietActive = false, quietPolicy = 'follow-local',
+    workspaces = [], workspacePath = '',
   } = options && typeof options === 'object' ? options : {}
 
-  if (!enabled) return false
-  if (typeof url !== 'string' || url.trim() === '') return false
+  if (!enabled) return { send: false, reason: 'disabled' }
+  if (typeof url !== 'string' || url.trim() === '') return { send: false, reason: 'no-url' }
 
   // Quiet-hours gate (0.7.4): local quiet hours always win unless the policy explicitly opts out.
   if (quietActive === true) {
     const policy = WEBHOOK_QUIET_POLICIES.includes(quietPolicy) ? quietPolicy : 'follow-local'
-    if (policy === 'follow-local' || policy === 'block-all') return false
+    if (policy === 'follow-local' || policy === 'block-all') return { send: false, reason: 'quiet' }
     if (policy === 'allow-urgent' && !(kind === 'approval' || kind === 'error' || kind === 'needs-input')) {
-      return false
+      return { send: false, reason: 'quiet' }
     }
     // 'allow-all' continues.
   }
 
   // Event-kind filter (0.7.4): empty/absent list means all kinds.
   if (Array.isArray(kinds) && kinds.length > 0) {
-    if (!kinds.includes(kind)) return false
+    if (!kinds.includes(kind)) return { send: false, reason: 'kind' }
+  }
+
+  // Local-only workspace filter (0.8.0): empty/absent list means all workspaces.
+  if (Array.isArray(workspaces) && workspaces.length > 0) {
+    const normWs = normalizeWebhookWorkspacePath(workspacePath)
+    if (!normWs) return { send: false, reason: 'workspace' }
+    const wsKey = workspaceMatchKey(normWs)
+    let matched = false
+    for (const entry of workspaces) {
+      const normEntry = normalizeWebhookWorkspacePath(entry)
+      if (!normEntry) continue
+      if (wsKey === workspaceMatchKey(normEntry)) {
+        matched = true
+        break
+      }
+    }
+    if (!matched) return { send: false, reason: 'workspace' }
   }
 
   const normalizedTrigger = WEBHOOK_TRIGGERS.includes(trigger) ? trigger : 'away'
-  if (normalizedTrigger === 'always') return true
+  if (normalizedTrigger === 'always') return { send: true, reason: 'ok' }
   if (normalizedTrigger === 'urgent') {
-    return kind === 'approval' || kind === 'error' || kind === 'needs-input'
+    return (kind === 'approval' || kind === 'error' || kind === 'needs-input')
+      ? { send: true, reason: 'ok' }
+      : { send: false, reason: 'trigger' }
   }
   // 'away'
-  return isAway === true || kind === 'idle'
+  return (isAway === true || kind === 'idle')
+    ? { send: true, reason: 'ok' }
+    : { send: false, reason: 'trigger' }
+}
+
+export function shouldSendWebhook(options = {}) {
+  return evalWebhookDecision(options).send
 }
 
 function sanitizeField(value, maxLen) {
@@ -1220,6 +1259,9 @@ export async function dispatchWebhookTargets(targets, event, opts = {}) {
   const isAway = Boolean(options.isAway ?? options.away ?? false)
   const quietActive = Boolean(options.quietActive ?? options.quietNow ?? false)
   const allowLoopbackHttp = Boolean(options.allowLoopbackHttp)
+  const workspacePath = typeof options.workspacePath === 'string'
+    ? options.workspacePath
+    : (typeof ev.workspacePath === 'string' ? ev.workspacePath : '')
   const sendFn = (options.sender && typeof options.sender.send === 'function')
     ? options.sender.send
     : sendWebhookNotification
@@ -1233,7 +1275,7 @@ export async function dispatchWebhookTargets(targets, event, opts = {}) {
     const targetId = typeof target.id === 'string' ? target.id : ''
     const host = safeHostForOptions({ url: target.url, allowLoopbackHttp })
 
-    const allowed = shouldSendWebhook({
+    const decision = evalWebhookDecision({
       enabled: target.enabled,
       url: target.url,
       trigger: target.trigger,
@@ -1242,10 +1284,12 @@ export async function dispatchWebhookTargets(targets, event, opts = {}) {
       kinds: target.kinds,
       quietActive,
       quietPolicy: target.quietPolicy,
+      workspaces: target.workspaces,
+      workspacePath,
     })
 
-    if (!allowed) {
-      results[i] = { targetId, ok: false, status: 0, host, error: '', skipped: true }
+    if (!decision.send) {
+      results[i] = { targetId, ok: false, status: 0, host, error: '', skipped: true, skipReason: decision.reason }
       continue
     }
 
@@ -1284,6 +1328,9 @@ export async function dispatchWebhookTargets(targets, event, opts = {}) {
           status: Number(res.status || 0),
           host: typeof res.host === 'string' && res.host ? res.host : job.host,
           error: typeof res.error === 'string' ? res.error : '',
+          ...(res.timeout ? { timeout: true } : {}),
+          ...(res.dropped ? { dropped: true } : {}),
+          ...(Number.isFinite(res.attempts) ? { attempts: res.attempts } : {}),
         }
       } else {
         results[job.index] = {
@@ -1308,11 +1355,32 @@ const TELEMETRY_KIND_LOOKUP = new Map(
   TELEMETRY_KINDS.map((kind) => [kind.toLowerCase().replace(/[^a-z0-9]/g, ''), kind]),
 )
 const TELEMETRY_REASON_RE = /^[a-z0-9_-]*$/i
+const TELEMETRY_STRICT_REASON_RE = /^[a-z0-9_-]{1,48}$/
+const TELEMETRY_EVENT_KIND_RE = /^[a-z0-9_-]{1,24}$/
+const MAX_TELEMETRY_TARGETS = 8
+const MAX_TELEMETRY_RECENT_FAILURES = 10
+
+function sanitizeTelemetryHost(rawHost) {
+  if (typeof rawHost !== 'string') return ''
+  const trimmed = rawHost.trim()
+  if (!trimmed) return ''
+  try {
+    const u = trimmed.includes('://') ? new URL(trimmed) : new URL('https://' + trimmed)
+    const host = String(u.hostname || '').toLowerCase()
+    if (!host || host.length > 253) return ''
+    if (!/^[a-z0-9.-]+$|^\[[0-9a-f:]+\]$/i.test(host)) return ''
+    return host
+  } catch {
+    return ''
+  }
+}
 
 export function createWebhookTelemetry() {
   const counters = {}
   for (const kind of TELEMETRY_KINDS) counters[kind] = 0
   let lastDecision = null
+  const byTarget = new Map()
+  const recentFailures = []
 
   function normalizeKind(kind) {
     if (typeof kind !== 'string') return null
@@ -1329,6 +1397,50 @@ export function createWebhookTelemetry() {
     return cutoff
   }
 
+  function sanitizeFailureReason(reason) {
+    if (typeof reason !== 'string') return 'unknown'
+    const cutoff = reason.trim().toLowerCase().slice(0, 48)
+    if (!cutoff || !TELEMETRY_STRICT_REASON_RE.test(cutoff)) return 'unknown'
+    return cutoff
+  }
+
+  function sanitizeTargetId(rawId) {
+    if (typeof rawId !== 'string') return ''
+    const trimmed = rawId.trim()
+    if (!WEBHOOK_TARGET_ID_RE.test(trimmed)) return ''
+    if (RESERVED_TARGET_IDS_SET.has(trimmed.toLowerCase())) return ''
+    return trimmed
+  }
+
+  function sanitizeEventKind(rawKind) {
+    if (typeof rawKind !== 'string') return ''
+    const trimmed = rawKind.trim().toLowerCase()
+    return TELEMETRY_EVENT_KIND_RE.test(trimmed) ? trimmed : ''
+  }
+
+  function getOrCreateTargetBucket(targetId) {
+    const safeId = sanitizeTargetId(targetId)
+    if (!safeId) return null
+    let bucket = byTarget.get(safeId)
+    if (!bucket) {
+      if (byTarget.size >= MAX_TELEMETRY_TARGETS) return null
+      bucket = {
+        sent: 0,
+        failed: 0,
+        timeout: 0,
+        dropped: 0,
+        retried: 0,
+        skippedWorkspace: 0,
+        lastStatus: null,
+        lastOk: null,
+        lastReason: '',
+        lastAt: null,
+      }
+      byTarget.set(safeId, bucket)
+    }
+    return bucket
+  }
+
   function recordDecision(kind, reason = '', at = Date.now()) {
     const normalized = normalizeKind(kind)
     if (!normalized) return null
@@ -1339,20 +1451,104 @@ export function createWebhookTelemetry() {
     return { ...lastDecision }
   }
 
+  function record(entry = {}) {
+    const e = entry && typeof entry === 'object' ? entry : {}
+    const ok = Boolean(e.ok)
+    const timeout = Boolean(e.timeout)
+    const dropped = Boolean(e.dropped)
+    const outcome = ok ? 'sent' : (timeout ? 'timeout' : (dropped ? 'dropped' : 'failed'))
+    const numericAt = Number(e.at)
+    const safeAt = Number.isFinite(numericAt) ? Math.floor(numericAt) : Date.now()
+    const safeReason = sanitizeReason(e.reason)
+    const safeStatus = (typeof e.status === 'number' && Number.isFinite(e.status)) ? Math.floor(e.status) : null
+    const safeTargetId = sanitizeTargetId(e.targetId)
+    const safeHost = sanitizeTelemetryHost(e.host)
+    const safeEventKind = sanitizeEventKind(e.kind)
+
+    counters[outcome] += 1
+    lastDecision = { kind: outcome, at: safeAt, reason: safeReason }
+
+    if (safeTargetId) {
+      const bucket = getOrCreateTargetBucket(safeTargetId)
+      if (bucket) {
+        bucket[outcome] += 1
+        if (typeof e.retried === 'number' && Number.isFinite(e.retried) && e.retried > 0) {
+          bucket.retried += Math.floor(e.retried)
+        } else if (typeof e.attempts === 'number' && Number.isFinite(e.attempts) && e.attempts > 1) {
+          bucket.retried += Math.floor(e.attempts - 1)
+        }
+        bucket.lastStatus = safeStatus
+        bucket.lastOk = ok
+        bucket.lastReason = safeReason
+        bucket.lastAt = safeAt
+      }
+    }
+
+    if (!ok) {
+      recentFailures.unshift({
+        at: safeAt,
+        targetId: safeTargetId,
+        host: safeHost,
+        status: safeStatus,
+        reason: sanitizeFailureReason(e.reason || outcome),
+        kind: safeEventKind,
+      })
+      if (recentFailures.length > MAX_TELEMETRY_RECENT_FAILURES) {
+        recentFailures.length = MAX_TELEMETRY_RECENT_FAILURES
+      }
+    }
+
+    return { ...lastDecision }
+  }
+
+  function recordSkip(targetId, reason = '', at = Date.now()) {
+    const safeId = sanitizeTargetId(targetId)
+    if (!safeId) return null
+    const bucket = getOrCreateTargetBucket(safeId)
+    if (!bucket) return null
+    const numericAt = Number(at)
+    const safeAt = Number.isFinite(numericAt) ? Math.floor(numericAt) : Date.now()
+    const safeReason = sanitizeReason(reason)
+    if (safeReason.toLowerCase() === 'workspace') {
+      bucket.skippedWorkspace += 1
+    }
+    bucket.lastReason = safeReason
+    bucket.lastAt = safeAt
+    return { targetId: safeId, reason: safeReason, at: safeAt }
+  }
+
   function snapshot() {
     const copyCounters = {}
     for (const kind of TELEMETRY_KINDS) copyCounters[kind] = counters[kind]
-    return {
+    const out = {
       counters: copyCounters,
       lastDecision: lastDecision ? { ...lastDecision } : null,
     }
+    const copyByTarget = byTarget.size > 0 ? Object.create(null) : {}
+    for (const [id, bucket] of byTarget.entries()) {
+      copyByTarget[id] = { ...bucket }
+    }
+    const copyFailures = recentFailures.map((f) => ({ ...f }))
+    if (byTarget.size > 0) {
+      out.byTarget = copyByTarget
+    } else {
+      Object.defineProperty(out, 'byTarget', { value: copyByTarget, enumerable: false, configurable: true, writable: true })
+    }
+    if (recentFailures.length > 0) {
+      out.recentFailures = copyFailures
+    } else {
+      Object.defineProperty(out, 'recentFailures', { value: copyFailures, enumerable: false, configurable: true, writable: true })
+    }
+    return out
   }
 
   function reset() {
     for (const kind of TELEMETRY_KINDS) counters[kind] = 0
     lastDecision = null
+    byTarget.clear()
+    recentFailures.length = 0
     return snapshot()
   }
 
-  return { recordDecision, snapshot, reset }
+  return { recordDecision, record, recordSkip, snapshot, reset }
 }

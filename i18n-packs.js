@@ -310,6 +310,9 @@ export const PACKS = {
     "host.digest.bodyCounts": "完成 {success} · 出錯 {error} · 閒置 {idle}",
     "host.digest.bodyWithSessions": "{counts}（{sessions}）",
     "host.webhook.invalidTargets": "多目標 Webhook 設定無效（最多 4 項，需合法 HTTPS 位址）",
+    "host.schedule.prefix": "[排程任務] ",
+    "host.codec.oggOpusHint": "Windows 缺少 .ogg/.opus 音訊解碼器，請在 Microsoft Store 安裝「Web 媒體延伸模組」或改用 .wav/.mp3 檔案",
+    "host.cua.deferredNote": "桌面操作靜默窗內已延後非緊急通知",
   },
   "ja": {
     "host.approval.title": "承認が必要 · {tool}",
@@ -618,6 +621,9 @@ export const PACKS = {
     "host.digest.bodyCounts": "完了 {success} · エラー {error} · アイドル {idle}",
     "host.digest.bodyWithSessions": "{counts}（{sessions}）",
     "host.webhook.invalidTargets": "マルチ Webhook の設定が無効です（最大 4 件、有効な HTTPS URL が必要です）",
+    "host.schedule.prefix": "[スケジュール] ",
+    "host.codec.oggOpusHint": "Windows に .ogg/.opus 音声コーデックがありません。Microsoft Store から「Web メディア拡張機能」をインストールするか、.wav/.mp3 ファイルを使用してください",
+    "host.cua.deferredNote": "デスクトップ操作の静音ウィンドウ中は緊急でない通知を遅延しました",
   },
   "ru": {
     "host.approval.title": "Требуется одобрение · {tool}",
@@ -926,6 +932,9 @@ export const PACKS = {
     "host.digest.bodyCounts": "Завершено {success} · Ошибки {error} · Простой {idle}",
     "host.digest.bodyWithSessions": "{counts} ({sessions})",
     "host.webhook.invalidTargets": "Недопустимые цели мульти-Webhook (до 4 корректных HTTPS-адресов)",
+    "host.schedule.prefix": "[Расписание] ",
+    "host.codec.oggOpusHint": "В Windows отсутствует аудиокодек для .ogg/.opus; установите «Расширения для интернет-мультимедиа» из Microsoft Store или используйте файл .wav/.mp3",
+    "host.cua.deferredNote": "Несрочное уведомление отложено на время тихого окна автоматизации рабочего стола",
   },
   "ko": {
     "host.approval.title": "승인 필요 · {tool}",
@@ -1234,5 +1243,8 @@ export const PACKS = {
     "host.digest.bodyCounts": "완료 {success} · 오류 {error} · 유휴 {idle}",
     "host.digest.bodyWithSessions": "{counts} ({sessions})",
     "host.webhook.invalidTargets": "다중 Webhook 대상 설정이 잘못되었어요 (최대 4개, 유효한 HTTPS 주소 필요)",
+    "host.schedule.prefix": "[예약 작업] ",
+    "host.codec.oggOpusHint": "Windows에 .ogg/.opus 오디오 코덱이 없어요. Microsoft Store에서 \"웹 미디어 확장\"을 설치하거나 .wav/.mp3 파일을 사용해 주세요",
+    "host.cua.deferredNote": "데스크톱 자동화 무음 창 동안 비긴급 알림을 지연했어요",
   },
 }

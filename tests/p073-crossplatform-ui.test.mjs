@@ -672,7 +672,7 @@ test('web fallback (X-2/X-3/X-5): calm unavailable notes, browser permission box
     assert.ok(findOne(tree, (h) => h.props && h.props['data-role'] === 'custom-audio-web-unavailable'), 'X-5: 自定义音频收起并提示')
     assert.equal(findOne(tree, (h) => h.props && String(h.props['aria-label'] || '').includes('本地音频文件路径')), null, 'web 不显示破损路径输入')
     assert.ok(findOne(tree, (h) => h.props && h.props['data-role'] === 'dnd-web-unavailable'), 'X-5: DND web 不可用说明')
-    assert.equal(findOne(tree, (h) => h.props && h.props['aria-label'] === '系统免打扰时静音语音/自定义提示音'), null)
+    assert.equal(findOne(tree, (h) => h.props && h.props['aria-label'] === '跟随系统免打扰'), null)
     assert.equal(findOne(tree, (h) => h.props && h.props['aria-label'] === '审批通知显示操作按钮'), null)
     const text = collectText(tree).join('\n')
     assert.ok(text.includes('浏览器通知（Web 回退）') && text.includes('已回退：linux-backend-unavailable'), text.slice(0, 400))
@@ -720,7 +720,7 @@ test('ttsRate: slider 0.5..2.0 step 0.1 default 1.0, live save, reset button, di
       assert.equal(ttsRateInputOf(offTree), null, 'TTS 关闭时隐藏语速滑杆')
       assert.equal(voiceSelectOf(offTree), null, 'TTS 关闭时隐藏朗读语音下拉')
       const offText = collectText(offTree).join('\n')
-      assert.ok(offText.includes('通知时读出摘要'), 'TTS 关闭时保留一句话说明')
+      assert.ok(offText.includes('朗读通知摘要'), 'TTS 关闭时保留一句话说明')
       assert.ok(!offText.includes('先开启「语音播报」'), 'TTS 关闭时不再重复禁用提示')
     } finally { off.root.unmount() }
   } finally { m.root.unmount() }
@@ -749,45 +749,66 @@ test('audio 8 formats: regex + copy list all 8, Windows codec note only on Windo
 })
 
 // ── 5. Extended Webhook v2 UI ────────────────────────────────────────────────
-const advToggleOf = (tree) => findOne(tree, (h) => h.type === 'button' && isClass(h, 'dshnotify-adv-toggle'))
-const webhookRowsOf = (tree) => findAll(tree, (h) => isClass(h, 'dshnotify-kv-row'))
+const targetEditBtnOf = (tree) => buttonByAction(tree, 'webhook-target-edit')
+const moreRulesBtnOf = (tree) => buttonByAction(tree, 'webhook-target-more-rules')
+const webhookRowsOf = (tree) => findAll(tree, (h) => isClass(h, 'dshnotify-wh-header-row'))
 
-test('Webhook v2: Advanced disclosure collapsed by default, opens with stats/caption, stored header names masked, template generic-only', async () => {
+test('Webhook v2: More Rules drawer collapsed by default, telemetry + failures drawer, stored header names masked, template generic-only', async () => {
   const m = await mountSettings('panel', {
     config: {
-      webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: 'generic', webhookSecret: '',
-      webhookCustomHeadersCount: 1, webhookCustomHeaderNames: ['X-Stored'], webhookCustomTemplateSet: true, webhookCustomTemplateLength: 40,
+      webhookEnabled: true,
+      webhookTargets: [{
+        id: 'primary', name: '主推送目标', enabled: true, template: 'generic', trigger: 'away',
+        hasUrl: true, urlHost: 'example.com',
+        headersCount: 1, headerNames: ['X-Stored'],
+        templateSet: true,
+      }],
     },
     status: {
-      webhookStats: {
-        counters: { sent: 3, failed: 1, timeout: 2, dropped: 4 },
-        lastDecision: { kind: 'skippedNotAway', at: 1700000000000, reason: 'away' },
-        awaySource: 'client',
+      webhookTelemetry: {
+        sent: 3, failed: 1, dropped: 4, retried: 2,
+        lastOk: false, lastStatus: 500, lastReason: 'HTTP 500',
+        recentFailures: [{ at: 1700000000000, targetId: 'primary', host: 'example.com', status: 500, reason: 'HTTP 500' }],
       },
     },
   })
   try {
     let tree = await m.root.settle()
-    let toggle = advToggleOf(tree)
-    assert.ok(toggle, '缺高级选项触发器')
-    assert.equal(toggle.props.type, 'button')
-    assert.equal(toggle.props['aria-expanded'], 'false', '默认必须收起')
-    assert.equal(toggle.props['aria-controls'], 'dshnotify-webhook-adv-body')
-    assert.equal(toggle.props['data-section'], 'webhookAdvanced')
-    assert.equal(findOne(tree, (h) => h.props && h.props.id === 'dshnotify-webhook-adv-body'), null, '默认不渲染正文')
-    assert.ok(collectText(toggle).join(' ').includes('已配置 2 项'), '已配置计数 = 1 头 + 1 模板：' + collectText(toggle).join(''))
-    click(toggle)
+    const telemetry = findOne(tree, (h) => h.props && h.props['data-role'] === 'webhook-telemetry')
+    assert.ok(telemetry, '缺遥测摘要条')
+    const telemetryText = collectText(telemetry).join('\n')
+    assert.ok(telemetryText.includes('已发送 3') && telemetryText.includes('失败 1') && telemetryText.includes('丢弃 4') && telemetryText.includes('重试 2'),
+      '非敏感投递统计：' + telemetryText)
+    assert.ok(telemetryText.includes('HTTP 500'), '最近失败状态：' + telemetryText)
+    const failToggle = buttonByAction(tree, 'webhook-toggle-failures')
+    assert.ok(failToggle && failToggle.props['aria-expanded'] === 'false', '失败明细默认收起')
+    assert.equal(findOne(tree, (h) => h.props && h.props['data-role'] === 'webhook-recent-failures'), null)
+    click(failToggle)
     tree = await m.root.settle()
-    toggle = advToggleOf(tree)
-    assert.equal(toggle.props['aria-expanded'], 'true')
-    const body = findOne(tree, (h) => h.props && h.props.id === 'dshnotify-webhook-adv-body')
-    assert.ok(body && isClass(body, 'dshnotify-adv-body'), '展开后渲染正文')
-    const text = collectText(body).join('\n')
-    assert.ok(text.includes('成功 3') && text.includes('失败 1') && text.includes('超时 2') && text.includes('丢弃 4'), '非敏感投递统计：' + text)
-    assert.ok(text.includes('最近决策：离席条件未满足'), 'lastDecision 映射：' + text)
+    const failDrawer = findOne(tree, (h) => h.props && h.props['data-role'] === 'webhook-recent-failures')
+    assert.ok(failDrawer && collectText(failDrawer).join(' ').includes('example.com'), '展开失败明细应展示脱敏 host')
     const privacyNote = findOne(tree, (h) => h.props && h.props['data-role'] === 'webhook-privacy')
-    assert.ok(privacyNote && collectText(privacyNote).join('').includes('隐私说明') && collectText(privacyNote).join('').includes('不会进入配置导出或诊断报告'), '统一隐私说明保留在启用开关下方')
-    assert.equal(text.includes('安全提示：'), false, '高级选项内不再重复渲染安全提示框（0.7.4 Round-06B）')
+    assert.ok(privacyNote && collectText(privacyNote).join('').includes('绝不发送对话正文') && collectText(privacyNote).join('').includes('不写入导出或诊断'),
+      '统一隐私说明保留在启用开关下方')
+
+    const editBtn = targetEditBtnOf(tree)
+    assert.ok(editBtn && editBtn.props['aria-expanded'] === 'false', '目标编辑抽屉默认收起')
+    click(editBtn)
+    tree = await m.root.settle()
+    let moreBtn = moreRulesBtnOf(tree)
+    assert.ok(moreBtn, '缺更多规则触发器')
+    assert.equal(moreBtn.props.type, 'button')
+    assert.equal(moreBtn.props['aria-expanded'], 'false', '更多规则默认必须收起')
+    assert.equal(findOne(tree, (h) => h.props && h.props['data-role'] === 'webhook-target-advanced'), null, '默认不渲染高级规则正文')
+    click(moreBtn)
+    tree = await m.root.settle()
+    moreBtn = moreRulesBtnOf(tree)
+    assert.equal(moreBtn.props['aria-expanded'], 'true')
+    const body = findOne(tree, (h) => h.props && h.props['data-role'] === 'webhook-target-advanced')
+    assert.ok(body && isClass(body, 'dshnotify-wh-adv-drawer'), '展开后渲染高级规则抽屉')
+    const bodyText = collectText(body).join('\n')
+    assert.equal(bodyText.includes('安全提示：'), false, '高级规则内不重复渲染安全提示框')
+
     const rows = webhookRowsOf(tree)
     assert.equal(rows.length, 1)
     const nameInput = findOne(rows[0], (h) => h.type === 'input' && h.props && h.props['aria-label'] === '自定义请求头名称')
@@ -797,35 +818,43 @@ test('Webhook v2: Advanced disclosure collapsed by default, opens with stats/cap
     assert.equal(valInput.props.value, '', 'GET 不回明文头值 → 输入框必须为空')
     assert.equal(valInput.props.placeholder, '已保存（输入覆盖）')
     assert.equal(valInput.props.type, 'password', '自定义头值默认掩码')
-    assert.ok(isClass(valInput, 'dshnotify-secret-input'))
-    const showBtn = findOne(rows[0], (h) => h.type === 'button' && h.props && h.props['aria-label'] === '显示')
-    assert.ok(showBtn && showBtn.props['aria-pressed'] === 'false')
-    click(showBtn)
-    tree = await m.root.settle()
-    assert.equal(findOne(webhookRowsOf(tree)[0], (h) => h.props && h.props['aria-label'] === '自定义请求头值').props.type, 'text', '切换显示后 text')
-    const tplArea = findOne(tree, (h) => h.type === 'textarea' && h.props && h.props['aria-label'] === '自定义 Webhook JSON 模板')
+
+    const tplArea = findOne(tree, (h) => h.type === 'textarea' && h.props && h.props['aria-label'] === '自定义 JSON 模板')
     assert.ok(tplArea, 'generic 显示自定义模板编辑器')
     assert.equal(tplArea.props.value, '', 'GET 不回模板正文 → 初始为空')
-    assert.equal(tplArea.props.placeholder, '{"text":"{{title}} - {{body}}"}')
+    assert.equal(tplArea.props.placeholder, '{"title":"{{title}}","body":"{{body}}"}')
     const chips = findAll(tree, (h) => isClass(h, 'dshnotify-token-chip'))
     assert.equal(chips.length, 7, '7 个占位符 chips')
     for (const tok of ['{{title}}', '{{body}}', '{{type}}', '{{session}}', '{{timestamp}}', '{{host}}', '{{event}}']) {
       assert.ok(chips.some((c) => collectText(c).join('') === tok), '缺 chip ' + tok)
     }
+
+    const dryRunToggle = buttonByAction(tree, 'webhook-target-dry-run-toggle')
+    assert.ok(dryRunToggle && dryRunToggle.props['aria-expanded'] === 'false', 'Dry-run 预览默认收起')
+    assert.equal(findOne(tree, (h) => h.props && h.props['data-role'] === 'dry-run-code'), null)
+    click(dryRunToggle)
+    tree = await m.root.settle()
+    assert.ok(findOne(tree, (h) => h.props && h.props['data-role'] === 'dry-run-code'), '展开 Dry-run 应渲染预览代码')
   } finally { m.root.unmount() }
 })
 
-test('Webhook v2 replace-only: unrelated save never sends headers/template; stored metadata safe', async () => {
+test('Webhook v2 replace-only: unrelated save never sends headers/template/targetsPatch; stored metadata safe', async () => {
   const m = await mountSettings('panel', {
     config: {
-      webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: 'generic',
-      webhookCustomHeadersCount: 1, webhookCustomHeaderNames: ['X-Stored'], webhookCustomTemplateSet: true, webhookCustomTemplateLength: 40,
+      webhookEnabled: true,
+      webhookTargets: [{
+        id: 'primary', name: '主推送目标', enabled: true, template: 'generic', trigger: 'away',
+        hasUrl: true, urlHost: 'example.com',
+        headersCount: 1, headerNames: ['X-Stored'],
+        templateSet: true,
+      }],
     },
   })
   try {
     let tree = await m.root.settle()
-    // open advanced just to confirm renders, then change an unrelated setting
-    click(advToggleOf(tree))
+    click(targetEditBtnOf(tree))
+    tree = await m.root.settle()
+    click(moreRulesBtnOf(tree))
     tree = await m.root.settle()
     const histories = findAll(tree, (h) => h.type === 'input' && h.props && h.props['aria-label'] === '记录通知')
     assert.ok(histories.length > 0)
@@ -839,103 +868,154 @@ test('Webhook v2 replace-only: unrelated save never sends headers/template; stor
       assert.equal('webhookCustomHeaders' in p, false, '无关保存绝不能带 webhookCustomHeaders：' + JSON.stringify(p))
       assert.equal('webhookCustomHeadersPatch' in p, false, '无关保存绝不能带 webhookCustomHeadersPatch：' + JSON.stringify(p))
       assert.equal('webhookCustomTemplate' in p, false, '无关保存绝不能带 webhookCustomTemplate：' + JSON.stringify(p))
+      assert.equal('webhookTargetsPatch' in p, false, '无关保存绝不能带 webhookTargetsPatch：' + JSON.stringify(p))
     }
   } finally { m.root.unmount() }
 })
 
-test('Webhook v2 headers: edit saves replace map, invalid stays local with role=alert, 8-row cap, test uses optional overrides', async () => {
+test('Webhook v2 headers: edit saves replace map via webhookTargetsPatch, invalid stays local with role=alert, 8-row cap, test uses targetId', async () => {
   const m = await mountSettings('panel', {
     config: {
-      webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: 'generic',
-      webhookCustomHeadersCount: 1, webhookCustomHeaderNames: ['X-Stored'], webhookCustomTemplateSet: false, webhookCustomTemplateLength: 0,
+      webhookEnabled: true,
+      webhookTargets: [{
+        id: 'primary', name: '主推送目标', enabled: true, template: 'generic', trigger: 'away',
+        hasUrl: true, urlHost: 'example.com',
+        headersCount: 1, headerNames: ['X-Stored'],
+        templateSet: false,
+      }],
     },
   })
   try {
     let tree = await m.root.settle()
-    click(advToggleOf(tree))
+    click(targetEditBtnOf(tree))
+    tree = await m.root.settle()
+    click(moreRulesBtnOf(tree))
     tree = await m.root.settle()
     let row = webhookRowsOf(tree)[0]
-    let valInput = findOne(row, (h) => h.props && h.props['aria-label'] === '自定义请求头值')
+    const valInput = findOne(row, (h) => h.props && h.props['aria-label'] === '自定义请求头值')
     valInput.props.onChange({ target: { value: 'new-secret-value' } })
     tree = await m.root.settle()
-    await delay(650)
+    click(buttonByAction(tree, 'webhook-targets-save'))
+    await m.root.settle()
+    await delay(40)
     tree = await m.root.settle()
-    let saved = configPosts().filter((p) => 'webhookCustomHeadersPatch' in p)
-    assert.equal(saved.length, 1, '编辑头值后只应保存一次')
-    assert.deepEqual(saved[0].webhookCustomHeadersPatch, { keep: [], set: { 'X-Stored': 'new-secret-value' } })
-    assert.equal('webhookCustomTemplate' in saved[0], false)
+    let saved = configPosts().filter((p) => 'webhookTargetsPatch' in p)
+    assert.equal(saved.length, 1, '编辑头值并点击保存后应保存一次')
+    assert.deepEqual(saved[0].webhookTargetsPatch[0].customHeadersPatch, { keep: [], set: { 'X-Stored': 'new-secret-value' } })
+    assert.equal('customTemplate' in saved[0].webhookTargetsPatch[0], false)
 
-    // invalid protected header name stays local and never enters save diff
+    // ensure target editor + more rules drawer remain open
+    if (webhookRowsOf(tree).length === 0) {
+      if (!moreRulesBtnOf(tree)) { click(targetEditBtnOf(tree)); tree = await m.root.settle() }
+      click(moreRulesBtnOf(tree))
+      tree = await m.root.settle()
+    }
+    // invalid protected header name shows role=alert and stays local
     const before = configPosts().length
     row = webhookRowsOf(tree)[0]
     const nameInput = findOne(row, (h) => h.props && h.props['aria-label'] === '自定义请求头名称')
     nameInput.props.onChange({ target: { value: 'Host' } })
     tree = await m.root.settle()
-    const warn = findOne(tree, (h) => h.props && h.props.role === 'alert' && isClass(h, 'dshnotify-inline-warn'))
+    const warn = findOne(tree, (h) => h.props && h.props.role === 'alert' && isClass(h, 'dshnotify-inline-error'))
     assert.ok(warn && collectText(warn).join('').includes('受保护头'), '受保护头名必须行内告警')
     await delay(650)
     tree = await m.root.settle()
-    assert.equal(configPosts().length, before, '非法头名绝不进入保存差量')
+    assert.equal(configPosts().length, before, '非法头名绝不自动进入保存差量')
 
-    // add header + max 8 cap
-    const addBtn = buttonByAction(tree, 'add-webhook-header')
+    // restore valid name, add second header row
+    findOne(webhookRowsOf(tree)[0], (h) => h.props && h.props['aria-label'] === '自定义请求头名称').props.onChange({ target: { value: 'X-Stored' } })
+    tree = await m.root.settle()
+    const addBtn = buttonByAction(tree, 'webhook-target-add-header')
     assert.ok(addBtn)
     click(addBtn)
     tree = await m.root.settle()
     assert.equal(webhookRowsOf(tree).length, 2)
-    // chip insert into template (append fallback) + valid JSON save
-    let tplArea = findOne(tree, (h) => h.type === 'textarea')
+
+    // chip insert into template + valid JSON explicit save
+    let tplArea = findOne(tree, (h) => h.type === 'textarea' && h.props && h.props['data-field'] === 'target-custom-template')
     const titleChip = findAll(tree, (h) => isClass(h, 'dshnotify-token-chip')).find((c) => collectText(c).join('') === '{{title}}')
     click(titleChip)
     tree = await m.root.settle()
-    tplArea = findOne(tree, (h) => h.type === 'textarea')
+    tplArea = findOne(tree, (h) => h.type === 'textarea' && h.props && h.props['data-field'] === 'target-custom-template')
     assert.equal(tplArea.props.value, '{{title}}', 'chip 点击必须插入占位符')
     tplArea.props.onChange({ target: { value: '{"text":"{{title}} - {{body}}"}' } })
     tree = await m.root.settle()
-    await delay(650)
+    click(buttonByAction(tree, 'webhook-targets-save'))
+    await m.root.settle()
+    await delay(40)
     tree = await m.root.settle()
-    saved = configPosts().filter((p) => 'webhookCustomTemplate' in p)
-    assert.ok(saved.length >= 1 && saved[saved.length - 1].webhookCustomTemplate === '{"text":"{{title}} - {{body}}"}', '有效模板可保存')
-    // invalid template stays local
+    saved = configPosts().filter((p) => 'webhookTargetsPatch' in p)
+    assert.ok(saved.length >= 2 && saved[saved.length - 1].webhookTargetsPatch[0].customTemplate === '{"text":"{{title}} - {{body}}"}', '有效模板可保存')
+
+    // invalid template shows role=alert and disables save button
+    if (!findOne(tree, (h) => h.type === 'textarea' && h.props && h.props['data-field'] === 'target-custom-template')) {
+      if (!moreRulesBtnOf(tree)) { click(targetEditBtnOf(tree)); tree = await m.root.settle() }
+      click(moreRulesBtnOf(tree))
+      tree = await m.root.settle()
+    }
     const postsBeforeInvalid = configPosts().length
-    const tpl2 = findOne(tree, (h) => h.type === 'textarea')
+    const tpl2 = findOne(tree, (h) => h.type === 'textarea' && h.props && h.props['data-field'] === 'target-custom-template')
     tpl2.props.onChange({ target: { value: '{"text":"{{nope}}"}' } })
     tree = await m.root.settle()
-    const warns = findAll(tree, (h) => h.props && h.props.role === 'alert' && isClass(h, 'dshnotify-inline-warn'))
-    assert.ok(warns.some((w) => collectText(w).join('').includes('不支持的占位符')), '未知占位符必须行内告警')
+    const errs = findAll(tree, (h) => h.props && h.props.role === 'alert' && isClass(h, 'dshnotify-inline-error'))
+    assert.ok(errs.some((w) => collectText(w).join('').includes('不支持的占位符')), '未知占位符必须行内告警')
+    assert.equal(buttonByAction(tree, 'webhook-targets-save').props.disabled, true, '非法模板必须禁用保存按钮')
     await delay(650)
     tree = await m.root.settle()
     assert.equal(configPosts().length, postsBeforeInvalid, '非法模板绝不进入保存差量')
 
-    // test webhook body carries optimised overrides only when edited/valid
-    const urlInput = findOne(tree, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 地址')
-    const testBtn = findOne(tree, (h) => h.type === 'button' && collectText(h).join('') === '测试 Webhook')
-    assert.ok(urlInput && testBtn)
+    // test webhook body carries targetId + template
+    const testBtn = buttonByAction(tree, 'webhook-target-form-test')
+    assert.ok(testBtn)
     click(testBtn)
     await m.root.settle()
     await delay(40)
     const testCall = fetchCalls.filter((c) => c.method === 'POST' && c.url.includes('/webhook/test')).slice(-1)[0]
     assert.ok(testCall)
-    assert.equal(JSON.parse(testCall.body).url, 'https://example.com/hook')
+    const testBody = JSON.parse(testCall.body)
+    assert.equal(testBody.targetId, 'primary')
+    assert.equal(testBody.template, 'generic')
   } finally { m.root.unmount() }
 
-  // 8-row cap
+  // 8-row cap: add button hidden once 8 rows exist
   const names = ['X-A', 'X-B', 'X-C', 'X-D', 'X-E', 'X-F', 'X-G', 'X-H']
-  const full = await mountSettings('panel', { config: { webhookEnabled: true, webhookCustomHeadersCount: 8, webhookCustomHeaderNames: names } })
+  const full = await mountSettings('panel', {
+    config: {
+      webhookEnabled: true,
+      webhookTargets: [{
+        id: 'primary', name: '主推送目标', enabled: true, template: 'generic', trigger: 'away',
+        hasUrl: true, urlHost: 'example.com',
+        headersCount: 8, headerNames: names,
+      }],
+    },
+  })
   try {
     let tree = await full.root.settle()
-    click(advToggleOf(tree))
+    click(targetEditBtnOf(tree))
+    tree = await full.root.settle()
+    click(moreRulesBtnOf(tree))
     tree = await full.root.settle()
     assert.equal(webhookRowsOf(tree).length, 8)
-    assert.equal(buttonByAction(tree, 'add-webhook-header').props.disabled, true, '8 行后添加按钮禁用')
+    assert.equal(buttonByAction(tree, 'webhook-target-add-header'), null, '8 行后隐藏添加按钮')
   } finally { full.root.unmount() }
 
-  const nonGeneric = await mountSettings('panel', { config: { webhookEnabled: true, webhookTemplate: 'dingtalk', webhookSecret: '' } })
+  // non-generic hides custom JSON template
+  const nonGeneric = await mountSettings('panel', {
+    config: {
+      webhookEnabled: true,
+      webhookTargets: [{
+        id: 'primary', name: '主推送目标', enabled: true, template: 'dingtalk', trigger: 'away',
+        hasUrl: true, urlHost: 'oapi.dingtalk.com',
+      }],
+    },
+  })
   try {
     let tree = await nonGeneric.root.settle()
-    click(advToggleOf(tree))
+    click(targetEditBtnOf(tree))
     tree = await nonGeneric.root.settle()
-    assert.equal(collectText(tree).join('\n').includes('仅适用于「通用 JSON」模板'), false, '非 generic 完全隐藏自定义 JSON 模板区块（0.7.4 Round-06B）')
+    click(moreRulesBtnOf(tree))
+    tree = await nonGeneric.root.settle()
+    assert.equal(collectText(tree).join('\n').includes('仅适用于「通用 JSON」模板'), false, '非 generic 完全隐藏自定义 JSON 模板区块')
     assert.equal(findOne(tree, (h) => h.type === 'textarea'), null)
   } finally { nonGeneric.root.unmount() }
 })
@@ -1044,7 +1124,7 @@ test('History v2 refresh/error/retry, search clear, per-row 2-step delete and sa
     tree = await m1.root.settle()
     del = buttonByAction(tree, 'history-delete')
     assert.equal(del.props['data-confirm'], 'true')
-    assert.equal(collectText(del).join(''), '确认?')
+    assert.equal(collectText(del).join(''), '确认删除')
     click(del)
     await delay(20)
     tree = await m1.root.settle()
@@ -1245,8 +1325,9 @@ test('a11y: tablist ArrowLeft/Right/Home/End selects and focuses tabs; collapsib
     assert.equal(tabBtn(tree, 'general').props['aria-selected'], 'true')
 
     // collapsible headers aria-controls + matching body ids (customAudio / approvalActions default collapsed)
+    // systemDnd and idle are direct non-collapsible cards
     const heads = findAll(tree, (h) => h.type === 'button' && isClass(h, 'dshnotify-collapsible-head'))
-    assert.ok(heads.length >= 6)
+    assert.deepEqual(heads.map((h) => h.props['data-section']).sort(), ['approvalActions', 'customAudio', 'timing', 'webhook'])
     const defaultClosed = new Set(['customAudio', 'approvalActions'])
     for (const head of heads) {
       const sec = head.props['data-section']
@@ -1254,6 +1335,7 @@ test('a11y: tablist ArrowLeft/Right/Home/End selects and focuses tabs; collapsib
       assert.equal(head.props['aria-expanded'], defaultClosed.has(sec) ? 'false' : 'true', sec + ' default expanded')
       assert.ok(findOne(tree, (h) => h.props && h.props.id === 'dshnotify-sec-' + sec), sec + ' 缺受控容器 id')
     }
+    assert.ok(findOne(tree, (h) => h.props && h.props.id === 'dshnotify-sec-systemDnd'), 'systemDnd 直接渲染卡片')
     const customHead = heads.find((h) => h.props['data-section'] === 'customAudio')
     click(customHead)
     tree = await m.root.settle()
@@ -1271,15 +1353,40 @@ test('a11y: tablist ArrowLeft/Right/Home/End selects and focuses tabs; collapsib
 test('Webhook v2 headers patch: preserves untouched stored headers via keep[], scrubs saved rows and resets dirty', async () => {
   const m = await mountSettings('panel', {
     config: {
-      webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: 'generic',
-      webhookCustomHeadersCount: 1, webhookCustomHeaderNames: ['X-Existing'],
+      webhookEnabled: true,
+      webhookTargets: [{
+        id: 'primary', name: '主推送目标', enabled: true, template: 'generic', trigger: 'away',
+        hasUrl: true, urlHost: 'example.com',
+        headersCount: 1, headerNames: ['X-Existing'],
+      }],
+    },
+    overrides: {
+      '/config': async ({ method, body }) => {
+        if (method === 'POST') {
+          let parsed = {}
+          try { parsed = JSON.parse(body || '{}') } catch { /* ignore */ }
+          if ('webhookTargetsPatch' in parsed) {
+            return jsonResponse({
+              ok: true, persisted: true, rev: 1,
+              webhookTargets: [{
+                id: 'primary', name: '主推送目标', enabled: true, template: 'generic', trigger: 'away',
+                hasUrl: true, urlHost: 'example.com',
+                headersCount: 2, headerNames: ['X-Existing', 'X-Added'],
+              }],
+            })
+          }
+        }
+        return undefined
+      },
     },
   })
   try {
     let tree = await m.root.settle()
-    click(advToggleOf(tree))
+    click(targetEditBtnOf(tree))
     tree = await m.root.settle()
-    const addBtn = buttonByAction(tree, 'add-webhook-header')
+    click(moreRulesBtnOf(tree))
+    tree = await m.root.settle()
+    const addBtn = buttonByAction(tree, 'webhook-target-add-header')
     click(addBtn)
     tree = await m.root.settle()
     const rows = webhookRowsOf(tree)
@@ -1289,23 +1396,31 @@ test('Webhook v2 headers patch: preserves untouched stored headers via keep[], s
     const rows2 = webhookRowsOf(tree)
     findOne(rows2[1], (h) => h.props && h.props['aria-label'] === '自定义请求头值').props.onChange({ target: { value: 'secret-v2' } })
     tree = await m.root.settle()
-    await delay(650)
+    click(buttonByAction(tree, 'webhook-targets-save'))
+    await m.root.settle()
+    await delay(40)
     tree = await m.root.settle()
-    const patchPosts = configPosts().filter((p) => 'webhookCustomHeadersPatch' in p)
-    assert.equal(patchPosts.length, 1, '新增请求头应以 patch 保存')
-    assert.deepEqual(patchPosts[0].webhookCustomHeadersPatch, { keep: ['X-Existing'], set: { 'X-Added': 'secret-v2' } })
+    const patchPosts = configPosts().filter((p) => 'webhookTargetsPatch' in p)
+    assert.equal(patchPosts.length, 1, '新增请求头应以 webhookTargetsPatch 保存')
+    assert.deepEqual(patchPosts[0].webhookTargetsPatch[0].customHeadersPatch, { keep: ['X-Existing'], set: { 'X-Added': 'secret-v2' } })
     // Saved row values must be scrubbed back to empty & masked
+    if (webhookRowsOf(tree).length === 0) {
+      if (!moreRulesBtnOf(tree)) { click(targetEditBtnOf(tree)); tree = await m.root.settle() }
+      click(moreRulesBtnOf(tree))
+      tree = await m.root.settle()
+    }
     const scrubbedRows = webhookRowsOf(tree)
     assert.equal(scrubbedRows.length, 2)
     const addedVal = findOne(scrubbedRows[1], (h) => h.props && h.props['aria-label'] === '自定义请求头值')
     assert.equal(addedVal.props.value, '', '保存成功后明文请求头值必须清空')
-    // Subsequent unrelated save must not re-send webhookCustomHeadersPatch
+    assert.equal(addedVal.props.placeholder, '已保存（输入覆盖）')
+    // Subsequent unrelated save must not re-send webhookTargetsPatch
     const hist = findAll(tree, (h) => h.type === 'input' && h.props && h.props['aria-label'] === '记录通知')[0]
     hist.props.onChange({ target: { checked: false } })
     tree = await m.root.settle()
     await delay(650)
     tree = await m.root.settle()
-    assert.equal(configPosts().filter((p) => 'webhookCustomHeadersPatch' in p).length, 1, '后续无关保存不得重发 webhookCustomHeadersPatch')
+    assert.equal(configPosts().filter((p) => 'webhookTargetsPatch' in p).length, 1, '后续无关保存不得重发 webhookTargetsPatch')
   } finally { m.root.unmount() }
 })
 

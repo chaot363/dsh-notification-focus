@@ -1,8 +1,8 @@
 {
   "name": "dsh-notification-focus",
-  "version": "0.7.5",
+  "version": "0.7.6",
   "type": "module",
-  "description": "Never miss a DSH approval, question, or finished task (v0.7.5): works on Desktop & Web with native alerts, toggleable tab-title badges, live TTS voice announcements, focus-aware quiet hours, 12 away Webhook templates (Feishu/DingTalk/WeCom/Bark/ServerChan/PushPlus/Gotify/Telegram/Discord/Slack/ntfy/Generic), six UI languages, 7-day local history, and opt-in Windows/Linux in-toast approvals & auto-dismiss (macOS uses native notifications + TTS + Webhook).",
+  "description": "Never miss a DSH approval, question, or finished task (v0.7.6): Desktop & Web alerts, DSH 0.4.1 readiness, toggleable tab-title badges, live TTS, focus-aware quiet hours with scroll-wheel picker, multi-target away Webhooks across 12 templates (Feishu/DingTalk/WeCom/Bark/ServerChan/PushPlus/Gotify/Telegram/Discord/Slack/ntfy/Generic), refined Light/Dark UI & instant-open performance, six UI languages, 7-day local history, and opt-in Windows/Linux in-toast approvals & auto-dismiss (macOS uses native notifications + TTS + Webhook).",
   "license": "MIT",
   "author": {
     "name": "chaot363",
@@ -110,6 +110,9 @@
     "routes/**",
     "delivery.js",
     "digest-buffer.js",
+    "dsh-contract.js",
+    "event-router.js",
+    "linux/**",
     "cordis.patch.yml",
     "resolve-identity.ps1",
     "notify-state.ps1",

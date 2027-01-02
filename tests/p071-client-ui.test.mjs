@@ -350,7 +350,7 @@ test('4-tab layout: tablist/tabs/panels, default general visible, click switches
     const audioText = collectText(byTab.audio).join('')
     const rulesText = collectText(byTab.rules).join('')
     const historyText = collectText(byTab.history).join('')
-    assert.ok(generalText.includes('界面语言') && generalText.includes('最短回合耗时过滤'), 'general 面板内容缺失')
+    assert.ok(generalText.includes('界面语言') && generalText.includes('忽略极短任务'), 'general 面板内容缺失')
     assert.ok(audioText.includes('音量') && audioText.includes('语音播报'), 'audio 面板内容缺失')
     assert.ok(rulesText.includes('会话免打扰') && rulesText.includes('静音时段'), 'rules 面板内容缺失')
     assert.ok(historyText.includes('配置备份与迁移') && historyText.includes('GitHub'), 'history 面板内容缺失')
@@ -391,7 +391,7 @@ test('4-tab layout: tablist/tabs/panels, default general visible, click switches
 test('minDurationSec: renders in general, quick pill/numeric input update state and auto-save { minDurationSec }', async () => {
   const m = await mountSettings('panel', { config: { minDurationSec: 0, rev: 0 } })
   try {
-    const findMinInput = (tree) => findOne(tree, (h) => h.type === 'input' && h.props && h.props['aria-label'] === '最短回合耗时过滤')
+    const findMinInput = (tree) => findOne(tree, (h) => h.type === 'input' && h.props && h.props['aria-label'] === '忽略极短任务')
     let input = findMinInput(m.tree)
     assert.ok(input, '最短回合耗时输入框缺失')
     assert.equal(input.props.type, 'number')
@@ -479,8 +479,8 @@ test('config backup: export GET copies formatted JSON; import POST hydrates conf
     assert.equal(findOne(hydrated, (h) => h.type === 'textarea' && h.props && h.props['aria-label'] === '粘贴配置 JSON'), null, '导入成功后应关闭导入面板')
     assert.ok(collectText(hydrated).join('\n').includes('已应用导入配置'), 'autoStatus 必须显示宿主返回的 message')
     const findLabelInput = (tree, label) => findOne(tree, (h) => h.type === 'input' && h.props && h.props['aria-label'] === label)
-    assert.equal(Number(findLabelInput(hydrated, '最短回合耗时过滤').props.value), 30, '导入配置必须回填 minDurationSec')
-    assert.equal(Number(findLabelInput(hydrated, '审批等待（秒）').props.value), 45, '导入配置必须回填 approvalGraceMs→秒')
+    assert.equal(Number(findLabelInput(hydrated, '忽略极短任务').props.value), 30, '导入配置必须回填 minDurationSec')
+    assert.equal(Number(findLabelInput(hydrated, '审批延迟（秒）').props.value), 45, '导入配置必须回填 approvalGraceMs→秒')
     // 导入后基线同步：不得自动把旧配置发回去
     const postsBeforeWait = configPosts().length
     await delay(600)
@@ -506,7 +506,7 @@ test('config backup: export GET copies formatted JSON; import POST hydrates conf
     const keptTextarea = findOne(failed, (h) => h.type === 'textarea' && h.props && h.props['aria-label'] === '粘贴配置 JSON')
     assert.ok(keptTextarea, '失败时导入面板保持打开')
     assert.equal(keptTextarea.props.value, '{bad json')
-    assert.equal(Number(findLabelInput(failed, '最短回合耗时过滤').props.value), 30, '失败不得清掉已导入的现有配置')
+    assert.equal(Number(findLabelInput(failed, '忽略极短任务').props.value), 30, '失败不得清掉已导入的现有配置')
   } finally {
     m.root.unmount()
   }
@@ -648,7 +648,8 @@ test('audio tab order: volume → TTS → custom local audio → system DND; uni
     const iVoice = idx('朗读语音下拉', (h) => h.type === 'button' && h.props && h.props['aria-haspopup'] === 'listbox' && h.props['aria-label'] === '朗读语音')
     const iCustom = idx('自定义本地音频折叠头', (h) => h.type === 'button' && h.props && h.props['data-section'] === 'customAudio')
     const iCustomInput = idx('自定义音频输入框', (h) => h.type === 'input' && h.props && h.props['aria-label'] === '任务完成本地音频文件路径')
-    const iDnd = idx('系统免打扰折叠头', (h) => h.type === 'button' && h.props && h.props['data-section'] === 'systemDnd')
+    assert.equal(hosts.find((h) => h.type === 'button' && h.props && h.props['data-section'] === 'systemDnd'), undefined, '系统免打扰为直出 1 行卡片，不再套冗余折叠头')
+    const iDnd = idx('系统免打扰直出卡片', (h) => h.props && h.props.id === 'dshnotify-sec-systemDnd')
     assert.ok(iVolume < iTtsTitle, '音量必须在语音分区之前')
     assert.ok(iTtsTitle < iTtsToggle && iTtsToggle < iVoice, '语音说明、开关、朗读语音必须在自定义音频之前')
     assert.ok(iVoice < iCustom, '语音与朗读音色必须在自定义本地音频之前')
@@ -659,7 +660,7 @@ test('audio tab order: volume → TTS → custom local audio → system DND; uni
     const note = collectText(noteNode).join('')
     assert.ok(!note.includes('上面下拉'), 'ttsNote 不得再说「上面下拉」：' + note)
     assert.ok(note.includes('.wav/.mp3/.m4a/.wma/.aac/.flac/.ogg/.opus'), '统一说明必须列出格式：' + note)
-    assert.ok(note.includes('只播放语音播报，自定义音被忽略'), '统一说明必须保留语音优先规则：' + note)
+    assert.ok(note.includes('开启语音播报时优先播报'), '统一说明必须保留语音优先规则：' + note)
     assert.ok(note.includes('.ogg/.opus'), '统一说明必须包含 Windows 编解码器提示：' + note)
     assert.ok(!m.text.includes('上面下拉'), '整页不应再有「上面下拉」残留')
   } finally {
@@ -667,8 +668,8 @@ test('audio tab order: volume → TTS → custom local audio → system DND; uni
   }
 })
 
-// ── 8. Stage A polish: Tab 4 backup above history, footer at bottom ────────
-test('history tab order: config backup card is at the top, notification history follows, GitHub footer stays at the bottom', async () => {
+// ── 8. Tab 4 order: notification history first, config backup second, footer at bottom
+test('history tab order: notification history is at the top, config backup follows, GitHub footer stays at the bottom', async () => {
   const m = await mountSettings('panel')
   try {
     const historyPanel = findOne(m.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'history')
@@ -676,18 +677,18 @@ test('history tab order: config backup card is at the top, notification history 
     const hosts = flattenHosts(historyPanel)
     const isSecWith = (text) => (h) => String(h.props && h.props.className || '').split(/\s+/).includes('dshnotify-card-group-title') &&
       collectText(h).join('').includes(text)
-    const iBackup = hosts.findIndex(isSecWith('配置备份与迁移'))
     const iHistory = hosts.findIndex(isSecWith('通知历史'))
+    const iBackup = hosts.findIndex(isSecWith('配置备份与迁移'))
     const iExport = hosts.findIndex((h) => h.type === 'button' && collectText(h).join('') === '导出 JSON')
     const iGithub = hosts.findIndex((h) => h.type === 'a' && String(h.props && h.props.className || '').includes('dshnotify-gh-link'))
-    assert.ok(iBackup >= 0, '缺配置备份标题')
     assert.ok(iHistory >= 0, '缺通知历史标题')
+    assert.ok(iBackup >= 0, '缺配置备份标题')
     assert.ok(iExport >= 0, '缺导出 JSON 按钮')
     assert.ok(iGithub >= 0, '缺 GitHub 页脚')
-    assert.ok(String(hosts[1].props && hosts[1].props.className || '').split(/\s+/).includes('dshnotify-card-group'), '配置备份卡片必须是 history 面板的第一个内容块')
-    assert.ok(collectText(hosts[1]).join('').includes('配置备份与迁移'), '第一个内容块必须是配置备份分组')
-    assert.ok(iBackup < iExport && iExport < iHistory, '导出按钮必须位于备份标题与通知历史之间')
-    assert.ok(iHistory < iGithub, 'GitHub 页脚必须在通知历史之后（最底部）')
+    assert.ok(String(hosts[1].props && hosts[1].props.className || '').split(/\s+/).includes('dshnotify-card-group'), '通知历史卡片必须是 history 面板的第一个内容块')
+    assert.ok(collectText(hosts[1]).join('').includes('通知历史'), '第一个内容块必须是通知历史分组')
+    assert.ok(iHistory < iBackup, '通知历史必须在配置备份之前（顶部优先）')
+    assert.ok(iBackup < iExport && iExport < iGithub, '导出按钮必须位于配置备份之后、GitHub 页脚之前')
   } finally {
     m.root.unmount()
   }
@@ -734,14 +735,14 @@ test('notifySubagentErrors: toggle in general tab below minDuration, default off
     const general = findOne(m.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'general')
     assert.ok(general, '缺 general 面板')
     const hosts = flattenHosts(general)
-    const iMin = hosts.findIndex((h) => h.type === 'input' && h.props && h.props['aria-label'] === '最短回合耗时过滤')
+    const iMin = hosts.findIndex((h) => h.type === 'input' && h.props && h.props['aria-label'] === '忽略极短任务')
     const toggle = findOne(general, (h) => h.type === 'button' && h.props && h.props.role === 'switch' &&
-      h.props['aria-label'] === '子代理出错时提醒（DSH 0.4+）')
+      h.props['aria-label'] === '子代理异常提醒')
     assert.ok(toggle, '缺子代理出错时提醒开关')
     assert.equal(toggle.props['aria-checked'], 'false', '默认必须关闭')
     const iToggle = hosts.indexOf(toggle)
     assert.ok(iMin >= 0 && iToggle > iMin, '子代理开关必须在最短回合耗时过滤下方')
-    assert.ok(collectText(general).join('\n').includes('仅当后台子代理遇到错误、被阻塞或耗尽额度或上下文时提醒；正常完成的子代理仍保持静默，避免刷屏'),
+    assert.ok(collectText(general).join('\n').includes('后台子代理出错或被阻塞时提醒，正常完成静默'),
       '缺子代理出错提醒说明文案')
     toggle.props.onClick()
     await m.root.settle()
@@ -753,7 +754,7 @@ test('notifySubagentErrors: toggle in general tab below minDuration, default off
     assert.deepEqual(hit, { notifySubagentErrors: true, baseRev: 0 }, '只提交改动字段 + baseRev')
     const after = await m.root.settle()
     const toggleAfter = findOne(after, (h) => h.type === 'button' && h.props && h.props.role === 'switch' &&
-      h.props['aria-label'] === '子代理出错时提醒（DSH 0.4+）')
+      h.props['aria-label'] === '子代理异常提醒')
     assert.equal(toggleAfter.props['aria-checked'], 'true', '点击后 aria-checked 必须变为 true')
   } finally {
     m.root.unmount()
@@ -761,7 +762,7 @@ test('notifySubagentErrors: toggle in general tab below minDuration, default off
   const hydrated = await mountSettings('panel', { config: { notifySubagentErrors: true, rev: 4 } })
   try {
     const toggle = findOne(hydrated.tree, (h) => h.type === 'button' && h.props && h.props.role === 'switch' &&
-      h.props['aria-label'] === '子代理出错时提醒（DSH 0.4+）')
+      h.props['aria-label'] === '子代理异常提醒')
     assert.ok(toggle, 'GET 回填场景缺开关')
     assert.equal(toggle.props['aria-checked'], 'true', 'GET /config 的 notifySubagentErrors=true 必须回填')
   } finally {
@@ -769,120 +770,152 @@ test('notifySubagentErrors: toggle in general tab below minDuration, default off
   }
 })
 
-// ── 11. Stage A feature: webhook UI (toggle, masked URL, self-drawn selectors)
-test('webhook UI: renders in rules tab with enable toggle, masked URL + show/hide, self-drawn template/trigger selectors (no native select)', async () => {
+// ── 11. Unified Single-Model Target-First Webhook UI (toggle, masked URL, self-drawn selectors)
+test('webhook UI: renders in rules tab with enable toggle, unified target card, masked URL + show/hide, self-drawn platform dropdown & trigger seg (no native select)', async () => {
   const m = await mountSettings('panel', { config: { rev: 0 } })
   try {
     let rules = findOne(m.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
     assert.ok(rules, '缺 rules 面板')
     const rulesText = collectText(rules).join('\n')
     assert.ok(rulesText.includes('离席 Webhook 推送'), '缺 Webhook 分区标题')
-    assert.ok(rulesText.includes('隐私说明'), '缺隐私说明')
-    assert.ok(rulesText.includes('配置导出') && rulesText.includes('诊断报告'), '隐私说明必须提及配置导出与诊断报告')
-    assert.ok(rulesText.includes('离开电脑时'), '关闭态缺通俗介绍')
-    assert.equal(rulesText.includes('测试 Webhook'), false, '关闭态不得显示测试 Webhook 按钮')
+    assert.ok(rulesText.includes('绝不发送对话正文'), '缺隐私说明')
+    assert.ok(rulesText.includes('导出') && rulesText.includes('诊断'), '隐私说明必须提及导出与诊断')
+    assert.ok(rulesText.includes('离席时把提醒转发到'), '关闭态缺通俗介绍')
+    assert.equal(findOne(rules, (h) => h.props && h.props['data-role'] === 'webhook-targets'), null, '关闭态必须隐藏目标卡片区')
+    assert.equal(findOne(rules, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-test'), null, '关闭态不得显示测试按钮')
     const toggle = findOne(rules, (h) => h.type === 'button' && h.props && h.props.role === 'switch' &&
       h.props['aria-label'] === '启用 Webhook 推送')
     assert.ok(toggle, '缺 Webhook 启用开关')
     assert.equal(toggle.props['aria-checked'], 'false', 'Webhook 开关默认关闭')
     assert.equal(findOne(rules, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 地址'), null,
-      '关闭态必须折叠隐藏 Webhook 地址输入框')
-    assert.equal(findOne(rules, (h) => h.type === 'button' && h.props && h.props['aria-haspopup'] === 'listbox'), null,
-      '关闭态必须折叠隐藏下拉控件')
+      '关闭态必须隐藏 Webhook 地址输入框')
+    assert.equal(findOne(rules, (h) => h.type === 'button' && h.props && h.props['aria-haspopup'] === 'listbox' && h.props['aria-label'] === '推送平台'), null,
+      '关闭态必须隐藏推送平台下拉控件')
+
+    // Enable master switch -> scaffolds primary target card
     toggle.props.onClick()
-    rules = await m.root.settle()
-    assert.ok(findOne(rules, (h) => h.type === 'button' && h.props && h.props.role === 'switch' &&
-      h.props['aria-label'] === '启用 Webhook 推送').props['aria-checked'] === 'true', '点击开关后应启用')
+    let tree = await m.root.settle()
+    rules = findOne(tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
+    assert.equal(findOne(rules, (h) => h.type === 'button' && h.props && h.props.role === 'switch' &&
+      h.props['aria-label'] === '启用 Webhook 推送').props['aria-checked'], 'true', '点击开关后应启用')
+    const editBtn = findOne(rules, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-edit')
+    assert.ok(editBtn, '启用后必须渲染主目标卡片及编辑按钮')
+    editBtn.props.onClick()
+    tree = await m.root.settle()
+    rules = findOne(tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
+
     let urlInput = findOne(rules, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 地址')
     assert.ok(urlInput, '缺 Webhook 地址输入框')
     assert.equal(urlInput.props.type, 'password', 'Webhook 地址默认必须掩码')
     assert.equal(urlInput.props.autoComplete, 'off')
     assert.equal(urlInput.props.spellCheck, false)
-    let visBtn = findOne(rules, (h) => h.type === 'button' && h.props && h.props['aria-label'] === '显示')
+    let visBtn = findOne(rules, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-toggle-url')
     assert.ok(visBtn && collectText(visBtn).join('') === '显示', '缺显示按钮')
     visBtn.props.onClick()
     let after = await m.root.settle()
     urlInput = findOne(after, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 地址')
     assert.equal(urlInput.props.type, 'text', '点「显示」后必须明文')
-    visBtn = findOne(after, (h) => h.type === 'button' && h.props && h.props['aria-label'] === '隐藏')
+    visBtn = findOne(after, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-toggle-url')
     assert.ok(visBtn && collectText(visBtn).join('') === '隐藏', '显示后按钮应变「隐藏」')
     visBtn.props.onClick()
     after = await m.root.settle()
     assert.equal(findOne(after, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 地址').props.type,
       'password', '再点隐藏必须回到掩码')
 
-    // Self-drawn dropdowns (reuse selectControl), no native select/option anywhere.
+    // Self-drawn platform dropdown (renderInlineSelect) + segmented trigger control; zero native select/option.
     assert.equal(findAll(after, (h) => h.type === 'select' || h.type === 'option').length, 0, '不得渲染原生 select/option')
     const tplBtn = findOne(after, (h) => h.type === 'button' && h.props && h.props['aria-haspopup'] === 'listbox' &&
       h.props['aria-label'] === '推送平台')
-    const trigBtn = findOne(after, (h) => h.type === 'button' && h.props && h.props['aria-haspopup'] === 'listbox' &&
-      h.props['aria-label'] === '推送时机')
     assert.ok(tplBtn, '模板必须使用自绘下拉')
-    assert.ok(trigBtn, '触发时机必须使用自绘下拉')
     tplBtn.props.onClick({ currentTarget: {} })
     let opened = await m.root.settle()
-    let listbox = findOne(opened, (h) => h.props && h.props.role === 'listbox' && h.props['aria-label'] === '推送平台')
+    const listbox = findOne(opened, (h) => h.props && h.props.role === 'listbox' && h.props['aria-label'] === '推送平台')
     assert.ok(listbox, '模板下拉菜单未打开')
-    let options = findAll(listbox, (h) => h.props && h.props.role === 'option')
+    const options = findAll(listbox, (h) => h.props && h.props.role === 'option')
     assert.equal(options.length, 12, '模板应有 12 个选项：' + options.map((o) => o.props.title).join(','))
     const titles = options.map((o) => o.props.title)
     for (const t of ['通用 JSON', 'Bark', 'ntfy', '飞书', '钉钉', '企业微信', 'Discord', 'Slack', 'Telegram', 'Server酱', 'PushPlus', 'Gotify']) {
       assert.ok(titles.includes(t), '缺模板选项 ' + t + '：' + titles.join(','))
     }
     options.find((o) => o.props.title === 'Bark').props.onClick()
+    opened = await m.root.settle()
+
+    const trigGroup = findOne(opened, (h) => h.props && h.props.role === 'group' && h.props['aria-label'] === '推送时机')
+    assert.ok(trigGroup, '触发时机必须渲染分段控件')
+    const trigBtns = findAll(trigGroup, (h) => h.type === 'button' && h.props && h.props['data-trigger'])
+    assert.equal(trigBtns.length, 3, '推送时机应有 3 个选项')
+    assert.deepEqual(trigBtns.map((b) => collectText(b).join('')), ['仅离席/后台', '仅紧急事件', '所有通知'])
+    trigBtns[2].props.onClick()
+    opened = await m.root.settle()
+    assert.equal(findOne(opened, (h) => h.type === 'button' && h.props && h.props['data-trigger'] === 'always').props['aria-pressed'], 'true', '选择后触发器应高亮新时机')
+
+    const saveBtn = findOne(opened, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-targets-save')
+    assert.ok(saveBtn && !saveBtn.props.disabled, '保存目标按钮必须可用')
+    saveBtn.props.onClick()
     await m.root.settle()
-    await delay(650)
-    opened = await m.root.settle()
-    assert.ok(configPosts().some((p) => p.webhookTemplate === 'bark'),
-      '选择模板必须自动保存 webhookTemplate=bark：' + JSON.stringify(configPosts()))
-    const trigBtn2 = findOne(opened, (h) => h.type === 'button' && h.props && h.props['aria-haspopup'] === 'listbox' &&
-      h.props['aria-label'] === '推送时机')
-    trigBtn2.props.onClick({ currentTarget: {} })
-    opened = await m.root.settle()
-    listbox = findOne(opened, (h) => h.props && h.props.role === 'listbox' && h.props['aria-label'] === '推送时机')
-    assert.ok(listbox, '时机下拉菜单未打开')
-    options = findAll(listbox, (h) => h.props && h.props.role === 'option')
-    assert.equal(options.length, 3, '推送时机应有 3 个选项')
-    assert.deepEqual(options.map((o) => o.props.title), ['仅离席/后台', '仅紧急事件', '所有通知'])
-    options[2].props.onClick()
+    await delay(40)
     await m.root.settle()
-    await delay(650)
-    opened = await m.root.settle()
-    assert.ok(configPosts().some((p) => p.webhookTrigger === 'always'),
-      '选择时机必须自动保存 webhookTrigger=always：' + JSON.stringify(configPosts()))
-    assert.ok(collectText(opened).join('\n').includes('所有通知'), '选择后触发器应显示新时机')
+    const targetPost = configPosts().find((p) => Array.isArray(p.webhookTargetsPatch))
+    assert.ok(targetPost, '点击保存目标必须提交 webhookTargetsPatch：' + JSON.stringify(configPosts()))
+    assert.equal(targetPost.webhookTargetsPatch[0].template, 'bark')
+    assert.equal(targetPost.webhookTargetsPatch[0].trigger, 'always')
   } finally {
     m.root.unmount()
   }
-  // Hydration from GET /config.
+  // Hydration from GET /config (unified webhookTargets model; GET never returns plaintext URL).
   const hydrated = await mountSettings('panel', {
-    config: { rev: 2, webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: 'ntfy', webhookTrigger: 'urgent' },
+    config: {
+      rev: 2,
+      webhookEnabled: true,
+      webhookTargets: [{
+        id: 'primary', name: '主推送目标', enabled: true, hasUrl: true, urlHost: 'example.com',
+        template: 'ntfy', trigger: 'urgent',
+      }],
+    },
   })
   try {
-    const rules = findOne(hydrated.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
+    let rules = findOne(hydrated.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
     const toggle = findOne(rules, (h) => h.type === 'button' && h.props && h.props.role === 'switch' &&
       h.props['aria-label'] === '启用 Webhook 推送')
     assert.equal(toggle.props['aria-checked'], 'true', 'GET 回填 webhookEnabled')
+    assert.ok(collectText(rules).join('\n').includes('ntfy'), 'GET 回填目标模板标签')
+    assert.ok(collectText(rules).join('\n').includes('example.com'), 'GET 回填目标脱敏域名')
+    findOne(rules, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-edit').props.onClick()
+    const edited = await hydrated.root.settle()
+    rules = findOne(edited, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
     const urlInput = findOne(rules, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 地址')
-    assert.equal(urlInput.props.value, 'https://example.com/hook', 'GET 回填 webhookUrl')
+    assert.equal(urlInput.props.value, '', 'GET 不回明文 URL，草稿输入框必须为空')
+    assert.ok(urlInput.props.placeholder.includes('example.com'), '占位符提示已存域名')
     assert.equal(urlInput.props.type, 'password', '回填后仍默认掩码')
-    assert.ok(collectText(rules).join('\n').includes('ntfy'), 'GET 回填 webhookTemplate')
-    assert.ok(collectText(rules).join('\n').includes('仅紧急事件'), 'GET 回填 webhookTrigger')
+    assert.equal(findOne(rules, (h) => h.type === 'button' && h.props && h.props['data-trigger'] === 'urgent').props['aria-pressed'], 'true', 'GET 回填 trigger=urgent')
   } finally {
     hydrated.root.unmount()
   }
 })
 
-// ── 12. Stage A feature: Test Webhook POST + inline result + URL validation
-test('webhook test: POSTs { url, template, secret } to /api/dsh-notify/webhook/test and shows inline status; non-HTTPS warns and is not saved', async () => {
+// ── 12. Unified Webhook test POST + inline result + HTTPS URL validation
+test('webhook test: POSTs target payload to /api/dsh-notify/webhook/test and shows inline status; non-HTTPS warns and is not saved', async () => {
   const okMount = await mountSettings('panel', {
-    config: { rev: 0, webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: 'bark', webhookTrigger: 'away' },
+    config: {
+      rev: 0,
+      webhookEnabled: true,
+      webhookTargets: [{
+        id: 'primary', name: '主推送目标', enabled: true, hasUrl: true, urlHost: 'example.com',
+        template: 'bark', trigger: 'away',
+      }],
+    },
     webhookResponder: async () => jsonResponse({ ok: true, message: 'HTTP 200' }),
   })
   try {
-    const rules = findOne(okMount.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
-    const testBtn = findOne(rules, (h) => h.type === 'button' && collectText(h).join('') === '测试 Webhook')
-    assert.ok(testBtn, '缺测试 Webhook 按钮')
+    let rules = findOne(okMount.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
+    findOne(rules, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-edit').props.onClick()
+    let tree = await okMount.root.settle()
+    rules = findOne(tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
+    findOne(rules, (h) => h.type === 'input' && h.props && h.props['data-field'] === 'target-url').props.onChange({ target: { value: 'https://example.com/hook' } })
+    tree = await okMount.root.settle()
+    rules = findOne(tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
+    const testBtn = findOne(rules, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-test')
+    assert.ok(testBtn, '缺目标测试按钮')
     testBtn.props.onClick()
     await okMount.root.settle()
     await delay(40)
@@ -890,7 +923,7 @@ test('webhook test: POSTs { url, template, secret } to /api/dsh-notify/webhook/t
     const call = fetchCalls.find((c) => c.method === 'POST' && c.url.includes('/api/dsh-notify/webhook/test'))
     assert.ok(call, '测试必须 POST /api/dsh-notify/webhook/test')
     assert.equal(call.url, '/api/dsh-notify/webhook/test')
-    assert.deepEqual(JSON.parse(call.body), { url: 'https://example.com/hook', template: 'bark', secret: '', payloadFormat: 'text' })
+    assert.deepEqual(JSON.parse(call.body), { targetId: 'primary', template: 'bark', payloadFormat: 'text', url: 'https://example.com/hook' })
     const rulesAfter = findOne(after, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
     const status = findOne(rulesAfter, (h) => h.props && h.props.role === 'status' &&
       String(h.props.className || '').includes('dshnotify-inline-ok'))
@@ -902,12 +935,19 @@ test('webhook test: POSTs { url, template, secret } to /api/dsh-notify/webhook/t
     okMount.root.unmount()
   }
   const failMount = await mountSettings('panel', {
-    config: { rev: 0, webhookEnabled: true, webhookUrl: 'https://example.com/hook', webhookTemplate: 'generic', webhookTrigger: 'away' },
+    config: {
+      rev: 0,
+      webhookEnabled: true,
+      webhookTargets: [{
+        id: 'primary', name: '主推送目标', enabled: true, hasUrl: true, urlHost: 'example.com',
+        template: 'generic', trigger: 'away',
+      }],
+    },
     webhookResponder: async () => jsonResponse({ ok: false, message: 'upstream 502' }, 502),
   })
   try {
     const rules = findOne(failMount.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
-    findOne(rules, (h) => h.type === 'button' && collectText(h).join('') === '测试 Webhook').props.onClick()
+    findOne(rules, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-test').props.onClick()
     await failMount.root.settle()
     await delay(40)
     const after = await failMount.root.settle()
@@ -919,12 +959,24 @@ test('webhook test: POSTs { url, template, secret } to /api/dsh-notify/webhook/t
   } finally {
     failMount.root.unmount()
   }
-  const badMount = await mountSettings('panel', { config: { rev: 0, webhookEnabled: true } })
+  const badMount = await mountSettings('panel', {
+    config: {
+      rev: 0,
+      webhookEnabled: true,
+      webhookTargets: [{
+        id: 'primary', name: '主推送目标', enabled: true, hasUrl: false, urlHost: '',
+        template: 'generic', trigger: 'away',
+      }],
+    },
+  })
   try {
     let rules = findOne(badMount.tree, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
+    findOne(rules, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-target-edit').props.onClick()
+    let changed = await badMount.root.settle()
+    rules = findOne(changed, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
     let urlInput = findOne(rules, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 地址')
     urlInput.props.onChange({ target: { value: 'http://insecure.example/hook' } })
-    let changed = await badMount.root.settle()
+    changed = await badMount.root.settle()
     rules = findOne(changed, (h) => h.props && h.props.role === 'tabpanel' && h.props['data-tab'] === 'rules')
     let warn = findOne(rules, (h) => h.props && h.props.role === 'alert' &&
       String(h.props.className || '').includes('dshnotify-inline-warn'))
@@ -932,9 +984,13 @@ test('webhook test: POSTs { url, template, secret } to /api/dsh-notify/webhook/t
     assert.ok(collectText(warn).join('').includes('https://'), '警告需说明 https:// 要求')
     urlInput = findOne(changed, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 地址')
     assert.equal(urlInput.props['aria-invalid'], 'true', '非法地址要标 aria-invalid')
-    await delay(650)
+    let saveBtn = findOne(rules, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-targets-save')
+    assert.equal(saveBtn.props.disabled, true, '非法地址时保存目标按钮必须禁用')
+    saveBtn.props.onClick()
+    await delay(60)
     await badMount.root.settle()
-    assert.equal(configPosts().some((p) => 'webhookUrl' in p), false, '非法地址绝不能进入保存差量')
+    assert.equal(configPosts().length, 0, '非法地址绝不能进入保存请求')
+
     urlInput = findOne(changed, (h) => h.type === 'input' && h.props && h.props['aria-label'] === 'Webhook 地址')
     urlInput.props.onChange({ target: { value: '  https://good.example/hook  ' } })
     changed = await badMount.root.settle()
@@ -942,10 +998,15 @@ test('webhook test: POSTs { url, template, secret } to /api/dsh-notify/webhook/t
     warn = findOne(rules, (h) => h.props && h.props.role === 'alert' &&
       String(h.props.className || '').includes('dshnotify-inline-warn'))
     assert.equal(warn, null, '合法地址不应再显示警告')
-    await delay(650)
+    saveBtn = findOne(rules, (h) => h.type === 'button' && h.props && h.props['data-action'] === 'webhook-targets-save')
+    assert.equal(saveBtn.props.disabled, false, '合法地址后保存按钮恢复可用')
+    saveBtn.props.onClick()
     await badMount.root.settle()
-    assert.ok(configPosts().some((p) => p.webhookUrl === 'https://good.example/hook'),
-      '合法 https 地址必须自动保存（trim 后）：' + JSON.stringify(configPosts()))
+    await delay(40)
+    await badMount.root.settle()
+    const savedPatch = configPosts().find((p) => Array.isArray(p.webhookTargetsPatch))
+    assert.ok(savedPatch && savedPatch.webhookTargetsPatch[0].url === 'https://good.example/hook',
+      '合法 https 地址必须保存（trim 后）：' + JSON.stringify(configPosts()))
   } finally {
     badMount.root.unmount()
   }
@@ -1006,7 +1067,7 @@ test('0.7.4 audio: TTS off hides voice/rate/reset/hints; customAudio default-col
     assert.equal(findOne(audio, (h) => h.props && h.props['data-action'] === 'reset-tts-rate'), null, 'TTS 关闭时不得渲染 1.0× 重置 chip')
     const audioText = collectText(audio).join('\n')
     assert.ok(!audioText.includes('先开启「语音播报」'), 'TTS 关闭时不得重复渲染禁用提示')
-    assert.ok(audioText.includes('通知时读出摘要'), 'TTS 关闭时仍保留一句话说明')
+    assert.ok(audioText.includes('朗读通知摘要'), 'TTS 关闭时仍保留一句话说明')
     const head = findOne(audio, (h) => h.type === 'button' && h.props && h.props['data-section'] === 'customAudio')
     assert.ok(head && head.props['aria-expanded'] === 'false', '未配置自定义音频时默认折叠')
     const body = findOne(audio, (h) => h.props && h.props.id === 'dshnotify-sec-customAudio')
@@ -1054,7 +1115,7 @@ test('0.7.4 rules: idle threshold hidden when idleEnabled off; approvalActions d
     assert.ok(body && body.props.hidden === true, 'approvalActions 默认隐藏内容')
     assert.ok(!collectText(head).join('').includes('已启用'), '未启用时头部不显示已启用徽标')
     assert.ok(!collectText(rules).join('\n').includes('点「✎ 命名」可编辑当前会话名'), '会话免打扰不再常驻大段重命名风险横幅')
-    const note = findOne(rules, (h) => h.type === 'div' && h.props && String(h.props.className || '') === 'dshnotify-note' && collectText(h).join('').includes('免打扰的会话不弹系统通知'))
+    const note = findOne(rules, (h) => h.type === 'div' && h.props && String(h.props.className || '') === 'dshnotify-note' && collectText(h).join('').includes('静音的工作区或会话不再弹窗发声'))
     assert.ok(note, '保留 1 行简洁免打扰说明')
     head.props.onClick()
     const opened = await off.root.settle()
@@ -1087,7 +1148,7 @@ test('0.7.4 history/backup: side-by-side buttons, unified import banners, dedupe
     const actionLabels = actions.children.filter((h) => h.type === 'button').map((h) => collectText(h).join(''))
     assert.deepEqual(actionLabels, ['导出 JSON', '导入 JSON'], '导出/导入按钮必须在同一行并排')
     const historyText = collectText(history).join('\n')
-    const retention = historyText.match(/最多保留 200 条 \/ 7 天/g) || []
+    const retention = historyText.match(/200 条 \/ 7 天/g) || []
     assert.equal(retention.length, 1, '「200 条 / 7 天」只允许出现一次（去重）')
     assert.ok(collectText(history).join('\n').includes('通知历史 (0)'), '历史分组标题保留计数')
     // 导入失败：统一语义错误横幅

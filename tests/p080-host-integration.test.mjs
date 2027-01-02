@@ -43,7 +43,12 @@ function makeHarness(hooks = {}) {
       const list = listeners.get(name) || []
       list.push(fn)
       listeners.set(name, list)
-      return () => {}
+      return () => {
+        const arr = listeners.get(name)
+        if (!arr) return
+        const idx = arr.indexOf(fn)
+        if (idx >= 0) arr.splice(idx, 1)
+      }
     },
     effect: (fn) => {
       const d = fn()
@@ -120,7 +125,7 @@ function makeHarness(hooks = {}) {
     }
   }
 
-  return { dir: stateDir, ctx, routes, sessions, callRoute, emit, dispose, dismissed, webhookCalls, webDeliveries, approvalCalls }
+  return { dir: stateDir, ctx, routes, listeners, sessions, callRoute, emit, dispose, dismissed, webhookCalls, webDeliveries, approvalCalls }
 }
 
 test('GET /config returns redacted webhookTargets, digestWindowSec, autoDismissToasts, workspaceRules', async () => {
@@ -450,11 +455,186 @@ test('Config export/import preserves digestWindowSec & autoDismissToasts and str
   }
 })
 
-test('Static redline guards: zero ctx.approval.decide/request and apply() <= 1000 lines', () => {
+test('Static redline guards: zero ctx.approval.decide/request and apply() <= 750 lines', () => {
   const src = readFileSync(join(PLUGIN_DIR, 'index.js'), 'utf8')
   const start = src.indexOf('export function apply(')
   assert.ok(start >= 0)
   const applyLines = src.slice(start).split('\n').length
-  assert.ok(applyLines <= 1000, `apply() must be <= 1000 lines, got ${applyLines}`)
+  assert.ok(applyLines <= 750, `apply() must be <= 750 lines, got ${applyLines}`)
   assert.ok(!/ctx\.approval\.(decide|request)\s*\(/.test(src), 'must never call ctx.approval.decide/request')
+})
+
+test('Wave 2A: apply() registers passive DSH 0.4.1 listeners and tracks them in /report [DSH Host Contract]', async () => {
+  const h = makeHarness()
+  try {
+    assert.ok((h.listeners.get('cua/operation-prepare') || []).length >= 1, 'cua/operation-prepare listener missing')
+    assert.ok((h.listeners.get('cua/operation-submit') || []).length >= 1, 'cua/operation-submit listener missing')
+    assert.ok((h.listeners.get('goal/activation-changed') || []).length >= 1, 'goal/activation-changed listener missing')
+
+    h.emit('cua/operation-prepare', { op: 'click' })
+    h.emit('cua/operation-submit', { op: 'click' })
+    h.emit('goal/activation-changed', { goalId: 'g1', active: true })
+
+    const rep = await h.callRoute('/api/dsh-notify/report', { method: 'POST' })
+    assert.equal(rep.status, 200)
+    const reportText = typeof rep.json?.text === 'string' ? rep.json.text : rep.text
+    assert.ok(reportText.includes('[DSH Host Contract]'), 'report missing [DSH Host Contract] section')
+    assert.match(reportText, /cuaOps=2/)
+    assert.match(reportText, /goalChanges=1/)
+  } finally {
+    h.dispose()
+  }
+  assert.equal((h.listeners.get('cua/operation-submit') || []).length, 0, 'dispose must clean up cua/operation-submit listener')
+  assert.equal((h.listeners.get('goal/activation-changed') || []).length, 0, 'dispose must clean up goal/activation-changed listener')
+})
+
+test('Wave 2A: cuaQuietWindowMs > 0 defers non-urgent success toast after cua/operation-submit while approval still fires immediately', async () => {
+  const delivered = []
+  const h = makeHarness({
+    platform: 'linux',
+    channel: 'linux-freedesktop',
+    linuxNotify: {
+      detectLinuxEnv: () => ({ hasSessionBus: true, backend: 'notify-send', hasDisplay: true }),
+      probeLinuxCapabilities: async () => ({ backend: 'notify-send', supportsActions: true, sandbox: { kind: 'none' }, wslg: { active: false } }),
+      deliverLinuxNotification: async (payload) => {
+        delivered.push(payload)
+        return { ok: true, backend: 'notify-send' }
+      },
+    },
+  })
+  try {
+    const cfg = await h.callRoute('/api/dsh-notify/config', {
+      method: 'POST',
+      body: { alwaysNotify: true, approvalGraceMs: 0, digestWindowSec: 0, cuaQuietWindowMs: 30000 },
+    })
+    assert.equal(cfg.status, 200)
+    assert.equal(cfg.json.cuaQuietWindowMs, 30000)
+
+    h.emit('cua/operation-submit', { op: 'type' })
+
+    const session = { id: 'sess-cua-defer', header: { title: 'CUA Task' } }
+    h.emit('session/event', session, { type: 'assistant/message', data: { turn: 1, message: 'finished' } })
+    h.emit('session/event', session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    await new Promise((r) => setTimeout(r, 40))
+
+    assert.equal(delivered.filter((d) => d.kind === 'success').length, 0, 'success toast must be deferred during CUA quiet window')
+
+    h.emit('session/event', session, {
+      type: 'approval/asked',
+      data: { id: 'ask-cua-1', callId: 'call-cua-1', toolName: 'shell', reason: 'run command' },
+    })
+    await new Promise((r) => setTimeout(r, 40))
+
+    assert.equal(delivered.filter((d) => d.kind === 'approval').length, 1, 'approval toast must still fire immediately during CUA quiet window')
+
+    const rep = await h.callRoute('/api/dsh-notify/report', { method: 'POST' })
+    assert.equal(rep.status, 200)
+    const reportText = typeof rep.json?.text === 'string' ? rep.json.text : rep.text
+    assert.match(reportText, /cuaDeferred=1/)
+  } finally {
+    h.dispose()
+  }
+})
+
+test('Wave 2A: scheduleNotifyMode (errors-only vs all vs silent) gates schedule-origin sessions accurately', async () => {
+  const delivered = []
+  const h = makeHarness({
+    platform: 'linux',
+    channel: 'linux-freedesktop',
+    linuxNotify: {
+      detectLinuxEnv: () => ({ hasSessionBus: true, backend: 'notify-send', hasDisplay: true }),
+      probeLinuxCapabilities: async () => ({ backend: 'notify-send', supportsActions: true }),
+      deliverLinuxNotification: async (payload) => {
+        delivered.push(payload)
+        return { ok: true, backend: 'notify-send' }
+      },
+    },
+  })
+  try {
+    const schedSession = { id: 'sess-sched-1', origin: 'schedule', header: { title: 'Nightly Sync', origin: 'schedule' } }
+
+    // 1. errors-only: suppress success, allow error with schedule prefix
+    await h.callRoute('/api/dsh-notify/config', {
+      method: 'POST',
+      body: { alwaysNotify: true, digestWindowSec: 0, scheduleNotifyMode: 'errors-only', cuaQuietWindowMs: 0 },
+    })
+    h.emit('session/event', schedSession, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(delivered.length, 0, 'errors-only must suppress schedule success')
+
+    h.emit('session/event', schedSession, { type: 'turn/end', data: { turn: 2, reason: { kind: 'error', message: 'boom' } } })
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(delivered.length, 1, 'errors-only must allow schedule error')
+    assert.equal(delivered[0].kind, 'error')
+    assert.match(delivered[0].title, /^\[(?:定时任务|Scheduled|排程任務|スケジュール|Расписание|예약 작업)\] /)
+
+    // 2. all: allow schedule success too
+    delivered.length = 0
+    await h.callRoute('/api/dsh-notify/config', {
+      method: 'POST',
+      body: { scheduleNotifyMode: 'all' },
+    })
+    h.emit('session/event', schedSession, { type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } })
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(delivered.length, 1, 'all must allow schedule success')
+    assert.equal(delivered[0].kind, 'success')
+    assert.match(delivered[0].title, /^\[(?:定时任务|Scheduled|排程任務|スケジュール|Расписание|예약 작업)\] /)
+
+    // 3. silent: suppress both success and error
+    delivered.length = 0
+    await h.callRoute('/api/dsh-notify/config', {
+      method: 'POST',
+      body: { scheduleNotifyMode: 'silent' },
+    })
+    h.emit('session/event', schedSession, { type: 'turn/end', data: { turn: 4, reason: { kind: 'completed' } } })
+    h.emit('session/event', schedSession, { type: 'turn/end', data: { turn: 5, reason: { kind: 'error', message: 'boom2' } } })
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(delivered.length, 0, 'silent must suppress both schedule success and error')
+  } finally {
+    h.dispose()
+  }
+})
+
+test('Wave 2A: /status exposes cuaQuietWindowMs, scheduleNotifyMode, remoteWebMirror, webhookTelemetry (byTarget/recentFailures) and remoteWebMirror mirrors native events', async () => {
+  const delivered = []
+  const h = makeHarness({
+    platform: 'linux',
+    channel: 'linux-freedesktop',
+    linuxNotify: {
+      detectLinuxEnv: () => ({ hasSessionBus: true, backend: 'notify-send', hasDisplay: true }),
+      probeLinuxCapabilities: async () => ({ backend: 'notify-send', supportsActions: true, sandbox: { kind: 'flatpak' }, wslg: { active: false } }),
+      deliverLinuxNotification: async (payload) => {
+        delivered.push(payload)
+        return { ok: true, backend: 'notify-send' }
+      },
+    },
+  })
+  try {
+    const cfg = await h.callRoute('/api/dsh-notify/config', {
+      method: 'POST',
+      body: { alwaysNotify: true, digestWindowSec: 0, cuaQuietWindowMs: 15000, scheduleNotifyMode: 'all', remoteWebMirror: true },
+    })
+    assert.equal(cfg.status, 200)
+
+    const st = await h.callRoute('/api/dsh-notify/status')
+    assert.equal(st.status, 200)
+    assert.equal(st.json.cuaQuietWindowMs, 15000)
+    assert.equal(st.json.scheduleNotifyMode, 'all')
+    assert.equal(st.json.remoteWebMirror, true)
+    assert.ok(st.json.webhookTelemetry && typeof st.json.webhookTelemetry === 'object')
+    assert.ok(st.json.webhookTelemetry.byTarget && typeof st.json.webhookTelemetry.byTarget === 'object')
+    assert.ok(Array.isArray(st.json.webhookTelemetry.recentFailures))
+
+    // Native delivery with remoteWebMirror=true also enqueues sanitized web event
+    const session = { id: 'sess-mirror-1', header: { title: 'Mirror Test' } }
+    h.emit('session/event', session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    await new Promise((r) => setTimeout(r, 40))
+    assert.equal(delivered.length, 1, 'native notification should deliver')
+
+    const ev = await h.callRoute('/api/dsh-notify/web-events?since=0')
+    assert.equal(ev.status, 200)
+    assert.ok(Array.isArray(ev.json?.events) && ev.json.events.length >= 1, 'remoteWebMirror should enqueue web event on native delivery')
+  } finally {
+    h.dispose()
+  }
 })

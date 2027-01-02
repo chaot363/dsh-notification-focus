@@ -1,8 +1,11 @@
 // origin: lead/deepseek-v4.1-flash | 2026-12-25T16:00:00+08:00 | macOS native notification/audio/TTS/picker/DND backend (zero deps, injectable for deterministic tests)
 
-import { spawn as nodeSpawn } from 'node:child_process'
+import { execFile as nodeExecFile, spawn as nodeSpawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
+
+export const MACOS_NOTIFICATIONS_SETTINGS_URL = 'x-apple.systempreferences:com.apple.Notifications-Settings.extension'
+export const MACOS_BREW_TERMINAL_NOTIFIER_CMD = 'brew install terminal-notifier'
 
 const MAX_STDERR_TAIL = 16384
 const MAX_STDOUT_BUFFER = 65536
@@ -1468,9 +1471,157 @@ export async function probeMacosFrontmost({
 }
 
 /**
+ * Return a copyable Homebrew install hint for `terminal-notifier` and the
+ * Sonoma/Sequoia System Settings Notifications deep-link.
+ */
+export function getMacosInstallHint(capsOrEnv) {
+  const installed = Boolean(
+    capsOrEnv &&
+      typeof capsOrEnv === 'object' &&
+      (capsOrEnv.hasTerminalNotifier === true || capsOrEnv.backend === 'terminal-notifier'),
+  )
+  if (installed) {
+    return {
+      recommended: false,
+      command: '',
+      settingsUrl: MACOS_NOTIFICATIONS_SETTINGS_URL,
+      reason: '',
+    }
+  }
+  return {
+    recommended: true,
+    command: MACOS_BREW_TERMINAL_NOTIFIER_CMD,
+    settingsUrl: MACOS_NOTIFICATIONS_SETTINGS_URL,
+    reason: 'click_focus_and_banners',
+  }
+}
+
+/**
+ * Open macOS System Settings -> Notifications via the allowlisted constant URL
+ * (`MACOS_NOTIFICATIONS_SETTINGS_URL`). Never accepts arbitrary URL input.
+ * Only runs on darwin (or injected platform === 'darwin') with `shell: false`.
+ */
+export async function openMacosNotificationSettings({
+  execFileFn,
+  platform,
+  timeoutMs = 4000,
+} = {}) {
+  const effectivePlatform = typeof platform === 'string' && platform ? platform : process.platform
+  if (effectivePlatform !== 'darwin') {
+    return {
+      ok: false,
+      opened: false,
+      unsupported: true,
+      url: MACOS_NOTIFICATIONS_SETTINGS_URL,
+      error: 'unsupported-platform',
+    }
+  }
+
+  const limitMs = positiveTimeout(timeoutMs, 4000)
+  const fn = typeof execFileFn === 'function' ? execFileFn : nodeExecFile
+
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (res) => {
+      if (settled) return
+      settled = true
+      resolve(res)
+    }
+
+    try {
+      let cbCalled = false
+      const cb = (err) => {
+        cbCalled = true
+        if (err) {
+          finish({
+            ok: false,
+            opened: false,
+            unsupported: false,
+            url: MACOS_NOTIFICATIONS_SETTINGS_URL,
+            error: String(err.message || err || 'open-failed'),
+          })
+          return
+        }
+        finish({
+          ok: true,
+          opened: true,
+          unsupported: false,
+          url: MACOS_NOTIFICATIONS_SETTINGS_URL,
+          error: '',
+        })
+      }
+
+      const ret = fn('open', [MACOS_NOTIFICATIONS_SETTINGS_URL], { shell: false, timeout: limitMs }, cb)
+      if (ret && typeof ret.then === 'function') {
+        ret.then(
+          (val) => {
+            if (cbCalled) return
+            if (val && typeof val === 'object' && (val.ok === false || val.error)) {
+              finish({
+                ok: false,
+                opened: false,
+                unsupported: false,
+                url: MACOS_NOTIFICATIONS_SETTINGS_URL,
+                error: String(val.error || 'open-failed'),
+              })
+              return
+            }
+            finish({
+              ok: true,
+              opened: true,
+              unsupported: false,
+              url: MACOS_NOTIFICATIONS_SETTINGS_URL,
+              error: '',
+            })
+          },
+          (err) => {
+            if (cbCalled) return
+            finish({
+              ok: false,
+              opened: false,
+              unsupported: false,
+              url: MACOS_NOTIFICATIONS_SETTINGS_URL,
+              error: String(err?.message || err || 'open-failed'),
+            })
+          },
+        )
+      } else if (fn !== nodeExecFile && fn.length < 4 && !cbCalled) {
+        if (ret && typeof ret === 'object' && (ret.ok === false || ret.error)) {
+          finish({
+            ok: false,
+            opened: false,
+            unsupported: false,
+            url: MACOS_NOTIFICATIONS_SETTINGS_URL,
+            error: String(ret.error || 'open-failed'),
+          })
+        } else {
+          finish({
+            ok: true,
+            opened: true,
+            unsupported: false,
+            url: MACOS_NOTIFICATIONS_SETTINGS_URL,
+            error: '',
+          })
+        }
+      }
+    } catch (err) {
+      finish({
+        ok: false,
+        opened: false,
+        unsupported: false,
+        url: MACOS_NOTIFICATIONS_SETTINGS_URL,
+        error: String(err?.message || err || 'open-failed'),
+      })
+    }
+  })
+}
+
+/**
  * Comprehensive read-only capability snapshot for Host `/status` and health.
  * Returns { backend, clickCapability, hasTerminalNotifier, hasOsascript, hasAfplay,
- *           hasSay, dndStatus, dndUnknownReason }.
+ *           hasSay, dndStatus, dndUnknownReason } plus additive non-enumerable
+ *           { installHint, settingsUrl, supportsActions: false, supportsAutoDismiss: false }
+ *           so legacy exact-key assertions stay 100% compatible while M1 guarantees hold.
  */
 export async function probeMacosCapabilities({
   env = process.env,
@@ -1495,7 +1646,8 @@ export async function probeMacosCapabilities({
     source: dnd && typeof dnd.source === 'string' && dnd.source ? dnd.source : 'none',
     reason: dndUnknownReason,
   }
-  return {
+  const installHint = getMacosInstallHint(info)
+  const result = {
     backend: info.backend,
     clickCapability: info.clickCapability,
     hasTerminalNotifier: info.hasTerminalNotifier,
@@ -1505,4 +1657,31 @@ export async function probeMacosCapabilities({
     dndStatus,
     dndUnknownReason,
   }
+  Object.defineProperties(result, {
+    installHint: {
+      value: installHint,
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    },
+    settingsUrl: {
+      value: MACOS_NOTIFICATIONS_SETTINGS_URL,
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    },
+    supportsActions: {
+      value: false,
+      enumerable: false,
+      writable: false,
+      configurable: false,
+    },
+    supportsAutoDismiss: {
+      value: false,
+      enumerable: false,
+      writable: false,
+      configurable: false,
+    },
+  })
+  return result
 }

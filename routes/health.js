@@ -5,8 +5,11 @@ import { decideRepairs } from '../selfcheck.js'
 import { evaluateHealth, buildDiagnosticReport, buildIssueUrl, dndUnknownForHealth, clauseSeparator, parseSuppressedSetting, isKnownGoodSetting } from '../health.js'
 import { describeRegFix } from '../regfix.js'
 
+const MACOS_NOTIFICATIONS_SETTINGS_URL = 'x-apple.systempreferences:com.apple.Notifications-Settings.extension'
+
 export function registerHealthRoutes(shared) {
   const { h, guarded, safeJsonParse, sendInternalError, checkRateLimit, sendRateLimited } = shared
+  let lastForcedProbeAt = 0
 
   // 「发送测试通知」：不只是"发一条"，而是**当场把链路查清楚**再发。
   // 2026-11-29 之前这里先回 ok:true 再异步发，失败也不告诉用户 —— 用户只能来问"为什么没弹"。
@@ -273,12 +276,34 @@ export function registerHealthRoutes(shared) {
             if (healthInfo && healthInfo.level === 'ok') effectiveTtl = h.SELF_TTL_MS_HEALTHY
           } catch { /* ignore：判定失败按原 TTL */ }
         }
-        const stale = !h.selfState || (Date.now() - h.selfCheckAt > effectiveTtl)
-        if (stale) { try { await h.ensureNotificationReady('status') } catch { /* ignore */ } }
+        let forceProbe = false
+        let fastMode = false
+        try {
+          const rawUrl = typeof req.url === 'string' ? req.url : ''
+          if (rawUrl.includes('?')) {
+            const parsed = new URL(rawUrl, 'http://localhost')
+            forceProbe = parsed.searchParams.get('forceProbe') === '1'
+            fastMode = parsed.searchParams.get('fast') === '1'
+          }
+        } catch { forceProbe = false; fastMode = false }
+        const nowMs = Date.now()
+        const allowForced = forceProbe && (nowMs - lastForcedProbeAt >= 3000)
+        const stale = allowForced || !h.selfState || (nowMs - h.selfCheckAt > effectiveTtl)
+        let probing = false
+        if (stale) {
+          if (allowForced) lastForcedProbeAt = nowMs
+          if (fastMode && !allowForced) {
+            probing = true
+            try { void Promise.resolve(h.ensureNotificationReady('status')).catch(() => {}) } catch { /* ignore */ }
+          } else {
+            try { await h.ensureNotificationReady('status') } catch { /* ignore */ }
+          }
+        }
         try { await h.ensureCapabilities() } catch { /* fail-open */ }
         res.statusCode = 200
         res.setHeader('content-type', 'application/json')
-        res.end(JSON.stringify(h.selfCheckPayload()))
+        const outPayload = h.selfCheckPayload()
+        res.end(JSON.stringify(probing ? { ...outPayload, probing: true } : outPayload))
       } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
     },
   }, 'dsh-notification: status route')
@@ -336,14 +361,27 @@ export function registerHealthRoutes(shared) {
     },
   }, 'dsh-notification: repair route')
 
-  // 「打开 Windows 通知设置」：有些状态只能由用户自己决定（宿主身份的通知开关、组策略、免打扰）。
-  // 只做一件事：用系统设置协议打开通知页。目标写死、不接受任何用户输入 → 没有注入面。
+  // 「打开系统通知设置」：Windows (winrt) 与 macOS Sonoma/Sequoia (macos-native) 白名单硬编码目标，不接受任何用户输入 → 没有注入面。
   guarded({
     kind: 'exact',
     path: h.OPEN_SETTINGS_PATH,
     handler: async (req, res) => {
       try {
         if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+        if (h.runtimePlatform === 'darwin' && h.activeChannel === 'macos-native') {
+          let ok = false
+          if (process.env.DSH_NOTIFICATION_NO_TOAST !== '1') {
+            try {
+              const child = h.spawn('/usr/bin/open', [MACOS_NOTIFICATIONS_SETTINGS_URL], { stdio: 'ignore', detached: true, shell: false })
+              if (child && typeof child.unref === 'function') child.unref()
+              ok = true
+            } catch { ok = false }
+          }
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify({ ok, opened: ok ? MACOS_NOTIFICATIONS_SETTINGS_URL : 'skipped' }))
+          return
+        }
         // WS-2：非 win32/非 winrt 通道不打开 Windows 设置页，返回干净 no-op。
         if (h.runtimePlatform !== 'win32' || h.activeChannel !== 'winrt') {
           res.statusCode = 200

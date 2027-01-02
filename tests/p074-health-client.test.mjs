@@ -532,6 +532,22 @@ test('copyScrubbedReport: /report text is consumed directly with no second /expo
 
 // ── 5. applyImportJson preserves Webhook metadata from response config ───────
 test('applyImportJson: reads webhookCustomHeadersCount / webhookCustomTemplateSet / webhookCustomTemplateLength from response cfg', async () => {
+  const sampleTarget = {
+    id: 'primary',
+    name: 'Primary',
+    enabled: true,
+    hasUrl: true,
+    urlHost: 'example.com',
+    hasSecret: false,
+    headersCount: 2,
+    headerNames: ['X-One', 'X-Two'],
+    templateSet: true,
+    template: 'generic',
+    trigger: 'away',
+    kinds: ['success'],
+    payloadFormat: 'text',
+    quietPolicy: 'follow-local',
+  }
   const importedConfig = {
     ...BASE_CONFIG,
     rev: 9,
@@ -544,8 +560,10 @@ test('applyImportJson: reads webhookCustomHeadersCount / webhookCustomTemplateSe
     webhookCustomHeaderNames: ['X-One', 'X-Two'],
     webhookCustomTemplateSet: true,
     webhookCustomTemplateLength: 42,
+    webhookTargets: [sampleTarget],
   }
   const m = await mountSettings({
+    config: { webhookTargets: [sampleTarget] },
     importResponder: () => jsonResponse({ ok: true, message: '已应用导入配置', rev: 9, config: importedConfig }),
   })
   try {
@@ -569,18 +587,48 @@ test('applyImportJson: reads webhookCustomHeadersCount / webhookCustomTemplateSe
     assert.ok(importCall, '必须 POST /config/import')
     assert.ok(collectText(tree).join('\n').includes('已应用导入配置'))
 
-    const advToggle = findOne(tree, (h) => h.type === 'button' && String(h.props && h.props.className || '').split(/\s+/).includes('dshnotify-adv-toggle'))
-    assert.ok(advToggle, '缺少 Webhook 高级折叠入口')
-    assert.ok(collectText(advToggle).join(' ').includes('已配置 3 项'), '导入后应保留 2 个头 + 1 个模板的配置计数：' + collectText(advToggle).join(' '))
-    advToggle.props.onClick()
+    // Verify applyImportJson hydrates legacy/response webhook metadata without leaking secrets
+    const importFnStart = clientSrc.indexOf('const applyImportJson = () =>')
+    assert.ok(importFnStart >= 0, 'client.js 必须包含 applyImportJson')
+    const importFnEnd = clientSrc.indexOf('const focusStatusSection =', importFnStart)
+    const importFnSlice = importFnEnd > importFnStart
+      ? clientSrc.slice(importFnStart, importFnEnd)
+      : clientSrc.slice(importFnStart, importFnStart + 8000)
+    assert.ok(importFnSlice.includes('cfg.webhookCustomHeadersCount'), 'applyImportJson 必须读取 webhookCustomHeadersCount')
+    assert.ok(importFnSlice.includes('cfg.webhookCustomTemplateSet'), 'applyImportJson 必须读取 webhookCustomTemplateSet')
+    assert.ok(importFnSlice.includes('cfg.webhookCustomTemplateLength'), 'applyImportJson 必须读取 webhookCustomTemplateLength')
+
+    // Unified target-first Webhook Pro UI: verify target list + per-target header names & redacted secrets
+    const targetsSection = findOne(tree, (h) => h.props && h.props['data-role'] === 'webhook-targets')
+    assert.ok(targetsSection, '导入启用 Webhook 后应渲染统一目标列表')
+    const targetsText = collectText(targetsSection).join(' ')
+    assert.ok(targetsText.includes('example.com'), '目标列表应展示脱敏 host')
+    assert.ok(!targetsText.includes('https://example.com/hook'), '目标列表不得泄露完整 Webhook URL')
+
+    const editBtn = findOne(targetsSection, (h) => h.type === 'button' && h.props['data-action'] === 'webhook-target-edit' && h.props['data-target-id'] === 'primary')
+    assert.ok(editBtn, '缺少目标编辑按钮')
+    editBtn.props.onClick()
     tree = await m.root.settle()
-    const rows = findAll(tree, (h) => h.props && String(h.props.className || '').split(/\s+/).includes('dshnotify-kv-row'))
+    const moreBtn = findOne(tree, (h) => h.type === 'button' && h.props['data-action'] === 'webhook-target-more-rules' && h.props['data-target-id'] === 'primary')
+    assert.ok(moreBtn, '缺少目标更多规则折叠入口')
+    moreBtn.props.onClick()
+    tree = await m.root.settle()
+
+    const rows = findAll(tree, (h) => h.props && String(h.props.className || '').split(/\s+/).includes('dshnotify-wh-header-row'))
     assert.equal(rows.length, 2, '应恢复 2 个已存自定义头名称')
     const nameVals = rows.map((r) => {
       const inp = findOne(r, (h) => h.type === 'input' && h.props && h.props['aria-label'] === '自定义请求头名称')
       return inp && inp.props.value
     }).sort()
-    assert.deepEqual(nameVals, ['X-One', 'X-Two'], '自定义头元数据应从 response cfg 恢复')
+    assert.deepEqual(nameVals, ['X-One', 'X-Two'], '自定义头元数据应从配置恢复')
+    for (const r of rows) {
+      const valInp = findOne(r, (h) => h.type === 'input' && h.props && h.props.type === 'password')
+      assert.ok(valInp, '自定义请求头值输入框必须为 password 类型')
+      assert.equal(valInp.props.value, '', '已存自定义请求头值不得以明文回填')
+    }
+    const tplArea = findOne(tree, (h) => h.type === 'textarea' && h.props && h.props['data-field'] === 'target-custom-template')
+    assert.ok(tplArea, 'generic 目标展开更多规则后应渲染自定义模板输入框')
+    assert.equal(tplArea.props.value, '', '已存自定义模板不得以明文回填')
 
     // Baseline sync: imported config must not auto-save old values back.
     const before = configPosts().length

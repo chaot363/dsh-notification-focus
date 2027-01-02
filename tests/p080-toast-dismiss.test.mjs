@@ -231,14 +231,29 @@ test('closeLinuxNotification: skips cleanly without spawning when id/tag is not 
 
 test('closeLinuxNotification: fails open on spawn error and timeout without throwing', async () => {
   const errSpawn = makeSpawn({ emitError: new Error('ENOENT gdbus') })
-  const resErr = await closeLinuxNotification({ id: 99, env: BUS_ENV, spawnFn: errSpawn.spawnFn })
+  const resErr = await closeLinuxNotification({
+    id: 99,
+    env: BUS_ENV,
+    spawnFn: errSpawn.spawnFn,
+    whichFn: whichSet(['gdbus']),
+    fsExistsFn: (p) => p === '/run/user/1000/bus',
+    getuidFn: () => 1000,
+  })
   assert.equal(resErr.ok, false)
   assert.equal(resErr.id, 99)
   assert.match(resErr.error, /ENOENT/)
   assert.equal(resErr.timeout, false)
 
   const hangSpawn = makeSpawn({ neverClose: true })
-  const resTimeout = await closeLinuxNotification({ id: 100, env: BUS_ENV, spawnFn: hangSpawn.spawnFn, timeoutMs: 40 })
+  const resTimeout = await closeLinuxNotification({
+    id: 100,
+    env: BUS_ENV,
+    spawnFn: hangSpawn.spawnFn,
+    whichFn: whichSet(['gdbus']),
+    fsExistsFn: (p) => p === '/run/user/1000/bus',
+    getuidFn: () => 1000,
+    timeoutMs: 40,
+  })
   assert.equal(resTimeout.ok, false)
   assert.equal(resTimeout.id, 100)
   assert.equal(resTimeout.timeout, true)

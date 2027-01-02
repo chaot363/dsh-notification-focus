@@ -6,7 +6,7 @@ import { scrubDiagnosticText } from './health.js'
 import * as defaultLinuxNotify from './linux-notify.js'
 import * as defaultMacosNotify from './macos-notify.js'
 import { validateWebhookKinds, redactWebhookTargetForClient, WEBHOOK_TEMPLATES, WEBHOOK_TRIGGERS, WEBHOOK_PAYLOAD_FORMATS, WEBHOOK_QUIET_POLICIES } from './webhook-contract.js'
-import { VOICE_RE } from './state-store.js'
+import { VOICE_RE, CUA_QUIET_WINDOW_MAX_MS, SCHEDULE_NOTIFY_MODES } from './state-store.js'
 import { registerPresenceRoutes } from './routes/presence.js'
 import { registerConfigRoutes } from './routes/config.js'
 import { registerHealthRoutes } from './routes/health.js'
@@ -92,11 +92,7 @@ export function registerRoutes(deps) {
       try {
         const rejection = gateRequest(req)
         if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
-        if (peer !== undefined && peer?.principal?.kind !== 'owner') {
-          res.statusCode = 403
-          res.end()
-          return
-        }
+        if (peer !== undefined && peer?.principal?.kind !== 'owner') { res.statusCode = 403; res.end(); return }
         return spec.handler(req, res, peer)
       } catch { try { res.statusCode = 500; res.end() } catch { /* ignore */ } }
     },
@@ -137,6 +133,9 @@ export function registerRoutes(deps) {
       digestWindowSec: Number.isFinite(h.DIGEST_WINDOW_SEC) ? h.DIGEST_WINDOW_SEC : 0,
       autoDismissToasts: Boolean(h.AUTO_DISMISS_TOASTS),
       tabTitleBadge: Boolean(h.TAB_TITLE_BADGE),
+      cuaQuietWindowMs: Number.isFinite(h.CUA_QUIET_WINDOW_MS) ? h.CUA_QUIET_WINDOW_MS : 0,
+      scheduleNotifyMode: SCHEDULE_NOTIFY_MODES.includes(h.SCHEDULE_NOTIFY_MODE) ? h.SCHEDULE_NOTIFY_MODE : 'errors-only',
+      remoteWebMirror: Boolean(h.REMOTE_WEB_MIRROR),
       workspaceRules: h.WORKSPACE_RULES && typeof h.WORKSPACE_RULES === 'object' ? { ...h.WORKSPACE_RULES } : {},
       notifySubagentErrors: h.NOTIFY_SUBAGENT_ERRORS,
       // 并发版本号（F15）：client 每次 POST 带回它看到的 rev；不匹配即 409，不让旧视图的差量覆盖新值。
@@ -202,22 +201,20 @@ export function registerRoutes(deps) {
       const rp = h.normalizeRepeatPendingSecValue(s.repeatPendingSec)
       if (rp !== null) h.REPEAT_PENDING_SEC = rp
     }
-    if (has('escalatePendingToWebhook') && typeof s.escalatePendingToWebhook === 'boolean') {
-      h.ESCALATE_PENDING_TO_WEBHOOK = s.escalatePendingToWebhook
-    }
-    if (has('quietDays') && Array.isArray(s.quietDays) && typeof h.normalizeQuietDaysList === 'function') {
-      h.QUIET_DAYS = h.normalizeQuietDaysList(s.quietDays)
-    }
+    if (has('escalatePendingToWebhook') && typeof s.escalatePendingToWebhook === 'boolean') h.ESCALATE_PENDING_TO_WEBHOOK = s.escalatePendingToWebhook
+    if (has('quietDays') && Array.isArray(s.quietDays) && typeof h.normalizeQuietDaysList === 'function') h.QUIET_DAYS = h.normalizeQuietDaysList(s.quietDays)
     if (has('digestWindowSec') && typeof h.normalizeDigestWindowSec === 'function') {
       const dw = h.normalizeDigestWindowSec(s.digestWindowSec)
       if (dw !== null) h.DIGEST_WINDOW_SEC = dw
     }
-    if (has('autoDismissToasts') && typeof s.autoDismissToasts === 'boolean') {
-      h.AUTO_DISMISS_TOASTS = s.autoDismissToasts
+    if (has('autoDismissToasts') && typeof s.autoDismissToasts === 'boolean') h.AUTO_DISMISS_TOASTS = s.autoDismissToasts
+    if (has('tabTitleBadge') && typeof s.tabTitleBadge === 'boolean') h.TAB_TITLE_BADGE = s.tabTitleBadge
+    if (has('cuaQuietWindowMs') && typeof s.cuaQuietWindowMs === 'number' && Number.isFinite(s.cuaQuietWindowMs)) {
+      const clamped = Math.max(0, Math.min(CUA_QUIET_WINDOW_MAX_MS, Math.round(s.cuaQuietWindowMs)))
+      h.CUA_QUIET_WINDOW_MS = clamped === 0 ? 0 : clamped
     }
-    if (has('tabTitleBadge') && typeof s.tabTitleBadge === 'boolean') {
-      h.TAB_TITLE_BADGE = s.tabTitleBadge
-    }
+    if (has('scheduleNotifyMode') && typeof s.scheduleNotifyMode === 'string' && SCHEDULE_NOTIFY_MODES.includes(s.scheduleNotifyMode)) h.SCHEDULE_NOTIFY_MODE = s.scheduleNotifyMode
+    if (has('remoteWebMirror') && typeof s.remoteWebMirror === 'boolean') h.REMOTE_WEB_MIRROR = s.remoteWebMirror
     // 🔒 安全红线：导入绝不应用 webhookUrl / webhookEnabled / webhookSecret /
     // webhookCustomHeaders / webhookCustomTemplate / webhookTargets / mutedWorkspaces / workspaceRules（parseImportedConfig 已剥离，这里纵深防御）。
     if (has('language') && typeof s.language === 'string' && SETTING_VALUES.includes(s.language)) h.LANGUAGE_SETTING = s.language
@@ -226,20 +223,9 @@ export function registerRoutes(deps) {
   }
 
   const shared = {
-    h,
-    guarded,
-    checkRateLimit,
-    sendRateLimited,
-    sendInternalError,
-    safeJsonParse,
-    awaitSettingsReady,
-    configPost,
-    hasLiveBackground,
-    snapshot,
-    syncActionWatcher,
-    applyImportedSettings,
-    defaultLinuxNotify,
-    defaultMacosNotify,
+    h, guarded, checkRateLimit, sendRateLimited, sendInternalError, safeJsonParse,
+    awaitSettingsReady, configPost, hasLiveBackground, snapshot, syncActionWatcher,
+    applyImportedSettings, defaultLinuxNotify, defaultMacosNotify,
   }
 
   registerPresenceRoutes(shared)

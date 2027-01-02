@@ -6,6 +6,17 @@ Requires **DSH Desktop `>=0.3.0-rc.1`** from `0.6.2` onwards (compatible with **
 
 ## [Unreleased]
 
+## [0.7.6] - 2027-01-02
+
+### Added
+- **DSH `0.4.1-alpha.2` Native Readiness:** added Computer Use (CUA) quiet window support, configurable scheduled task notification mode, and a remote Web mirror toggle.
+- **Webhook Pro Multi-Target Management:** manage up to 4 independent metadata-only away Webhook targets directly in Settings with per-channel/workspace routing, enable/disable, test, edit, and remove controls, masked domain display, and zero plaintext credential leakage in config exports or diagnostic reports.
+
+### Changed
+- **Visual Craft & Dual-Theme Polish:** refined the Ceramic & Obsidian Atelier visual language across Light & Dark modes with reduced border noise, optical type scale, monochrome audio fader and SVG iconography, unified 4-column History KPI bar, dual-column scroll-wheel quiet-hours picker with an explicit Daily chip, inline unit-wrapped numeric inputs, and a 6-language human-readable copy overhaul.
+- **Lightweight & Instant-Open Performance:** eliminated idle Electron renderer/GPU animations (0.0% idle CPU, zero `backdrop-filter` or `infinite` animations), added non-blocking cold `/status?fast=1`, lazy-loaded tabs/TTS voices/history, and a 0ms warm reopen hydration cache.
+- **Platform capability clarity:** in-toast approval buttons and auto-dismiss remain opt-in for Windows and Linux only; macOS continues to use native notifications + TTS + Webhook.
+
 ## [0.7.5] - 2027-01-02
 
 ### Added
@@ -207,7 +218,8 @@ Requires **DSH Desktop `>=0.3.0-rc.1`** from `0.6.2` onwards (compatible with **
 ### Fixed
 - Health probe accuracy and consolidated notification-enum handling; uninstall order and permissions documentation aligned with actual behaviour.
 
-[Unreleased]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.5...HEAD
+[Unreleased]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.6...HEAD
+[0.7.6]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/chaot363/dsh-notification-focus/compare/v0.7.2...v0.7.3

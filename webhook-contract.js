@@ -19,7 +19,12 @@ export const MAX_WEBHOOK_HEADER_VALUE_LEN = 512
 export const MAX_WEBHOOK_CUSTOM_TEMPLATE_LEN = 2048
 export const MAX_WEBHOOK_TARGETS = 4
 export const WEBHOOK_TARGET_ID_RE = /^[a-z0-9_-]{1,24}$/
+export const RESERVED_WEBHOOK_TARGET_IDS = Object.freeze([
+  '__proto__', 'constructor', 'prototype', 'tostring', 'valueof', 'hasownproperty',
+])
 export const MAX_WEBHOOK_TARGET_NAME_LEN = 32
+export const MAX_WEBHOOK_TARGET_WORKSPACES = 16
+export const MAX_WEBHOOK_WORKSPACE_LEN = 260
 
 export const FORBIDDEN_WEBHOOK_HEADERS = Object.freeze([
   'host',
@@ -49,6 +54,7 @@ export const WEBHOOK_TEMPLATE_PLACEHOLDERS = Object.freeze([
 ])
 
 const FORBIDDEN_HEADERS_SET = new Set(FORBIDDEN_WEBHOOK_HEADERS)
+const RESERVED_TARGET_IDS_SET = new Set(RESERVED_WEBHOOK_TARGET_IDS)
 const PLACEHOLDERS_SET = new Set(WEBHOOK_TEMPLATE_PLACEHOLDERS)
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/
 const HEADER_VALUE_CONTROL_RE = /[\u0000-\u001F\u007F-\u009F]|[^\x00-\xFF]/
@@ -416,6 +422,60 @@ export function validateWebhookCustomTemplate(rawTemplate) {
 }
 
 const TARGET_NAME_CONTROL_RE = /[\u0000-\u001F\u007F-\u009F]/
+const WORKSPACE_CONTROL_RE = /[\u0000-\u001F\u007F-\u009F]/
+
+/**
+ * Pure string helper: normalize a workspace path safely (zero fs I/O).
+ * Trims surrounding whitespace, converts backslashes to forward slashes,
+ * and strips trailing slashes except POSIX root "/" or Windows drive root "C:/".
+ */
+export function normalizeWebhookWorkspacePath(raw) {
+  if (typeof raw !== 'string') return ''
+  if (WORKSPACE_CONTROL_RE.test(raw)) return ''
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > MAX_WEBHOOK_WORKSPACE_LEN) return ''
+  let norm = trimmed.replace(/\\/g, '/')
+  while (norm.length > 1 && norm.endsWith('/')) {
+    if (/^[A-Za-z]:\/$/.test(norm)) break
+    norm = norm.slice(0, -1)
+  }
+  if (!norm || norm.length > MAX_WEBHOOK_WORKSPACE_LEN) return ''
+  return norm
+}
+
+function workspaceDedupeKey(normPath) {
+  return /^[A-Za-z]:(?:\/|$)/.test(normPath) ? normPath.toLowerCase() : normPath
+}
+
+/**
+ * Validate an optional per-target local-only workspace filter list (0.8.0).
+ * - undefined / null / [] -> { ok: true, workspaces: [], error: '' }
+ * - rejects non-array, > MAX_WEBHOOK_TARGET_WORKSPACES (16), non-string entries, empty entries, overlong paths, or control chars
+ * - normalizes each path and deduplicates (case-insensitively on Windows drive paths, exact string otherwise).
+ */
+export function validateWebhookWorkspaces(raw) {
+  if (raw === undefined || raw === null) return { ok: true, workspaces: [], error: '' }
+  if (!Array.isArray(raw)) return { ok: false, workspaces: [], error: 'invalid-type' }
+  if (raw.length === 0) return { ok: true, workspaces: [], error: '' }
+  if (raw.length > MAX_WEBHOOK_TARGET_WORKSPACES) return { ok: false, workspaces: [], error: 'too-many-workspaces' }
+
+  const workspaces = []
+  const seen = new Set()
+  for (const entry of raw) {
+    if (typeof entry !== 'string') return { ok: false, workspaces: [], error: 'invalid-workspace' }
+    if (WORKSPACE_CONTROL_RE.test(entry)) return { ok: false, workspaces: [], error: 'invalid-characters' }
+    const trimmed = entry.trim()
+    if (!trimmed) return { ok: false, workspaces: [], error: 'invalid-workspace' }
+    if (trimmed.length > MAX_WEBHOOK_WORKSPACE_LEN) return { ok: false, workspaces: [], error: 'workspace-too-long' }
+    const norm = normalizeWebhookWorkspacePath(trimmed)
+    if (!norm) return { ok: false, workspaces: [], error: 'invalid-workspace' }
+    const key = workspaceDedupeKey(norm)
+    if (seen.has(key)) continue
+    seen.add(key)
+    workspaces.push(norm)
+  }
+  return { ok: true, workspaces, error: '' }
+}
 
 function targetError(error) {
   return { ok: false, target: null, error }
@@ -429,7 +489,8 @@ export function validateWebhookTarget(raw, opts = {}) {
   const options = opts && typeof opts === 'object' ? opts : {}
   if (!isPlainObject(raw)) return targetError('invalid-type')
 
-  if (typeof raw.id !== 'string' || !WEBHOOK_TARGET_ID_RE.test(raw.id)) {
+  if (typeof raw.id !== 'string' || !WEBHOOK_TARGET_ID_RE.test(raw.id)
+    || RESERVED_TARGET_IDS_SET.has(raw.id.toLowerCase())) {
     return targetError('invalid-id')
   }
   const id = raw.id
@@ -504,6 +565,9 @@ export function validateWebhookTarget(raw, opts = {}) {
   const customTemplateCheck = validateWebhookCustomTemplate(raw.customTemplate)
   if (!customTemplateCheck.ok) return targetError(customTemplateCheck.error)
 
+  const workspacesCheck = validateWebhookWorkspaces(raw.workspaces)
+  if (!workspacesCheck.ok) return targetError(workspacesCheck.error)
+
   return {
     ok: true,
     target: {
@@ -519,6 +583,7 @@ export function validateWebhookTarget(raw, opts = {}) {
       quietPolicy,
       customHeaders: headersCheck.headers,
       customTemplate: customTemplateCheck.template,
+      workspaces: workspacesCheck.workspaces,
     },
     error: '',
   }
@@ -552,7 +617,8 @@ export function validateWebhookTargets(raw, opts = {}) {
  */
 export function redactWebhookTargetForClient(target) {
   const t = target && typeof target === 'object' ? target : {}
-  const id = typeof t.id === 'string' && WEBHOOK_TARGET_ID_RE.test(t.id) ? t.id : ''
+  const id = typeof t.id === 'string' && WEBHOOK_TARGET_ID_RE.test(t.id)
+    && !RESERVED_TARGET_IDS_SET.has(t.id.toLowerCase()) ? t.id : ''
   const rawName = typeof t.name === 'string' ? t.name.replace(TARGET_NAME_CONTROL_RE, '').trim() : ''
   const name = rawName ? rawName.slice(0, MAX_WEBHOOK_TARGET_NAME_LEN) : id
   const rawUrl = typeof t.url === 'string' ? t.url.trim() : ''
@@ -575,6 +641,7 @@ export function redactWebhookTargetForClient(target) {
     : []
   const templateSet = typeof t.customTemplate === 'string' && t.customTemplate.trim().length > 0
   const kindsCheck = validateWebhookKinds(t.kinds)
+  const workspacesCheck = validateWebhookWorkspaces(t.workspaces)
 
   return {
     id,
@@ -591,6 +658,7 @@ export function redactWebhookTargetForClient(target) {
     kinds: kindsCheck.ok ? kindsCheck.kinds : [],
     payloadFormat: WEBHOOK_PAYLOAD_FORMATS.includes(t.payloadFormat) ? t.payloadFormat : 'text',
     quietPolicy: WEBHOOK_QUIET_POLICIES.includes(t.quietPolicy) ? t.quietPolicy : 'follow-local',
+    workspaces: workspacesCheck.ok ? [...workspacesCheck.workspaces] : [],
   }
 }
 

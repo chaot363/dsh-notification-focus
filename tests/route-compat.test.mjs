@@ -68,7 +68,7 @@ test('quiet hours, approval grace and always-notify are user-configurable', () =
   assert.ok(src.includes("typeof body.alwaysNotify === 'boolean'"))
   // 界面两个入口共用 SettingsView
   const client = readFileSync(resolve(root, 'client.js'), 'utf8').replace(/\r\n/g, '\n')
-  for (const label of ['静音时段', '审批等待（秒）', '在场也提醒']) {
+  for (const label of ['静音时段', '审批延迟（秒）', '在场也提醒']) {
     assert.ok(client.includes(label), 'missing UI control: ' + label)
   }
   for (const key of ['quietStart', 'graceSeconds', 'alwaysNotify']) {

@@ -5,6 +5,7 @@ import { decodeBytes } from '../bytes-decode.js'
 import { extractJson } from '../selfcheck.js'
 import { MACOS_SYSTEM_SOUNDS } from '../macos-notify.js'
 import { VOICE_RE } from '../state-store.js'
+import { classifyAudioPlaybackFailure } from '../health.js'
 
 export function registerMediaRoutes(shared) {
   const {
@@ -140,6 +141,13 @@ export function registerMediaRoutes(shared) {
               if (typeof mod?.previewLinuxSound === 'function') {
                 try {
                   const r = await mod.previewLinuxSound(sound, { env: process.env, soundVolume: h.SOUND_VOLUME })
+                  if (r?.ok && !r?.skipped) h.lastAudioError = null
+                  else if (r && !r.ok) {
+                    const c = classifyAudioPlaybackFailure({ error: r.error, stderr: r.stderrTail, platform: h.runtimePlatform })
+                    if (c && c.code === 'UNSUPPORTED_CODEC_OR_DECODE_FAILED') {
+                      h.lastAudioError = { code: 'UNSUPPORTED_CODEC_OR_DECODE_FAILED', ext: '', at: Date.now() }
+                    }
+                  }
                   result = {
                     ok: true,
                     sound,
@@ -162,6 +170,13 @@ export function registerMediaRoutes(shared) {
               if (typeof mod?.previewMacosSound === 'function') {
                 try {
                   const r = await mod.previewMacosSound({ soundName: sound, soundVolume: h.SOUND_VOLUME, env: process.env })
+                  if (r?.ok && !r?.skipped) h.lastAudioError = null
+                  else if (r && !r.ok) {
+                    const c = classifyAudioPlaybackFailure({ error: r.error, stderr: r.stderrTail, platform: h.runtimePlatform })
+                    if (c && c.code === 'UNSUPPORTED_CODEC_OR_DECODE_FAILED') {
+                      h.lastAudioError = { code: 'UNSUPPORTED_CODEC_OR_DECODE_FAILED', ext: '', at: Date.now() }
+                    }
+                  }
                   result = { ok: true, sound, played: Boolean(r?.ok && !r?.skipped), name: r?.name || '', ...(r?.skipped ? { skipped: true } : {}) }
                 } catch { /* fail-open: keep unsupported-platform shape */ }
               }

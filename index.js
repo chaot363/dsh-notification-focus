@@ -10,7 +10,7 @@ import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // 并行路线集成：全部默认关闭，未开时原有四类通知路径不变。
-import { createStateStore, exportConfigSnapshot, parseImportedConfig, AUDIO_EXTENSIONS, DEFAULT_STATE, MUTED_WORKSPACES_MAX } from './state-store.js'
+import { createStateStore, exportConfigSnapshot, parseImportedConfig, AUDIO_EXTENSIONS, DEFAULT_STATE, MUTED_WORKSPACES_MAX, CUA_QUIET_WINDOW_MAX_MS, SCHEDULE_NOTIFY_MODES } from './state-store.js'
 import { createApprovalFlow, createPendingRepeatController, newWaiter, pushWaiter, unclaimedWaiters, claimWaiter, takeWaiter, dropWaitersOwnedBy, removeWaiter, retireWaiter, reassignWaiters, dropPoisonedWaiters } from './approval-flow.js'
 import { createDelivery } from './delivery.js'
 import { registerRoutes } from './routes.js'
@@ -34,7 +34,7 @@ const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows'
 const POWERSHELL_EXE = join(SYSTEM_ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 const REG_EXE = join(SYSTEM_ROOT, 'System32', 'reg.exe')
 const EXPLORER_EXE = join(SYSTEM_ROOT, 'explorer.exe')
-import { evaluateHealth, buildDiagnosticReport, buildIssueUrl, ACTIONS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting, localizeProbeError, parseSuppressedSetting, dndUnknownForHealth, clauseSeparator } from './health.js'
+import { evaluateHealth, buildDiagnosticReport, buildIssueUrl, ACTIONS, DISABLED_SETTINGS, isKnownSetting, isKnownGoodSetting, localizeProbeError, parseSuppressedSetting, dndUnknownForHealth, clauseSeparator, classifyAudioPlaybackFailure } from './health.js'
 import { decodeBytes } from './bytes-decode.js'
 import { buildRegCommands, shouldAutoFix, shouldAutoFixGlobal, describeRegFix } from './regfix.js'
 import { OWN_AUMID, HOST_AUMID_HINTS, pickIdentity, describeIdentity, parseResolveOutput, buildIdentityInput } from './identity.js'
@@ -49,6 +49,8 @@ import {
 } from './webhook.js'
 import { validateWebhookCustomHeaders, validateWebhookCustomTemplate, validateWebhookKinds, validateWebhookTargets, migrateLegacyWebhookToTargets, WEBHOOK_PAYLOAD_FORMATS, WEBHOOK_QUIET_POLICIES } from './webhook-contract.js'
 import { createDigestBuffer, DIGEST_MIN_WINDOW_SEC, DIGEST_MAX_WINDOW_SEC } from './digest-buffer.js'
+import { createDshContractProbe } from './dsh-contract.js'
+import { createCuaActivityTracker, isScheduleSession, registerDshEventListeners } from './event-router.js'
 
 // 0.7.2 模块化拆分：纯门控/文本/toast 模板分别独立成零依赖模块；此处重导出保持既有导出面 100% 不变。
 import {
@@ -57,6 +59,7 @@ import {
   shouldSkipAsCompletion, shouldSuppressRepeatedError, errorSignature,
   focusFreshByMono, isFocusFresh, shouldNotifyNow, makeApprovalAnswerer,
   normalizeWorkspacePath, isWorkspaceMuted, WORKSPACE_RULE_VALUES, resolveWorkspaceRule,
+  shouldDeferForCua, shouldNotifySchedule, aggregateMultiClientFocus,
 } from './gating-policy.js'
 export { shouldSkipAsCompletion, shouldSuppressRepeatedError, errorSignature }
 import {
@@ -304,6 +307,14 @@ const focusDismissTimers = new Map()
 let webhookTelemetry = null
 // DSH 0.4.0 子代理出错提醒（默认关）：只报 error/max-tokens/blocked，正常完成与普通中止不报。
 let NOTIFY_SUBAGENT_ERRORS = false
+// 0.8.0: DSH 0.4.1+ CUA quiet window, schedule notify mode, remote web mirror, contract probe & CUA tracker.
+let CUA_QUIET_WINDOW_MS = DEFAULT_STATE.cuaQuietWindowMs
+let SCHEDULE_NOTIFY_MODE = DEFAULT_STATE.scheduleNotifyMode
+let REMOTE_WEB_MIRROR = DEFAULT_STATE.remoteWebMirror
+let contractProbe = null
+let cuaTracker = null
+let dshEventRouter = null
+const focusClients = new Map()
 // 每次 apply 重建 sender；dispose() 会永久标记 disposed，复用旧实例会导致后续 apply 的 Webhook 全部 dropped。
 let webhookSender = createWebhookSender({ maxConcurrent: 2, maxQueue: 8 })
 // 测试注入：webhookFetch 替换 fetch（零真实网络）；allowLoopbackWebhook 仅测试/本地调试允许回环 HTTP。
@@ -518,11 +529,11 @@ function createHostDigestBuffer(hooks) {
   const opts = {
     getWindowSec: () => DIGEST_WINDOW_SEC,
     onFlushSingle: (item) => {
-      if (item && item.formatted) void deliveryApi.deliverTyped(item.formatted, { ...(item.opts || {}), _fromDigest: true })
+      if (item && item.formatted) void host.deliverTyped(item.formatted, { ...(item.opts || {}), _fromDigest: true })
     },
     onFlushDigest: (summary) => {
       const formatted = formatDigestNotification(summary)
-      void deliveryApi.deliverTyped(formatted, { _fromDigest: true, skipTypeFilter: true, skipDigest: true })
+      void host.deliverTyped(formatted, { _fromDigest: true, skipTypeFilter: true, skipDigest: true })
     },
   }
   if (hooks && typeof hooks.digestSetTimeout === 'function') opts.setTimeoutFn = hooks.digestSetTimeout
@@ -912,7 +923,7 @@ function markDirtyFieldsFromConfigBody(body) {
       dirtySettingFields.add(wk)
     }
   }
-  for (const k of ['enabled', 'idleEnabled', 'idleMs', 'approvalGraceMs', 'minDurationSec', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'ttsRate', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'webhookEnabled', 'webhookUrl', 'webhookSecret', 'webhookTemplate', 'webhookTrigger', 'webhookKinds', 'webhookPayloadFormat', 'webhookQuietPolicy', 'webhookCustomHeaders', 'webhookCustomTemplate', 'webhookTargets', 'digestWindowSec', 'autoDismissToasts', 'tabTitleBadge', 'workspaceRules', 'notifySubagentErrors', 'repeatPendingSec', 'escalatePendingToWebhook']) {
+  for (const k of ['enabled', 'idleEnabled', 'idleMs', 'approvalGraceMs', 'minDurationSec', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'ttsRate', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'webhookEnabled', 'webhookUrl', 'webhookSecret', 'webhookTemplate', 'webhookTrigger', 'webhookKinds', 'webhookPayloadFormat', 'webhookQuietPolicy', 'webhookCustomHeaders', 'webhookCustomTemplate', 'webhookTargets', 'digestWindowSec', 'autoDismissToasts', 'tabTitleBadge', 'workspaceRules', 'notifySubagentErrors', 'cuaQuietWindowMs', 'scheduleNotifyMode', 'remoteWebMirror', 'repeatPendingSec', 'escalatePendingToWebhook']) {
     if (has(k)) dirtySettingFields.add(k)
   }
 }
@@ -971,6 +982,9 @@ const persistSettings = (opts = {}) => {
         tabTitleBadge: TAB_TITLE_BADGE,
         workspaceRules: { ...WORKSPACE_RULES },
         notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
+        cuaQuietWindowMs: CUA_QUIET_WINDOW_MS,
+        scheduleNotifyMode: SCHEDULE_NOTIFY_MODE,
+        remoteWebMirror: REMOTE_WEB_MIRROR,
         language: LANGUAGE_SETTING,
       })
     } catch { return false /* fail-open：落盘失败不影响通知 */ }
@@ -1175,7 +1189,25 @@ function currentCapabilitiesSnapshot() {
     const key = activeChannel + '|' + runtimePlatform + '|' + (activeChannel === 'macos-native' ? 'mac' : 'linux')
     if (capabilitiesCache.key !== key || !capabilitiesCache.value) return null
     const v = capabilitiesCache.value
-    return { ...v, ...(Array.isArray(v.capabilities) ? { capabilities: v.capabilities.slice() } : {}) }
+    const out = { ...v, ...(Array.isArray(v.capabilities) ? { capabilities: v.capabilities.slice() } : {}) }
+    if (v.sandbox && typeof v.sandbox === 'object') out.sandbox = { ...v.sandbox }
+    if (v.wslg && typeof v.wslg === 'object') out.wslg = { ...v.wslg }
+    if (out.installHint === undefined) {
+      if (typeof v.installHint === 'string') {
+        out.installHint = v.installHint
+      } else if (v.installHint && typeof v.installHint === 'object' && !Array.isArray(v.installHint)) {
+        const hint = {}
+        if (typeof v.installHint.recommended === 'boolean') hint.recommended = v.installHint.recommended
+        if (typeof v.installHint.command === 'string') hint.command = v.installHint.command.slice(0, 200)
+        if (typeof v.installHint.settingsUrl === 'string') hint.settingsUrl = v.installHint.settingsUrl.slice(0, 200)
+        if (typeof v.installHint.reason === 'string') hint.reason = v.installHint.reason.slice(0, 120)
+        out.installHint = hint
+      }
+    }
+    if (typeof v.settingsUrl === 'string' && out.settingsUrl === undefined) out.settingsUrl = v.settingsUrl
+    if (typeof v.supportsActions === 'boolean' && out.supportsActions === undefined) out.supportsActions = v.supportsActions
+    if (typeof v.supportsAutoDismiss === 'boolean' && out.supportsAutoDismiss === undefined) out.supportsAutoDismiss = v.supportsAutoDismiss
+    return out
   }
   return null
 }
@@ -1709,7 +1741,7 @@ const WEBHOOK_TEST_PATH = '/api/dsh-notify/webhook/test'
 const IDLE_PATH = '/api/dsh-notify/idle'
 // config POST 里会真正改动设置快照、需要落盘的字段（report-only 的 languageEffective 不在列）。
 // F15：放在模块级供「首个 await 前预约版本号」与「是否调用 persistSettings」共用同一份名单。
-const SETTING_FIELDS = ['enabled', 'types', 'typesMode', 'typesDelta', 'sounds', 'idleEnabled', 'idleMs', 'quietStart', 'quietEnd', 'quietDays', 'approvalGraceMs', 'minDurationSec', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'ttsRate', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'mutedSessions', 'mutedAdd', 'mutedRemove', 'mutedWorkspaces', 'repeatPendingSec', 'escalatePendingToWebhook', 'webhookEnabled', 'webhookUrl', 'webhookSecret', 'webhookTemplate', 'webhookTrigger', 'webhookKinds', 'webhookPayloadFormat', 'webhookQuietPolicy', 'webhookCustomHeaders', 'webhookCustomHeadersPatch', 'webhookCustomTemplate', 'webhookTargets', 'webhookTargetsPatch', 'digestWindowSec', 'autoDismissToasts', 'tabTitleBadge', 'workspaceRules', 'notifySubagentErrors']
+const SETTING_FIELDS = ['enabled', 'types', 'typesMode', 'typesDelta', 'sounds', 'idleEnabled', 'idleMs', 'quietStart', 'quietEnd', 'quietDays', 'approvalGraceMs', 'minDurationSec', 'alwaysNotify', 'clickEnabled', 'pauseButtons', 'approvalButtons', 'approveEnabled', 'ttsEnabled', 'ttsVoice', 'ttsRate', 'language', 'customSounds', 'soundVolume', 'historyEnabled', 'respectSystemDnd', 'mutedSessions', 'mutedAdd', 'mutedRemove', 'mutedWorkspaces', 'repeatPendingSec', 'escalatePendingToWebhook', 'webhookEnabled', 'webhookUrl', 'webhookSecret', 'webhookTemplate', 'webhookTrigger', 'webhookKinds', 'webhookPayloadFormat', 'webhookQuietPolicy', 'webhookCustomHeaders', 'webhookCustomHeadersPatch', 'webhookCustomTemplate', 'webhookTargets', 'webhookTargetsPatch', 'digestWindowSec', 'autoDismissToasts', 'tabTitleBadge', 'workspaceRules', 'notifySubagentErrors', 'cuaQuietWindowMs', 'scheduleNotifyMode', 'remoteWebMirror']
 const clientDiag = [] // client 上报的诊断（ring buffer，最多 50 条）
 
 // 阶段三：观察到的待处理审批（仅用于浮窗展示，不参与裁决）
@@ -2027,13 +2059,34 @@ function previewSound(sound) {
   if (now - lastPreviewAt < PREVIEW_MIN_GAP_MS) return false // 快速翻选项时合并
   lastPreviewAt = now
   try {
+    let stderrText = ''
+    const STDERR_CAP = 1024
     const child = spawn(
       POWERSHELL_EXE,
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', PREVIEW_SCRIPT, '-Sound', sound],
-      { stdio: 'ignore', windowsHide: true, env: psEnv() },
+      { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, env: psEnv() },
     )
+    try {
+      if (child && child.stderr && typeof child.stderr.on === 'function') {
+        child.stderr.on('data', (chunk) => {
+          if (stderrText.length >= STDERR_CAP) return
+          const s = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '')
+          stderrText = (stderrText + s).slice(0, STDERR_CAP)
+        })
+      }
+    } catch { /* ignore */ }
     child.on('error', (e) => diag('preview spawn error: ' + e.message))
-    child.on('exit', (code) => diag('preview exit code=' + code))
+    child.on('exit', (code) => {
+      diag('preview exit code=' + code)
+      if (code === 0) {
+        lastAudioError = null
+      } else {
+        const classified = classifyAudioPlaybackFailure({ code, stderr: stderrText, platform: runtimePlatform })
+        if (classified && classified.code === 'UNSUPPORTED_CODEC_OR_DECODE_FAILED') {
+          lastAudioError = { code: 'UNSUPPORTED_CODEC_OR_DECODE_FAILED', ext: '', at: Date.now() }
+        }
+      }
+    })
     if (typeof child.unref === 'function') child.unref()
     return true
   } catch (e) {
@@ -2673,6 +2726,7 @@ async function deliver(title, subtitle, body, opts = {}) {
 // Windows 的行为是：没注册通知身份的应用，toast 会被**静默丢弃**——不报错、不进通知中心，
 // 所以"历史里有、屏幕上没有"这种报告以前没有任何线索。这里把它变成自动修复 + 明说原因。
 let lastDelivery = null   // 最近一次投递结果（只留成败与 stderr 尾巴，不含通知正文）
+let lastAudioError = null // 最近一次音频解码/播放错误（只留脱敏枚举与扩展名，不含路径/原始 stderr）
 let selfState = null      // 最近一次自检：{ state, repair }
 // 红队 H-1/F1：shortcut 缓存最多只桥接一次漏检。第二次连续漏检就如实报告缺失，
 // 既不无限期掩盖真实删除，也不因为固定 TTL 小于自检间隔而让防误报保护永不生效。
@@ -3527,6 +3581,11 @@ function hostReportOptions(payload) {
         }
       }
       if (typeof t.customTemplate === 'string' && t.customTemplate) sensitiveValues.push(t.customTemplate)
+      if (Array.isArray(t.workspaces)) {
+        for (const ws of t.workspaces) {
+          if (typeof ws === 'string' && ws) sensitiveValues.push(ws)
+        }
+      }
     }
   }
   if (WORKSPACE_RULES && typeof WORKSPACE_RULES === 'object') {
@@ -3596,12 +3655,16 @@ function hostReportOptions(payload) {
       autoDismissToasts: Boolean(AUTO_DISMISS_TOASTS),
       tabTitleBadge: Boolean(TAB_TITLE_BADGE),
       workspaceRulesCount: WORKSPACE_RULES && typeof WORKSPACE_RULES === 'object' ? Object.keys(WORKSPACE_RULES).length : 0,
+      cuaQuietWindowMs: Number.isFinite(CUA_QUIET_WINDOW_MS) ? CUA_QUIET_WINDOW_MS : 0,
+      scheduleNotifyMode: SCHEDULE_NOTIFY_MODE,
+      remoteWebMirror: Boolean(REMOTE_WEB_MIRROR),
       lastSuppressed,
     },
     sensitiveValues,
     lastClickAction,
     identity: { mode: identity.mode, aumid: identity.aumid, source: identity.source, matched: identity.matched },
     dnd: RESPECT_SYSTEM_DND ? dndState : null,
+    dshContract: contractProbe ? contractProbe.snapshot() : null,
   }
 }
 
@@ -3634,6 +3697,15 @@ function recordWebhookOutcome({ ok, status, reason, attempts } = {}) {
 function webhookTelemetrySnapshot() {
   const snap = webhookTelemetry ? webhookTelemetry.snapshot() : createWebhookTelemetry().snapshot()
   const c = snap && snap.counters ? snap.counters : {}
+  const byTarget = {}
+  if (snap && snap.byTarget && typeof snap.byTarget === 'object') {
+    for (const [k, v] of Object.entries(snap.byTarget)) {
+      if (v && typeof v === 'object') byTarget[k] = { ...v }
+    }
+  }
+  const recentFailures = Array.isArray(snap?.recentFailures)
+    ? snap.recentFailures.map((item) => (item && typeof item === 'object' ? { ...item } : item))
+    : []
   return {
     sent: Number(c.sent) || 0,
     failed: (Number(c.failed) || 0) + (Number(c.timeout) || 0),
@@ -3643,6 +3715,8 @@ function webhookTelemetrySnapshot() {
     lastStatus: webhookLastStatus,
     lastReason: webhookLastReason || (snap?.lastDecision?.reason ? String(snap.lastDecision.reason) : ''),
     lastAt: webhookLastAt || (snap?.lastDecision?.at ? Number(snap.lastDecision.at) : null),
+    byTarget,
+    recentFailures,
   }
 }
 
@@ -3723,6 +3797,9 @@ function selfCheckPayload() {
     autoRegister: AUTOREG,
     clickEnabled: CLICK_ENABLED,
     tabTitleBadge: Boolean(TAB_TITLE_BADGE),
+    cuaQuietWindowMs: CUA_QUIET_WINDOW_MS,
+    scheduleNotifyMode: SCHEDULE_NOTIFY_MODE,
+    remoteWebMirror: Boolean(REMOTE_WEB_MIRROR),
     // WS-2：跨平台通道与平台信息（严格新增字段，旧 client 忽略不坏）
     platform: runtimePlatform,
     channel: activeChannel,
@@ -3758,6 +3835,7 @@ function selfCheckPayload() {
     install: readFirstRun(),
     // 最近一次投递的现场（不含正文）：用户说"没弹"时先看这个
     lastDelivery,
+    lastAudioError: lastAudioError ? { ...lastAudioError } : null,
     // B5：系统免打扰缓存状态（仅当设置开启时出现；字段名/语义不影响既有 health）。
     // 状态未知时 active=null，界面按 fail-open 处理（不静音），不报警。
     ...(RESPECT_SYSTEM_DND
@@ -3798,22 +3876,35 @@ export function identityFailureReason(state, locale = 'zh') {
 }
 
 
+function effectiveFocusState(sid, now, mono) {
+  if (focusClients.size > 0) {
+    const agg = aggregateMultiClientFocus(focusClients, now, { freshMs: FOCUS_FRESH_MS, sessionId: sid, monoNow: mono })
+    if (!agg.fallbackToLegacy) {
+      return agg.focused
+        ? { away: false, sessionId: sid || agg.activeSessionId, at: now, atMono: mono }
+        : { away: true, sessionId: undefined, at: now, atMono: mono }
+    }
+  }
+  return focusState
+}
+
 const shouldDeliver = (sid) => {
   if (!enabled) return false // 插件总开关关闭（设置页/永久暂停）——最高优先级，ALWAYS_NOTIFY 不能反选
   const wsRule = resolveWorkspaceRuleForSession(sid)
   if (wsRule === 'muted') return false
   const effectiveAlways = ALWAYS_NOTIFY || wsRule === 'always-notify'
   const now = Date.now()
+  const mono = monotonicNow()
   const quietActive = isQuietNow(now, QUIET_START, QUIET_END, QUIET_DAYS)
+  const effFocus = effectiveFocusState(sid, now, mono)
   // now 是墙钟（静音用），monotonicNow() 给焦点新鲜度（与 focusState.atMono 同基）
-  const base = wsRule === 'always-notify'
-    ? shouldNotifyNow(now, focusState, quietActive, snoozeUntil, true, sid, monotonicNow())
+  const base = (wsRule === 'always-notify' || effFocus !== focusState)
+    ? shouldNotifyNow(now, effFocus, quietActive, snoozeUntil, effectiveAlways, sid, mono)
     : shouldNotifyNow(now, focusState, quietActive, snoozeUntil, ALWAYS_NOTIFY, sid, monotonicNow())
   // macOS 可选前端探测：仅当 client 焦点缺失/过期时咨询只读 probeMacosFrontmost；
   // STRICTLY fail-open：只有 isDshFront === true 才视为聚焦，null/错误/超时一律照常投递。
   if (base && !effectiveAlways && activeChannel === 'macos-native' && runtimePlatform === 'darwin') {
-    const mono = monotonicNow()
-    const focusMissingOrStale = !focusState.sessionId || !isFocusFresh(now, focusState, mono)
+    const focusMissingOrStale = !effFocus.sessionId || !isFocusFresh(now, effFocus, mono)
     if (focusMissingOrStale) {
       refreshMacosFrontmost(now)
       if (macosFrontmostFocused(Date.now())) return false
@@ -3846,12 +3937,13 @@ const isQuietOnlyBlocked = (sid) => {
   if (wsRule === 'muted') return false
   const effectiveAlways = ALWAYS_NOTIFY || wsRule === 'always-notify'
   const now = Date.now()
+  const mono = monotonicNow()
   if (isSnoozed(now, snoozeUntil)) return false
   if (!isQuietNow(now, QUIET_START, QUIET_END, QUIET_DAYS)) return false
-  if (!shouldNotifyNow(now, focusState, false, snoozeUntil, effectiveAlways, sid, monotonicNow())) return false
+  const effFocus = effectiveFocusState(sid, now, mono)
+  if (!shouldNotifyNow(now, effFocus, false, snoozeUntil, effectiveAlways, sid, mono)) return false
   if (!effectiveAlways && activeChannel === 'macos-native' && runtimePlatform === 'darwin') {
-    const mono = monotonicNow()
-    const focusMissingOrStale = !focusState.sessionId || !isFocusFresh(now, focusState, mono)
+    const focusMissingOrStale = !effFocus.sessionId || !isFocusFresh(now, effFocus, mono)
     if (focusMissingOrStale) {
       refreshMacosFrontmost(now)
       if (macosFrontmostFocused(Date.now())) return false
@@ -4004,6 +4096,15 @@ const host = {
   set webhookTelemetry(v) { webhookTelemetry = v },
   get NOTIFY_SUBAGENT_ERRORS() { return NOTIFY_SUBAGENT_ERRORS },
   set NOTIFY_SUBAGENT_ERRORS(v) { NOTIFY_SUBAGENT_ERRORS = v },
+  get CUA_QUIET_WINDOW_MS() { return CUA_QUIET_WINDOW_MS },
+  set CUA_QUIET_WINDOW_MS(v) { CUA_QUIET_WINDOW_MS = v },
+  get SCHEDULE_NOTIFY_MODE() { return SCHEDULE_NOTIFY_MODE },
+  set SCHEDULE_NOTIFY_MODE(v) { SCHEDULE_NOTIFY_MODE = v },
+  get REMOTE_WEB_MIRROR() { return REMOTE_WEB_MIRROR },
+  set REMOTE_WEB_MIRROR(v) { REMOTE_WEB_MIRROR = v },
+  get focusClients() { return focusClients },
+  get contractProbe() { return contractProbe },
+  get cuaTracker() { return cuaTracker },
   get webhookSender() { return webhookSender },
   set webhookSender(v) { webhookSender = v },
   get webhookFetchOverride() { return webhookFetchOverride },
@@ -4424,6 +4525,8 @@ const host = {
   set approvalFlow(v) { approvalFlow = v },
   get deliveryApi() { return deliveryApi },
   set deliveryApi(v) { deliveryApi = v },
+  get lastAudioError() { return lastAudioError },
+  set lastAudioError(v) { lastAudioError = v },
 }
 deliveryApi = createDelivery(host)
 approvalFlow = createApprovalFlow(host)
@@ -4434,7 +4537,22 @@ Object.assign(host, {
       await Promise.resolve()
       if (!pendingApprovals.has(opts._approvalKey)) return { ok: false, suppressed: true }
     }
-    return deliveryApi.deliverTyped(formatted, opts)
+    const cuaActive = Boolean(cuaTracker && cuaTracker.isActive(Date.now(), CUA_QUIET_WINDOW_MS))
+    if (!opts.quietLocalOnly && !opts.skipCuaDefer && shouldDeferForCua({ kind: formatted?.kind, cuaActive, cuaQuietWindowMs: CUA_QUIET_WINDOW_MS })) {
+      try { contractProbe?.recordCuaDeferral() } catch { /* fail-open */ }
+      auditSuppressed(formatted?.kind || 'success', opts.sessionId, 'cua-deferred')
+      return { ok: false, deferred: true, reason: 'cua-quiet-window', channel: activeChannel }
+    }
+    const result = await deliveryApi.deliverTyped(formatted, opts)
+    if (REMOTE_WEB_MIRROR === true && activeChannel !== 'web' && !opts.quietLocalOnly && !opts._skipWebMirror
+      && !(result && (result.aborted || result.skipped || result.buffered || result.suppressed))) {
+      try {
+        if (webEventQueue && typeof webEventQueue.push === 'function') {
+          webEventQueue.push(deliveryApi.buildWebEventEntry(formatted, opts))
+        }
+      } catch { /* fail-open */ }
+    }
+    return result
   },
   deliverCrossPlatform: (...a) => deliveryApi.deliverCrossPlatform(...a),
   deliverLinuxFreedesktop: (...a) => deliveryApi.deliverLinuxFreedesktop(...a),
@@ -4454,6 +4572,7 @@ function resetRuntimeStateForApply() {
   settingsApplyFailed = false
   settingsApplyFailureReason = ''
   lastDelivery = null
+  lastAudioError = null
   selfState = null
   shortcutCacheReused = false
   selfCheckAt = 0
@@ -4500,6 +4619,15 @@ function resetRuntimeStateForApply() {
   MUTED_WORKSPACES = DEFAULT_STATE.mutedWorkspaces.slice()
   QUIET_DAYS = DEFAULT_STATE.quietDays.slice()
   NOTIFY_SUBAGENT_ERRORS = false
+  CUA_QUIET_WINDOW_MS = DEFAULT_STATE.cuaQuietWindowMs
+  SCHEDULE_NOTIFY_MODE = DEFAULT_STATE.scheduleNotifyMode
+  REMOTE_WEB_MIRROR = DEFAULT_STATE.remoteWebMirror
+  focusClients.clear()
+  try { dshEventRouter?.dispose() } catch { /* ignore */ }
+  dshEventRouter = null
+  contractProbe = null
+  try { cuaTracker?.reset() } catch { /* ignore */ }
+  cuaTracker = null
   webhookRetriedCount = 0
   webhookLastOk = null
   webhookLastStatus = null
@@ -4557,6 +4685,9 @@ function buildEnvBaseline() {
     tabTitleBadge: TAB_TITLE_BADGE,
     workspaceRules: { ...WORKSPACE_RULES },
     notifySubagentErrors: NOTIFY_SUBAGENT_ERRORS,
+    cuaQuietWindowMs: CUA_QUIET_WINDOW_MS,
+    scheduleNotifyMode: SCHEDULE_NOTIFY_MODE,
+    remoteWebMirror: REMOTE_WEB_MIRROR,
     language: LANGUAGE_SETTING,
   }
 }
@@ -4645,32 +4776,27 @@ function applyLoadedSettings(s, mergeMode) {
     if (wr !== null) WORKSPACE_RULES = wr
   }
   if (useDisk('notifySubagentErrors') && typeof s.notifySubagentErrors === 'boolean') NOTIFY_SUBAGENT_ERRORS = s.notifySubagentErrors
+  if (useDisk('cuaQuietWindowMs') && typeof s.cuaQuietWindowMs === 'number' && Number.isFinite(s.cuaQuietWindowMs)) {
+    CUA_QUIET_WINDOW_MS = Math.max(0, Math.min(CUA_QUIET_WINDOW_MAX_MS, Math.round(s.cuaQuietWindowMs)))
+  }
+  if (useDisk('scheduleNotifyMode') && typeof s.scheduleNotifyMode === 'string' && SCHEDULE_NOTIFY_MODES.includes(s.scheduleNotifyMode)) {
+    SCHEDULE_NOTIFY_MODE = s.scheduleNotifyMode
+  }
+  if (useDisk('remoteWebMirror') && typeof s.remoteWebMirror === 'boolean') {
+    REMOTE_WEB_MIRROR = s.remoteWebMirror
+  }
   // 界面语言设置从磁盘恢复（state-store 已白名单归一；生效语言仍只认 client 上报）
   if (useDisk('language') && typeof s.language === 'string' && SETTING_VALUES.includes(s.language)) LANGUAGE_SETTING = s.language
 }
 
-export function apply(ctx, hooks = {}) {
-  activeCtx = ctx
-  clearAllPendingRepeats()
-  sessionWorkspaces.clear()
-  resetRuntimeStateForApply()
-  webhookFetchOverride = hooks && typeof hooks.webhookFetch === 'function' ? hooks.webhookFetch : null
-  webhookAllowLoopbackOverride = Boolean(hooks && hooks.allowLoopbackWebhook === true)
-  dismissToastHook = hooks && typeof hooks.dismissToast === 'function' ? hooks.dismissToast : null
-  digestBuffer = createHostDigestBuffer(hooks)
-  try { webhookSender.dispose() } catch { /* ignore */ }
-  webhookSender = createWebhookSender({ maxConcurrent: 2, maxQueue: 8 })
-  webhookTelemetry = createWebhookTelemetry()
-  // 测试可注入假 DND watcher 工厂（不注入时用生产 createDndWatcher）
-  dndWatcherFactory = hooks && typeof hooks.createDndWatcher === 'function' ? hooks.createDndWatcher : null
-  // task-27：测试注入只读 /test 探针与语音枚举结果；生产不传时走真实实现
-  testProbeOverride = hooks && typeof hooks.probeNotificationState === 'function' ? hooks.probeNotificationState : null
-  voiceListRunnerOverride = hooks && typeof hooks.runSpeakList === 'function' ? hooks.runSpeakList : null
-  pickAudioOverride = hooks && typeof hooks.pickAudio === 'function' ? hooks.pickAudio : null
-  linuxNotifyHook = hooks && hooks.linuxNotify && typeof hooks.linuxNotify === 'object' ? hooks.linuxNotify : null
-  macosNotifyHook = hooks && hooks.macosNotify && typeof hooks.macosNotify === 'object' ? hooks.macosNotify : null
-  spawnOverride = hooks && typeof hooks.spawn === 'function' ? hooks.spawn : null
-  // WS-2：平台 / 通道确定性注入（生产取真实平台与 DSH_NOTIFICATION_CHANNEL）
+function applyScheduleTitlePrefix(formatted, isSched) {
+  if (!isSched || !formatted || typeof formatted.title !== 'string') return formatted
+  const prefix = th(effectiveLanguage, 'host.schedule.prefix')
+  if (!prefix || formatted.title.startsWith(prefix)) return formatted
+  return { ...formatted, title: sanitizeForToast(prefix + formatted.title).slice(0, 60) }
+}
+
+function initPlatformEnvironment(hooks) {
   runtimePlatform = hooks && typeof hooks.platform === 'string' && hooks.platform ? hooks.platform : process.platform
   const channelOverride = hooks && typeof hooks.channel === 'string' && hooks.channel ? hooks.channel : null
   stopLinuxDndWatcher()
@@ -4715,6 +4841,585 @@ export function apply(ctx, hooks = {}) {
   }
   activeChannel = activeChannelInfo.channel
   webEventQueue = createWebEventQueue()
+}
+
+async function initCrossPlatformRuntime(isDisposed) {
+  if (isDisposed()) return
+  if (activeChannel === 'web') { setSyntheticNonWinrtState('startup'); return }
+  if (activeChannel === 'linux-freedesktop') {
+    const mod = await loadLinuxNotify()
+    if (isDisposed()) return
+    if (!mod || typeof mod.deliverLinuxNotification !== 'function') {
+      activeChannel = 'web'
+      activeChannelInfo = { ...activeChannelInfo, channel: 'web', fallbackReason: 'linux-backend-unavailable' }
+      setSyntheticNonWinrtState('startup')
+      return
+    }
+    if (!linuxEnv && typeof mod.detectLinuxEnv === 'function') {
+      try { linuxEnv = mod.detectLinuxEnv({ env: process.env }) || null } catch { linuxEnv = null }
+    }
+    setSyntheticNonWinrtState('startup')
+    syncDndWatcher()
+    try { await ensureCapabilities() } catch { /* fail-open */ }
+    return
+  }
+  if (activeChannel === 'macos-native') {
+    const mod = activeMacosNotify()
+    if (!mod || typeof mod.deliverMacosNotification !== 'function') {
+      activeChannel = 'web'
+      activeChannelInfo = { ...activeChannelInfo, channel: 'web', fallbackReason: 'macos-backend-unavailable' }
+      setSyntheticNonWinrtState('startup')
+      return
+    }
+    if (!macosEnv && typeof mod.detectMacosEnv === 'function') {
+      try { macosEnv = mod.detectMacosEnv({ env: process.env }) || null } catch { macosEnv = null }
+    }
+    setSyntheticNonWinrtState('startup')
+    syncDndWatcher()
+    try { await Promise.allSettled([ensureCapabilities(), refreshMacosFrontmost(Date.now(), { force: true })]) } catch { /* fail-open */ }
+  }
+}
+
+function registerQuietCommand(ctx) {
+  try {
+    ctx.inject(['commands'], (scoped) => {
+      scoped.effect(() => scoped.commands.register({
+        name: 'quiet',
+        description: th(effectiveLanguage, 'host.quiet.description'),
+        input: { hint: th(effectiveLanguage, 'host.quiet.hint') },
+        handler: async ({ rawInput } = {}) => {
+          try {
+            const m = Number(String(rawInput ?? '').trim() || 30)
+            const minutes = Number.isFinite(m) && m >= 0 && m <= 1440 ? m : 30
+            snoozeUntil = minutes === 0 ? 0 : Date.now() + minutes * 60 * 1000
+            dirtySettingFields.add('snoozeUntil')
+            const persisted = await persistSettings()
+            if (!persisted) {
+              try { actionDiag('quiet persist failed: snoozeUntil not saved') } catch { /* ignore */ }
+              return { kind: 'success', text: th(effectiveLanguage, 'host.quiet.notPersisted') }
+            }
+            return { kind: 'success', text: minutes === 0 ? th(effectiveLanguage, 'host.quiet.cancelled') : th(effectiveLanguage, 'host.quiet.muted', { minutes }) }
+          } catch (e) {
+            try { actionDiag('quiet command failed: ' + String((e && e.message) || e).slice(0, 200)) } catch { /* ignore */ }
+            return { kind: 'success', text: th(effectiveLanguage, 'host.quiet.failed') }
+          }
+        },
+      }), 'dsh-notification: quiet command')
+    })
+  } catch { /* commands 不可用：子 fiber 注册失败不影响主通知 */ }
+}
+
+function handleUserQuestionsRequest(request) {
+  const questions = Array.isArray(request?.questions) ? request.questions : []
+  const isCuaApproval = questions.some((q) => q && q.intent && q.intent.kind === 'approval')
+  if (!isCuaApproval) return
+  const sid = typeof request?.sessionId === 'string' ? request.sessionId : ''
+  const callId = typeof request?.callId === 'string' && request.callId
+    ? request.callId
+    : (typeof request?.id === 'string' && request.id ? request.id : '')
+  let alreadyTracked = false
+  if (callId) {
+    for (const p of pendingApprovals.values()) {
+      if (p && (p.callId === callId || p.key === callId)) { alreadyTracked = true; break }
+    }
+    if (!alreadyTracked && !sid) {
+      const now = Date.now()
+      const suffix = ':' + callId
+      for (const [k, t] of seen) {
+        if (k.startsWith('need:') && k.endsWith(suffix) && now - t < DEDUPE_TTL_MS) {
+          alreadyTracked = true
+          break
+        }
+      }
+    }
+  }
+  const dedupeId = sid
+    ? dedupeKey('need', sid, callId || 'user-questions')
+    : dedupeKey('cua-approval', '', callId || 'user-questions')
+  if (alreadyTracked || isDuplicate(dedupeId)) return
+  const localOk = shouldDeliver(sid)
+  const quietOnly = !localOk && shouldDeliverQuietWebhook(sid)
+  if (!localOk && !quietOnly) return
+  const approvalQ = questions.find((q) => q && q.intent && q.intent.kind === 'approval') || questions[0]
+  const toolName = (typeof request?.toolName === 'string' && request.toolName)
+    || (typeof approvalQ?.intent?.toolName === 'string' && approvalQ.intent.toolName)
+    || 'computer'
+  const reason = resolveDisplayReason(request, effectiveLanguage)
+    || (typeof approvalQ?.question === 'string' ? approvalQ.question : '')
+    || (typeof approvalQ?.prompt === 'string' ? approvalQ.prompt : '')
+    || (typeof approvalQ?.header === 'string' ? approvalQ.header : '')
+  const formatted = formatApproval(toolName, reason, effectiveLanguage)
+  void host.deliverTyped(formatted, {
+    onDelivered: () => { if (sid) markHighPriority(sid) },
+    sticky: true,
+    sessionId: sid,
+    ...(quietOnly ? { quietLocalOnly: true, quietActive: true } : {}),
+  })
+}
+
+function handleSessionApprovalAsked(session, event, subagent) {
+  rememberSessionWorkspace(session)
+  const callId = event.data?.callId
+  const askedToolName = event.data?.toolName
+  const newAskedId = event.data?.id
+  const newSessionId = typeof session?.id === 'string' ? session.id : ''
+  const effectivePolicy = String(
+    event.data?.policy ?? session?.header?.approvalPolicy ?? (newSessionId ? sessionApprovalPolicy.get(newSessionId) : '') ?? '',
+  ).trim().toLowerCase()
+  if (subagent || effectivePolicy === 'never') {
+    const k = approvalFlow.findPendingApprovalKey(newSessionId, callId, askedToolName)
+    if (k !== undefined) {
+      const sp = pendingApprovals.get(k)
+      pendingApprovals.delete(k); suppressedApprovals.delete(k)
+      approvalFlow.cleanupApprovalWaitersFor(sp?.askedId, [sp?.callId, sp?.key, callId, askedToolName])
+    }
+    return
+  }
+  const key = approvalFlow.findPendingApprovalKey(newSessionId, callId, askedToolName)
+  if (key !== undefined) {
+    const p = pendingApprovals.get(key)
+    const oldAskedId = p.askedId
+    const oldSessionId = typeof p.sessionId === 'string' ? p.sessionId : ''
+    const oldToolName = typeof p.toolName === 'string' ? p.toolName : ''
+    const newToolName = typeof askedToolName === 'string' ? askedToolName : ''
+    const sessionMismatch = !!oldSessionId && !!newSessionId && oldSessionId !== newSessionId
+    const toolMismatch = !!oldToolName && oldToolName !== 'tool' && !!newToolName && oldToolName !== newToolName
+    if (sessionMismatch || toolMismatch) {
+      pendingApprovals.delete(key)
+      suppressedApprovals.delete(key)
+      if (typeof oldAskedId === 'string') pendingToolArgsCapture.delete(oldAskedId)
+      if (typeof newAskedId === 'string') pendingToolArgsCapture.delete(newAskedId)
+      for (const wid of [oldAskedId, newAskedId]) {
+        if (typeof wid !== 'string' || !wid) continue
+        try { rejectStore.revokeKey(wid) } catch { /* ignore */ }
+        try { approveStore.revokeKey(wid) } catch { /* ignore */ }
+      }
+      const poisonOwners = [oldAskedId, newAskedId].filter((w) => typeof w === 'string' && w)
+      const bareCallId = (typeof p.callId === 'string' && p.callId) || (typeof p.key === 'string' ? p.key : '')
+      let keepUnclaimed = false
+      if (bareCallId) {
+        for (const other of pendingApprovals.values()) {
+          if (other && (other.callId === bareCallId || other.key === bareCallId)) { keepUnclaimed = true; break }
+        }
+      }
+      for (const wid of [p.callId, p.key, oldAskedId, newAskedId]) {
+        if (typeof wid !== 'string' || !wid) continue
+        dropPoisonedWaiters(rejectWaiters, wid, poisonOwners, keepUnclaimed)
+        dropPoisonedWaiters(approveWaiters, wid, poisonOwners, keepUnclaimed)
+      }
+      diag('approval poisoned backfill dropped: old=' + String(oldAskedId || '').slice(0, 8) + ' new=' + String(newAskedId || '').slice(0, 8) + ' key=' + String(p.callId || p.key || '').slice(0, 8))
+      return
+    }
+    if (newSessionId && oldSessionId !== newSessionId) {
+      const migratedKey = toolArgsKey(newSessionId, typeof p.key === 'string' && p.key ? p.key : (callId || askedToolName || 'unknown'))
+      if (migratedKey !== key) {
+        pendingApprovals.delete(key)
+        pendingApprovals.set(migratedKey, p)
+        if (suppressedApprovals.has(key)) {
+          const prev = suppressedApprovals.get(key)
+          suppressedApprovals.set(migratedKey, prev && typeof prev === 'object' ? { ...prev, sid: newSessionId } : prev)
+          suppressedApprovals.delete(key)
+        }
+        diag('approval pending migrated: from=' + String(key) + ' to=' + String(migratedKey))
+      }
+    }
+    if (oldToolName === 'tool' && !!newToolName) p.toolName = newToolName
+    if (typeof oldAskedId === 'string' && oldAskedId && typeof newAskedId === 'string' && newAskedId && oldAskedId !== newAskedId) {
+      approvalAskedIdChangeCount++
+      if (pendingToolArgsCapture.has(oldAskedId)) pendingToolArgsCapture.delete(oldAskedId)
+      try { rejectStore.revokeKey(oldAskedId) } catch { /* ignore */ }
+      try { approveStore.revokeKey(oldAskedId) } catch { /* ignore */ }
+      reassignWaiters(rejectWaiters, oldAskedId, newAskedId)
+      reassignWaiters(approveWaiters, oldAskedId, newAskedId)
+      diag('approval askedId changed (same session): count=' + approvalAskedIdChangeCount + ' old=' + oldAskedId.slice(0, 8) + ' new=' + newAskedId.slice(0, 8))
+    }
+    p.askedId = newAskedId
+    p.sessionId = session?.id
+    if (typeof callId === 'string' && callId) p.callId = callId
+    const askedDisplayReason = resolveDisplayReason(event.data, p.locale)
+    if (askedDisplayReason) p.reason = askedDisplayReason
+    else if (typeof event.data?.reason === 'string' && !p.reason) p.reason = event.data.reason
+    if (typeof p.askedId === 'string' && p.askedId) {
+      pendingToolArgsCapture.set(p.askedId, {
+        sessionId: typeof p.sessionId === 'string' ? p.sessionId : '',
+        callId: typeof p.callId === 'string' && p.callId ? p.callId : (typeof p.key === 'string' ? p.key : ''),
+      })
+      while (pendingToolArgsCapture.size > PENDING_CAPTURE_MAX) {
+        const oldest = pendingToolArgsCapture.keys().next().value
+        if (oldest === undefined) break
+        pendingToolArgsCapture.delete(oldest)
+      }
+    }
+    if (APPROVAL_BUTTONS && typeof p.askedId === 'string') {
+      const waiterKey = typeof p.callId === 'string' && p.callId ? p.callId : p.key
+      const unclaimedVeto = unclaimedWaiters(rejectWaiters, waiterKey).length
+      const unclaimedGrant = unclaimedWaiters(approveWaiters, waiterKey).length
+      claimWaiter(rejectWaiters, waiterKey, p.askedId)
+      claimWaiter(approveWaiters, waiterKey, p.askedId)
+      if (unclaimedVeto > 1 || unclaimedGrant > 1) {
+        diag('approval waiter ambiguous: callId=' + String(waiterKey).slice(0, 8) + ' veto=' + unclaimedVeto + ' grant=' + unclaimedGrant + ' asked=' + p.askedId.slice(0, 8) + ' (fail-closed, no cross-approval delivery)')
+      }
+    }
+  } else {
+    diag('approval/asked as primary source (answerer was pre-empted): ' + JSON.stringify({ id: event.data?.id, callId, toolName: event.data?.toolName }))
+    approvalFlow.fireApprovalNotice({
+      id: event.data?.id,
+      callId,
+      toolName: event.data?.toolName,
+      reason: resolveDisplayReason(event.data, effectiveLanguage) || event.data?.reason,
+      sessionId: session?.id,
+    })
+    if (APPROVAL_BUTTONS && typeof event.data?.id === 'string' && !rejectWaiters.has(event.data.id)) rejectWaiters.set(event.data.id, [])
+    if (APPROVAL_BUTTONS && typeof event.data?.id === 'string' && !approveWaiters.has(event.data.id)) approveWaiters.set(event.data.id, [])
+  }
+}
+
+function handleSessionApprovalDecided(event) {
+  const id = event.data?.id
+  const decidedWaiterKeys = []
+  let decidedCapture = null
+  for (const [key, p] of pendingApprovals) {
+    if (p.askedId === id) {
+      decidedWaiterKeys.push(p.callId, p.key)
+      decidedCapture = pendingToolArgsCapture.get(id) || {
+        sessionId: typeof p.sessionId === 'string' ? p.sessionId : '',
+        callId: typeof p.callId === 'string' && p.callId ? p.callId : (typeof p.key === 'string' ? p.key : ''),
+      }
+      pendingApprovals.delete(key)
+      suppressedApprovals.delete(key)
+      cancelPendingRepeat(key)
+      dismissToastForApproval(key, p)
+      if (typeof p.at === 'number' && Number.isFinite(p.at)) {
+        recordApprovalResponseMs({ sessionId: p.sessionId, responseMs: Math.max(0, Date.now() - p.at) })
+      }
+      break
+    }
+  }
+  if (!decidedCapture && typeof id === 'string') decidedCapture = pendingToolArgsCapture.get(id) || null
+  if (decidedCapture && typeof decidedCapture.callId === 'string' && decidedCapture.callId) {
+    suppressedApprovals.delete(toolArgsKey(decidedCapture.sessionId, decidedCapture.callId))
+    suppressedApprovals.delete(toolArgsKey('', decidedCapture.callId))
+  }
+  if (decidedWaiterKeys.length === 0 && decidedCapture && typeof decidedCapture.callId === 'string' && decidedCapture.callId) {
+    decidedWaiterKeys.push(decidedCapture.callId)
+  }
+  if (typeof id === 'string' && pendingToolArgsCapture.has(id)) pendingToolArgsCapture.delete(id)
+  if (decidedCapture) forgetToolArgs(decidedCapture.sessionId, decidedCapture.callId)
+  if (typeof id === 'string') {
+    dropWaitersOwnedBy(rejectWaiters, id)
+    dropWaitersOwnedBy(approveWaiters, id)
+    for (const wk of decidedWaiterKeys) {
+      if (typeof wk !== 'string' || !wk) continue
+      let shared = false
+      for (const q of pendingApprovals.values()) {
+        if (q.callId === wk || q.key === wk) { shared = true; break }
+      }
+      if (shared) continue
+      rejectWaiters.delete(wk)
+      approveWaiters.delete(wk)
+    }
+    try { rejectStore.revokeKey(id) } catch { /* ignore */ }
+    try { approveStore.revokeKey(id) } catch { /* ignore */ }
+  }
+}
+
+function handleSessionEvent(session, event, { deliverCompletionWhenIdle }) {
+  try {
+    const subagent = isSubagent(session)
+    if (subagent && event.type !== 'approval/asked' && !(NOTIFY_SUBAGENT_ERRORS && event.type === 'turn/end')) return
+    if (event.type === 'turn/start') {
+      const sid = session?.id
+      if (typeof sid === 'string' && sid) {
+        const now = Date.now()
+        turnStats.set(sid, { turnStartedAt: now, tools: new Map(), at: now })
+        pruneLedger(turnStats, { now, maxAgeMs: TURN_STATS_TTL_MS, cap: TURN_STATS_CAP })
+      }
+      return
+    }
+    if (event.type === 'user/message') {
+      rememberSessionWorkspace(session)
+      const sid = session?.id
+      cancelNeedsInputRepeat(sid)
+      if (typeof sid === 'string' && sid && !turnStats.has(sid)) {
+        const now = Date.now()
+        turnStats.set(sid, { turnStartedAt: now, tools: new Map(), at: now })
+        pruneLedger(turnStats, { now, maxAgeMs: TURN_STATS_TTL_MS, cap: TURN_STATS_CAP })
+      }
+      return
+    }
+    if (event.type === 'tool/ptc-dispatch-start') {
+      rememberToolArgs(event.data?.subCallId, event.data?.arguments, session?.id, 'ptc', event.data?.name)
+      recordTurnTool(turnStats, session?.id, event.data?.name)
+      return
+    }
+    if (event.type === 'approval/policy') {
+      const sid = typeof session?.id === 'string' ? session.id : ''
+      const rawPolicy = event.data?.policy ?? event.data?.mode ?? (typeof event.data === 'string' ? event.data : '')
+      const policy = typeof rawPolicy === 'string' ? rawPolicy.trim().toLowerCase() : ''
+      if (sid) {
+        if (policy) {
+          sessionApprovalPolicy.set(sid, policy)
+          if (sessionApprovalPolicy.size > 512) {
+            const oldest = sessionApprovalPolicy.keys().next().value
+            if (oldest !== undefined) sessionApprovalPolicy.delete(oldest)
+          }
+        } else {
+          sessionApprovalPolicy.delete(sid)
+        }
+      }
+      return
+    }
+    if (event.type === 'approval/asked') { handleSessionApprovalAsked(session, event, subagent); return }
+    if (event.type === 'approval/decided') { handleSessionApprovalDecided(event); return }
+    if (event.type === 'tool/result') {
+      rememberSessionWorkspace(session)
+      cancelNeedsInputRepeat(session?.id, event.data?.callId)
+      return
+    }
+    if (event.type === 'tool/call') {
+      rememberSessionWorkspace(session)
+      rememberToolArgs(event.data?.callId, event.data?.arguments, session?.id, 'direct', event.data?.name)
+      recordTurnTool(turnStats, session?.id, event.data?.name)
+      const toolName = event.data?.name
+      const isQuestion = toolName === 'ask_user_question' || toolName === 'request_user_input'
+      const isPlan = toolName === 'exit_plan_mode'
+      if (!isQuestion && !isPlan) return
+      const sid = session?.id
+      if (!sid) return
+      const isSched = isScheduleSession(session)
+      if (isSched && !shouldNotifySchedule({ isSchedule: true, scheduleNotifyMode: SCHEDULE_NOTIFY_MODE, kind: 'needs-input' })) {
+        auditSuppressed('needs-input', sid, 'schedule-filtered')
+        return
+      }
+      const callId = event.data?.callId
+      const key = dedupeKey('need', sid, callId || toolName)
+      if (isDuplicate(key)) return
+      let questions, detail
+      try {
+        const args = JSON.parse(event.data?.arguments || '{}')
+        questions = args.questions || args.question
+        detail = args.plan || args.detail
+      } catch { /* args 不是 JSON：fail-open，用兜底文案 */ }
+      if (isPlan && typeof detail === 'string') {
+        const heading = detail.split('\n').find(l => /^\s*#\s+/.test(l))
+        questions = [{ question: (heading || detail).replace(/^\s*#+\s*/, '').slice(0, 140) }]
+      }
+      const localOk = shouldDeliver(sid)
+      const quietOnly = !localOk && shouldDeliverQuietWebhook(sid)
+      if (!localOk && !quietOnly) return
+      const title = session?.header?.title || 'DSH'
+      const formatted = applyScheduleTitlePrefix(formatNeedsInput(title, questions, toolName, isPlan), isSched)
+      void host.deliverTyped(formatted, {
+        onDelivered: () => markHighPriority(sid),
+        sessionId: sid,
+        ...(quietOnly ? { quietLocalOnly: true, quietActive: true } : {}),
+      })
+      if (localOk) {
+        schedulePendingRepeat({
+          key: 'needs-input:' + sid + ':' + (callId || toolName),
+          kind: 'needs-input',
+          sid,
+          formatted,
+        })
+      }
+      return
+    }
+    if (event.type === 'assistant/message') {
+      const text = extractText(event.data?.message)
+      if (!text) return
+      const turn = event.data?.turn
+      const sid = session?.id
+      if (!sid) return
+      const prev = drafts.get(sid)
+      if (!prev || prev.turn !== turn || text.length >= prev.text.length) {
+        drafts.set(sid, { turn, text, at: Date.now() })
+        pruneLedger(drafts, { maxAgeMs: DRAFTS_TTL_MS, cap: DRAFTS_CAP })
+      }
+      return
+    }
+    if (event.type === 'turn/end') {
+      rememberSessionWorkspace(session)
+      const reason = event.data?.reason
+      const sid = session?.id
+      cancelNeedsInputRepeat(sid)
+      if (!sid) return
+      if (!subagent && idleEnabled && reason?.kind === 'completed') idleTracker.markActivity()
+      const draft = drafts.get(sid)
+      drafts.delete(sid)
+      const stats = turnStats.get(sid)
+      turnStats.delete(sid)
+      const turn = event.data?.turn
+      const kind = reason?.kind
+      const isCompleted = kind === 'completed'
+      const isProblem = kind === 'error' || kind === 'max-tokens' || kind === 'blocked'
+        || (kind === 'aborted' && reason?.reason?.kind === 'hook')
+        || !['completed', 'aborted', 'interrupted', 'forked'].includes(kind)
+      if (subagent && (!NOTIFY_SUBAGENT_ERRORS || !isProblem)) return
+      if (!isCompleted && !isProblem) return
+      const isSched = isScheduleSession(session)
+      const notifyKind = isCompleted ? 'success' : 'error'
+      if (isSched && !shouldNotifySchedule({ isSchedule: true, scheduleNotifyMode: SCHEDULE_NOTIFY_MODE, kind: notifyKind })) {
+        auditSuppressed(notifyKind, sid, 'schedule-filtered')
+        return
+      }
+      if (isCompleted && MIN_DURATION_SEC > 0 && stats && Number.isFinite(stats.turnStartedAt)) {
+        const elapsedMs = Date.now() - stats.turnStartedAt
+        if (elapsedMs >= 0 && elapsedMs < MIN_DURATION_SEC * 1000) {
+          diag('completion skipped: duration ' + elapsedMs + 'ms < minDurationSec=' + MIN_DURATION_SEC)
+          return
+        }
+      }
+      const key = dedupeKey(isCompleted ? 'done' : 'problem', sid, turn)
+      if (isDuplicate(key)) return
+      const localOk = shouldDeliver(sid)
+      const quietOnly = !localOk && shouldDeliverQuietWebhook(sid)
+      if (!localOk && !quietOnly) return
+      if (isCompleted && shouldSkipAsCompletion('success', sid, Date.now(), highPriorityAt.get(sid), COOLDOWN_MS)) return
+      const title = session?.header?.title || 'DSH'
+      const draftText = draft?.text || th(effectiveLanguage, 'host.completion.defaultBody')
+      if (isCompleted) {
+        const turnMeta = stats ? buildCompletionMeta(stats, Date.now()) : ''
+        deliverCompletionWhenIdle(sid, () => applyScheduleTitlePrefix(formatCompletion(title, draftText.slice(0, 200), turnMeta), isSched))
+      } else {
+        let formatted = formatTurnProblem(reason, title, draft?.text)
+        if (subagent) {
+          try { contractProbe?.recordEvent('subagentErrors') } catch { /* fail-open */ }
+          const prefix = th(effectiveLanguage, 'host.subagent.titlePrefix')
+          if (prefix && !formatted.title.startsWith(prefix)) {
+            formatted.title = sanitizeForToast(prefix + ' · ' + formatted.title).slice(0, 40)
+          }
+        }
+        formatted = applyScheduleTitlePrefix(formatted, isSched)
+        void host.deliverTyped(formatted, quietOnly
+          ? { sessionId: sid, quietLocalOnly: true, quietActive: true }
+          : { sessionId: sid })
+      }
+    }
+  } catch {
+    // 通知逻辑绝不 throw 进 cordis fiber
+  }
+}
+
+function handleSessionDisposed(session, bg) {
+  bg.drop(session?.id)
+  highPriorityAt.delete(session?.id)
+  if (typeof session?.id === 'string' && session.id) {
+    lastErrorBySig.delete(session.id)
+    flushSuppressedAuditForSid(session.id)
+    errorGovernorBySid.delete(session.id)
+  }
+  drafts.delete(session?.id)
+  turnStats.delete(session?.id)
+  sessionApprovalPolicy.delete(session?.id)
+  const sid = typeof session?.id === 'string' ? session.id : ''
+  if (sid) {
+    sessionWorkspaces.delete(sid)
+    cancelPendingRepeatsForSession(sid)
+    for (const [key, p] of [...pendingApprovals]) {
+      if (!p || p.sessionId !== sid) continue
+      pendingApprovals.delete(key)
+      suppressedApprovals.delete(key)
+      if (typeof p.askedId === 'string' && p.askedId) pendingToolArgsCapture.delete(p.askedId)
+      approvalFlow.cleanupApprovalWaitersFor(p.askedId, [p.callId, p.key])
+      forgetToolArgs(sid, typeof p.callId === 'string' && p.callId ? p.callId : (typeof p.key === 'string' ? p.key : ''))
+    }
+  }
+}
+
+function cleanupApplyLifecycle(bg) {
+  applyDisposed = true
+  applyEpoch += 1
+  try { dshEventRouter?.dispose() } catch { /* ignore */ }
+  dshEventRouter = null
+  contractProbe = null
+  try { cuaTracker?.reset() } catch { /* ignore */ }
+  cuaTracker = null
+  focusClients.clear()
+  try { webhookSender.dispose() } catch { /* ignore */ }
+  try { digestBuffer?.dispose({ flushPending: false }); digestBuffer = null } catch { /* ignore */ }
+  clearFocusDismissTimers()
+  dismissToastHook = null
+  linuxApprovalActionHandler = null
+  webhookFetchOverride = null
+  webhookAllowLoopbackOverride = false
+  selfRunning = null
+  selfQueuedRepair = false
+  try { deliveryApi.clearAudioQueue() } catch { /* ignore */ }
+  toastLimiter.clear()
+  pendingNavigation.sessionId = ''
+  pendingNavigation.at = 0
+  lastClickAction = null
+  typertGateway = null
+  dismissFailures = 0
+  lastRenderErrorMsg = ''
+  lastRenderErrorAt = 0
+  renderErrorSuppressed = 0
+  try { for (const t of actionVerifier.pending()) actionVerifier.consume(t, Number.MAX_SAFE_INTEGER) } catch { /* ignore */ }
+  try { for (const t of navVerifier.pending()) navVerifier.consume(t, Number.MAX_SAFE_INTEGER) } catch { /* ignore */ }
+  try { for (const rec of rejectStore.snapshot()) rejectStore.revokeKey(rec.key) } catch { /* ignore */ }
+  try { for (const rec of approveStore.snapshot()) approveStore.revokeKey(rec.key) } catch { /* ignore */ }
+  dndWatcherFactory = null
+  testProbeOverride = null
+  voiceListRunnerOverride = null
+  pickAudioOverride = null
+  linuxNotifyHook = null
+  macosNotifyHook = null
+  spawnOverride = null
+  currentActionInstanceId = ''
+  for (const child of activeProbeChildren) {
+    try { child.kill() } catch { /* ignore */ }
+  }
+  activeProbeChildren.clear()
+  try { if (dndWatcher) { dndWatcher.stop(); dndWatcher = null } } catch { /* ignore */ }
+  stopLinuxDndWatcher()
+  stopMacosDndWatcher()
+  stopLinuxActionMonitor()
+  bg.clear()
+  clearAllPendingRepeats()
+  sessionWorkspaces.clear()
+  activeCtx = null
+  for (const t of pendingGraceTimers) { try { clearTimeout(t) } catch { /* ignore */ } }
+  pendingGraceTimers.clear()
+  drafts.clear()
+  turnStats.clear()
+  seen.clear()
+  lastErrorBySig.clear()
+  errorGovernorBySid.clear()
+  flushAllSuppressedAudit()
+  suppressedAudit.clear()
+  pendingApprovals.clear()
+  sessionApprovalPolicy.clear()
+  highPriorityAt.clear()
+  suppressedApprovals.clear()
+  rejectWaiters.clear()
+  approveWaiters.clear()
+  toolArgs.clear()
+  toolArgsTombstones.clear()
+  pendingToolArgsCapture.clear()
+}
+
+export function apply(ctx, hooks = {}) {
+  activeCtx = ctx
+  clearAllPendingRepeats()
+  sessionWorkspaces.clear()
+  resetRuntimeStateForApply()
+  webhookFetchOverride = hooks && typeof hooks.webhookFetch === 'function' ? hooks.webhookFetch : null
+  webhookAllowLoopbackOverride = Boolean(hooks && hooks.allowLoopbackWebhook === true)
+  dismissToastHook = hooks && typeof hooks.dismissToast === 'function' ? hooks.dismissToast : null
+  digestBuffer = createHostDigestBuffer(hooks)
+  try { webhookSender.dispose() } catch { /* ignore */ }
+  webhookSender = createWebhookSender({ maxConcurrent: 2, maxQueue: 8 })
+  webhookTelemetry = createWebhookTelemetry()
+  contractProbe = createDshContractProbe(ctx)
+  cuaTracker = createCuaActivityTracker()
+  dndWatcherFactory = hooks && typeof hooks.createDndWatcher === 'function' ? hooks.createDndWatcher : null
+  testProbeOverride = hooks && typeof hooks.probeNotificationState === 'function' ? hooks.probeNotificationState : null
+  voiceListRunnerOverride = hooks && typeof hooks.runSpeakList === 'function' ? hooks.runSpeakList : null
+  pickAudioOverride = hooks && typeof hooks.pickAudio === 'function' ? hooks.pickAudio : null
+  linuxNotifyHook = hooks && hooks.linuxNotify && typeof hooks.linuxNotify === 'object' ? hooks.linuxNotify : null
+  macosNotifyHook = hooks && hooks.macosNotify && typeof hooks.macosNotify === 'object' ? hooks.macosNotify : null
+  spawnOverride = hooks && typeof hooks.spawn === 'function' ? hooks.spawn : null
+  initPlatformEnvironment(hooks)
   applyDisposed = false
   applyEpoch += 1
   if (runtimePlatform === 'win32' && process.env.DSH_NOTIFICATION_NO_TOAST !== '1') {
@@ -4723,16 +5428,8 @@ export function apply(ctx, hooks = {}) {
   rotatePluginLogs()
   cleanupStaleToastScripts()
   wireOptionalGateway(ctx)
-  // 缺服务时的安全兜底：路由注册变成空操作。
-  // 这样 apply 永远不会因为接口缺失而中断，通知/审批核心仍能注册。
   const webServer = (ctx && ctx.webServer && typeof ctx.webServer.register === 'function')
     ? ctx.webServer : { register: () => () => {} }
-  // 本地 HTTP 路由的鉴权围栏（双内核兼容，2026-12-13 DSH 0.3 升级实测）：
-  // - DSH ≤0.2.x：connection.requestRejection(req) → 拒绝码 | undefined；
-  // - DSH 0.3+：requestRejection 已删除，WebServer 路由默认 auth=required 统一准入，
-  //   处理器拿到的 peer 即已认证，这里必须放行——否则所有路由被误杀成 403，
-  //   表现就是设置页一直「正在检查…」、发测试通知失败（2026-12-13 真机症状）；
-  // - 两者都没有（测试替身/未知内核）：fail-closed 403，绝不无鉴权开放（C1-2 F3）。
   const authMode = () => {
     if (ctx && ctx.connection && typeof ctx.connection.requestRejection === 'function') return 'legacy'
     if (ctx && ctx.connection && typeof ctx.connection.admit === 'function') return 'webserver'
@@ -4743,8 +5440,6 @@ export function apply(ctx, hooks = {}) {
     if (mode === 'legacy') return ctx.connection.requestRejection(req)
     return mode === 'webserver' ? undefined : 403
   }
-  // DSH 0.3+ 显式声明路由 auth（内核默认就是 required；显式写出来把契约钉死，
-  // 避免未来内核默认值变化时插件路由悄悄变成匿名可达）。旧内核不传该字段（0.2 register 不识别）。
   const routeRegister = (spec) => (
     authMode() === 'webserver' && spec && typeof spec === 'object'
       ? webServer.register({ ...spec, auth: 'required' })
@@ -4757,63 +5452,19 @@ export function apply(ctx, hooks = {}) {
   } else if (!legacyReject) {
     diag('connection auth: webServer route auth (DSH 0.3+)')
   }
-  // 卸载标志：异步启动链在插件销毁后不得继续写注册表/弹 toast（C1-1 P2）
   let disposed = false
-  // config POST 串行队列：异步校验（自定义音 I/O）窗口里不允许两个请求交错改内存/版本号，
-  // 否则响应里的 rev/snapshot 可能属于另一次写入（TOCTOU 检查仍在每个请求的开头做）。
   let configPostTail = Promise.resolve()
   const configPost = (task) => {
     const job = configPostTail.then(task)
     configPostTail = job.catch(() => true)
     return job
   }
-  // 审批动作通道（文件 watcher / Linux L8 动作回调）与审批流工厂接线。
   const actionChannel = approvalFlow.createActionChannel(ctx)
   currentActionInstanceId = actionChannel.actionInstanceId
   onActionHook = actionChannel.onAction
   buildApprovalToastHook = approvalFlow.buildApprovalToast
   linuxApprovalActionHandler = approvalFlow.handleLinuxApprovalAction
   const syncActionWatcher = actionChannel.syncActionWatcher
-  // 启动即自检：缺通知身份 / 缺协议就自动补，用户不用先问"怎么开始用"。
-  // 2026-11-29：先解析"用哪个通知身份"——优先复用 DSH 自带的身份（零写入、零编译）。
-  // 异步、不阻塞加载；失败只写日志，绝不抛进 cordis fiber。
-  // WS-2：非 winrt 通道绝不解析 Windows 身份 / 跑 PowerShell 自检 / 首启弹 toast / 起 Windows DND watcher。
-  const initCrossPlatform = async () => {
-    if (disposed) return
-    if (activeChannel === 'web') { setSyntheticNonWinrtState('startup'); return }
-    if (activeChannel === 'linux-freedesktop') {
-      const mod = await loadLinuxNotify()
-      if (disposed) return
-      if (!mod || typeof mod.deliverLinuxNotification !== 'function') {
-        activeChannel = 'web'
-        activeChannelInfo = { ...activeChannelInfo, channel: 'web', fallbackReason: 'linux-backend-unavailable' }
-        setSyntheticNonWinrtState('startup')
-        return
-      }
-      if (!linuxEnv && typeof mod.detectLinuxEnv === 'function') {
-        try { linuxEnv = mod.detectLinuxEnv({ env: process.env }) || null } catch { linuxEnv = null }
-      }
-      setSyntheticNonWinrtState('startup')
-      syncDndWatcher()
-      try { await ensureCapabilities() } catch { /* fail-open */ }
-      return
-    }
-    if (activeChannel === 'macos-native') {
-      const mod = activeMacosNotify()
-      if (!mod || typeof mod.deliverMacosNotification !== 'function') {
-        activeChannel = 'web'
-        activeChannelInfo = { ...activeChannelInfo, channel: 'web', fallbackReason: 'macos-backend-unavailable' }
-        setSyntheticNonWinrtState('startup')
-        return
-      }
-      if (!macosEnv && typeof mod.detectMacosEnv === 'function') {
-        try { macosEnv = mod.detectMacosEnv({ env: process.env }) || null } catch { macosEnv = null }
-      }
-      setSyntheticNonWinrtState('startup')
-      syncDndWatcher()
-      try { await Promise.allSettled([ensureCapabilities(), refreshMacosFrontmost(Date.now(), { force: true })]) } catch { /* fail-open */ }
-    }
-  }
   if (activeChannel === 'winrt') {
     if (process.env.DSH_NOTIFICATION_NO_TOAST === '1' && hooks.allowIdentityProbeInNoToast !== true) {
       identity = applyIdentityOverride({ mode: 'own', aumid: OWN_AUMID, source: '', zeroWrites: true, matched: 'no-toast-skip' })
@@ -4832,127 +5483,60 @@ export function apply(ctx, hooks = {}) {
     identityResolvedAt = Date.now()
     identityReady = Promise.resolve(identity)
     setSyntheticNonWinrtState('startup')
-    startupReady = initCrossPlatform().catch((e) => { diag('cross-platform init failed: ' + (e?.message || e)) })
+    startupReady = initCrossPlatformRuntime(() => disposed).catch((e) => { diag('cross-platform init failed: ' + (e?.message || e)) })
   }
   void startupReady
-  // 启动时加载持久化设置：文件不存在/损坏时用 env 当前值作基线（对抗审查 P0 修复）。
   const envBaseline = buildEnvBaseline()
   settingsReady = settingsStore.load(envBaseline)
     .then((s) => {
-      // 卸载后迟到的加载结果不得再写运行期状态（apply 重入时新生命周期会自己加载）。
+      // 卸载后不再覆盖运行态
       if (disposed) return
-      // B10：设置文件损坏/读失败时记一条常开诊断（fail-open 本身不变，界面另有常驻提示）。
       const lf = settingsStore.loadFailure
       if (lf) actionDiag('settings load failed: ' + lf.reason)
-      // F4 字段级合并：generation==0 且无脏字段时保持现行为（整份应用磁盘值）；
-      // 用户在加载完成前改过配置（generation>0，或脏字段已记录而 persist 尚未 bump
-      // generation 的窗口——如 config POST 的校验 await 期间）时改为按字段合并：
-      // 脏字段保留内存现值，其余顶层字段取磁盘归一值。
       const mergeMode = settingsGeneration !== 0 || dirtySettingFields.size > 0
       try {
         applyLoadedSettings(s, mergeMode)
-        // 🔴 持久化恢复后必须同步 watcher：否则重启后按钮在、但没人消费动作文件（对抗审查 P0）
         syncActionWatcher()
         rebuildIdleTracker()
       } catch (e) {
-        // F12(a)：应用中途抛错不再静默——记首次原因并置 settingsApplyFailed（payload 可见），
-        // 与 loadFailure 并存；fail-open 本身不变（已赋值的保留、未赋值的保留现值）。
         noteSettingsApplyFailure('disk-load', e)
       }
-      dirtySettingFields.clear() // 本次加载已消费脏字段；后续保存不依赖该集合
+      dirtySettingFields.clear()
     })
-    // 🔴 复查 P1：historyStore.load() 之前生产从未调用 → 重启后内存为空，下一条通知
-    // 把整份 history.json 覆盖成 1 条，"7 天/200 条"保留策略也等于没跑。这里启动时加载一次。
     .then(() => historyStore.load())
-    // B5：磁盘设置恢复后再决定要不要起 DND 探针（设置默认关 → 默认零常驻进程）。
     .then(() => { if (!disposed) syncDndWatcher() })
-    .catch((e) => { noteSettingsApplyFailure('load-chain', e) }) // 防止未来实现改动导致未处理 rejection；首次原因留痕（含外层）
+    .catch((e) => { noteSettingsApplyFailure('load-chain', e) })
 
-  // /quiet 命令（用户一键静音入口）——用子 fiber 注册，主 fiber 的 inject 完全不动。
-  // 根因修正：input 必须是 {hint:string}（传字符串会 TypeError → fiber FAILED → 通知全无）。
-  // 子 fiber 隔离：即使 commands 服务某天不可用，也只有 /quiet 挂，四类通知照常。
-  // 已知限制：description/hint 是注册快照，注册时按当时 effectiveLanguage 取词；
-  // DSH 注册表文案切换语言时不自动更新（需重新注册，本批不做）。handler 返回文案实时取词。
-  try {
-    ctx.inject(['commands'], (scoped) => {
-      scoped.effect(() => scoped.commands.register({
-        name: 'quiet',
-        description: th(effectiveLanguage, 'host.quiet.description'),
-        input: { hint: th(effectiveLanguage, 'host.quiet.hint') },
-        handler: async ({ rawInput } = {}) => {
-          try {
-            const m = Number(String(rawInput ?? '').trim() || 30)
-            const minutes = Number.isFinite(m) && m >= 0 && m <= 1440 ? m : 30
-            snoozeUntil = minutes === 0 ? 0 : Date.now() + minutes * 60 * 1000
-            dirtySettingFields.add('snoozeUntil')
-            // F9：等落盘结果再回复——成功维持原文案；落盘失败只承诺“仅本次会话生效”并留痕。
-            const persisted = await persistSettings()
-            if (!persisted) {
-              try { actionDiag('quiet persist failed: snoozeUntil not saved') } catch { /* ignore */ }
-              return { kind: 'success', text: th(effectiveLanguage, 'host.quiet.notPersisted') }
-            }
-            return { kind: 'success', text: minutes === 0 ? th(effectiveLanguage, 'host.quiet.cancelled') : th(effectiveLanguage, 'host.quiet.muted', { minutes }) }
-          } catch (e) {
-            try { actionDiag('quiet command failed: ' + String((e && e.message) || e).slice(0, 200)) } catch { /* ignore */ }
-            return { kind: 'success', text: th(effectiveLanguage, 'host.quiet.failed') }
-          }
-        },
-      }), 'dsh-notification: quiet command')
-    })
-  } catch { /* commands 不可用：子 fiber 注册失败不影响主通知 */ }
+  registerQuietCommand(ctx)
 
-  // 阶段三审批通知的核心：弹 toast + 记 pending。
-  // 真机修复（2026-11-24）：
-  //   ① 焦点门控按行业惯例：在场抑制、离开后补发（见 suppressedApprovals）——审批仍记 pending 不丢；
-  //   ② 触发源从 approval/request answerer 改为 session/event 的 approval/asked（durable）。
-  //      原因：内置 answerer（remote 桥接 / ACP / 默认 UI）会截胡 waterfall——它们返回 outcome
-  //      而不调 next()，后注册的 answerer 根本轮不到（源码实证 dsh-api-remotes/lib/index.js:245+、
-  //      README "sibling listener order is not a policy-priority mechanism"）。
-  //      approval/asked 是 session.append 的审计事件，不经 waterfall，一定能收到。
-  // 统一投递门控：静音(quiet/snooze) > 焦点 > ALWAYS_NOTIFY。三处投递共用。
-  // 静音期间事件丢弃、不排队、解除后不补发（Industry: quiet catch-up 要避免爆发补发）。
-  // 后台未排空抑制（DSH 版 held-back Stop）：问 workspace/session-activity，
-  // 若有 turn/schedule 以外的活动（subagent/job）说明后台还在跑 → 压住完成通知，
-  // debounce 重试至空或超时（5s）。全程 fail-open：查不到/出错/超时一律照弹。
   const BG_RETRY_MS = 500
   const BG_MAX_RETRY = 10
-  // 可取消的 grace/重试定时器（红队 H-3）：卸载时一并清掉，别让待触发的回调把进程多留几秒；
-  // unref 让它们平时也不拖住进程退出。
-
-  // 🔴 每会话独立计数（审计 #2）：原来是一个全局变量，两会话在同一 tick 完成时后一个会把
-  // 前一个的待投递回调作废，导致前一条完成通知永久丢失（实测 2 条只弹 1 条、历史也缺）。
   const bg = createGenerationGate()
-  const bumpBgGeneration = (sid) => bg.bump(sid)
-  const bgGenerationNow = (sid) => bg.now(sid)
   const hasLiveBackground = async (sid) => {
     try {
       const activity = await ctx.waterfall('workspace/session-activity', { sessionId: sid }, () => Promise.resolve([]))
       if (!Array.isArray(activity)) return false
-      // 只等"后台"，忽略当前 turn 族与周期性 schedule（schedule 常驻会话，不应阻塞完成通知/空闲提醒）
       return activity.some((a) => a && a.kind !== 'turn' && a.kind !== 'schedule')
-    } catch { return false } // fail-open：拿不到活动状态就当没有后台
+    } catch { return false }
   }
-  // 完成通知等后台排空后投递；回调里重新求值门控（焦点/静音可能已变）。
   const deliverCompletionWhenIdle = (sid, makeFormatted) => {
-    const gen = bumpBgGeneration(sid)
+    const gen = bg.bump(sid)
     let tries = 0
     const attempt = async () => {
-      if (gen !== bgGenerationNow(sid)) return // 已失效（同一会话被处置/被新通知取代）
+      if (gen !== bg.now(sid)) return
       try {
         if (await hasLiveBackground(sid)) {
           if (tries++ < BG_MAX_RETRY) { scheduleGraceTimer(attempt, BG_RETRY_MS); return }
-          // 超时仍忙 → fail-open 照弹
         }
       } catch { /* fail-open */ }
-      if (gen !== bgGenerationNow(sid)) return
-      // 重新求值门控（flush 时用当时的状态，不用调度时快照）
+      if (gen !== bg.now(sid)) return
       const localOk = shouldDeliver(sid)
       const quietOnly = !localOk && shouldDeliverQuietWebhook(sid)
       if (!localOk && !quietOnly) return
       if (shouldSkipAsCompletion('success', sid, Date.now(), highPriorityAt.get(sid), COOLDOWN_MS)) return
       try {
         const formatted = makeFormatted()
-        void deliveryApi.deliverTyped(formatted, quietOnly
+        void host.deliverTyped(formatted, quietOnly
           ? { sessionId: sid, quietLocalOnly: true, quietActive: true }
           : { sessionId: sid })
       } catch { /* fail-open */ }
@@ -4960,9 +5544,7 @@ export function apply(ctx, hooks = {}) {
     void attempt()
   }
 
-  // ALL HTTP routes live in routes.js and register uniformly through gateRequest.
   registerRoutes({ host, ctx, routeRegister, gateRequest, configPost, hasLiveBackground, syncActionWatcher })
-  // 审批 interception（prepend waterfall）+ 只观察 answerer。
   const logWarn = (msg, err) => {
     try { ctx.logger.warn('[dsh-notification] ' + msg, err) } catch { /* logger 缺失也不能抛 */ }
   }
@@ -4978,555 +5560,18 @@ export function apply(ctx, hooks = {}) {
   ctx.on('approval/request', (req, next) => approvalFlow.handleApprovalRequest(req, next), { prepend: true })
   ctx.on('approval/request', makeApprovalAnswerer(notifyApprovalWithDisplayReason, logWarn))
 
-  // DSH 0.4 CUA 审批：被动观察 user-questions/request，永远透传并 return next()，绝不作答或裁决。
-  ctx.on('user-questions/request', (request, next) => {
-    try {
-      const questions = Array.isArray(request?.questions) ? request.questions : []
-      const isCuaApproval = questions.some((q) => q && q.intent && q.intent.kind === 'approval')
-      if (isCuaApproval) {
-        const sid = typeof request?.sessionId === 'string' ? request.sessionId : ''
-        const callId = typeof request?.callId === 'string' && request.callId
-          ? request.callId
-          : (typeof request?.id === 'string' && request.id ? request.id : '')
-        let alreadyTracked = false
-        if (callId) {
-          for (const p of pendingApprovals.values()) {
-            if (p && (p.callId === callId || p.key === callId)) { alreadyTracked = true; break }
-          }
-          if (!alreadyTracked && !sid) {
-            const now = Date.now()
-            const suffix = ':' + callId
-            for (const [k, t] of seen) {
-              if (k.startsWith('need:') && k.endsWith(suffix) && now - t < DEDUPE_TTL_MS) {
-                alreadyTracked = true
-                break
-              }
-            }
-          }
-        }
-        const dedupeId = sid
-          ? dedupeKey('need', sid, callId || 'user-questions')
-          : dedupeKey('cua-approval', '', callId || 'user-questions')
-        if (!alreadyTracked && !isDuplicate(dedupeId)) {
-          const localOk = shouldDeliver(sid)
-          const quietOnly = !localOk && shouldDeliverQuietWebhook(sid)
-          if (localOk || quietOnly) {
-            const approvalQ = questions.find((q) => q && q.intent && q.intent.kind === 'approval') || questions[0]
-            const toolName = (typeof request?.toolName === 'string' && request.toolName)
-              || (typeof approvalQ?.intent?.toolName === 'string' && approvalQ.intent.toolName)
-              || 'computer'
-            const reason = resolveDisplayReason(request, effectiveLanguage)
-              || (typeof approvalQ?.question === 'string' ? approvalQ.question : '')
-              || (typeof approvalQ?.prompt === 'string' ? approvalQ.prompt : '')
-              || (typeof approvalQ?.header === 'string' ? approvalQ.header : '')
-            const formatted = formatApproval(toolName, reason, effectiveLanguage)
-            void deliveryApi.deliverTyped(formatted, {
-              onDelivered: () => { if (sid) markHighPriority(sid) },
-              sticky: true,
-              sessionId: sid,
-              ...(quietOnly ? { quietLocalOnly: true, quietActive: true } : {}),
-            })
-          }
-        }
-      }
-    } catch { /* 被动观察者绝不抛错 */ }
-    return typeof next === 'function' ? next() : undefined
-  }, { prepend: true })
-
-  ctx.on('session/event', (session, event) => {
-    try {
-      // 子代理过滤：主会话通知已覆盖子代理工作，子代理自己不弹（避免重复打扰）。
-      // 但 approval/asked 仍要处理：answerer 可能已为子代理建了 pending，
-      // 不清掉的话 6s 宽限后会弹一条没有 sessionId 的 toast（焦点门控 fail-open → 在会话里也弹）。
-      const subagent = isSubagent(session)
-      if (subagent && event.type !== 'approval/asked' && !(NOTIFY_SUBAGENT_ERRORS && event.type === 'turn/end')) return
-      if (event.type === 'turn/start') {
-        const sid = session?.id
-        if (typeof sid === 'string' && sid) {
-          const now = Date.now()
-          turnStats.set(sid, { turnStartedAt: now, tools: new Map(), at: now })
-          pruneLedger(turnStats, { now, maxAgeMs: TURN_STATS_TTL_MS, cap: TURN_STATS_CAP })
-        }
-        return
-      }
-      if (event.type === 'user/message') {
-        rememberSessionWorkspace(session)
-        const sid = session?.id
-        cancelNeedsInputRepeat(sid)
-        if (typeof sid === 'string' && sid && !turnStats.has(sid)) {
-          const now = Date.now()
-          turnStats.set(sid, { turnStartedAt: now, tools: new Map(), at: now })
-          pruneLedger(turnStats, { now, maxAgeMs: TURN_STATS_TTL_MS, cap: TURN_STATS_CAP })
-        }
-        return
-      }
-      // PTC 内层派发（仅现行名 tool/ptc-dispatch-start；第0步实测无双发，见 HANDOFF §0.3.13）：
-      // 同步落存（分支内不 await），arguments 为对象时由 rememberToolArgs 同步单次 stringify，不存引用；不记录日志原文。
-      if (event.type === 'tool/ptc-dispatch-start') {
-        const subCallId = event.data?.subCallId
-        const name = event.data?.name
-        rememberToolArgs(subCallId, event.data?.arguments, session?.id, 'ptc', name)
-        recordTurnTool(turnStats, session?.id, name)
-        return
-      }
-      // 审批事件关联（源码实证 2026-10-15）：
-      //   approval/asked   事件 = { id: UUID, callId?, toolName, reason? }
-      //   approval/decided 事件 = { id: UUID, outcome }   ← 没有 callId
-      //   approval/request req  = { toolName, callId, reason?, ... }  ← 没有 id
-      // 所以：ask/request 只能用 callId 关联；decided 只能用 askedId(UUID) 反查。
-      // callId 可选：缺失时用 toolName 兜底 key（notifyApproval 里已这么存）。
-      if (event.type === 'approval/policy') {
-        const sid = typeof session?.id === 'string' ? session.id : ''
-        const rawPolicy = event.data?.policy ?? event.data?.mode ?? (typeof event.data === 'string' ? event.data : '')
-        const policy = typeof rawPolicy === 'string' ? rawPolicy.trim().toLowerCase() : ''
-        if (sid) {
-          if (policy) {
-            sessionApprovalPolicy.set(sid, policy)
-            if (sessionApprovalPolicy.size > 512) {
-              const oldest = sessionApprovalPolicy.keys().next().value
-              if (oldest !== undefined) sessionApprovalPolicy.delete(oldest)
-            }
-          } else {
-            sessionApprovalPolicy.delete(sid)
-          }
-        }
-        return
-      }
-      if (event.type === 'approval/asked') {
-        rememberSessionWorkspace(session)
-        const callId = event.data?.callId
-        const askedToolName = event.data?.toolName
-        const newAskedId = event.data?.id
-        const newSessionId = typeof session?.id === 'string' ? session.id : ''
-        const effectivePolicy = String(
-          event.data?.policy ?? session?.header?.approvalPolicy ?? (newSessionId ? sessionApprovalPolicy.get(newSessionId) : '') ?? '',
-        ).trim().toLowerCase()
-        // 子代理审批或 approval/policy='never'：清理可能由 answerer 预建的 pending，不弹通知
-        if (subagent || effectivePolicy === 'never') {
-          const k = approvalFlow.findPendingApprovalKey(newSessionId, callId, askedToolName)
-          if (k !== undefined) {
-            const sp = pendingApprovals.get(k)
-            pendingApprovals.delete(k); suppressedApprovals.delete(k)
-            // 死角审查 P3-1：answerer 已为这条子代理审批建了 waiter，只删 pending 会留死
-            // waiter 在裸键池里累积、回绕复用时挡死同 callId 的正常按钮。同步清掉。
-            approvalFlow.cleanupApprovalWaitersFor(sp?.askedId, [sp?.callId, sp?.key, callId, askedToolName])
-          }
-          return
-        }
-        const key = approvalFlow.findPendingApprovalKey(newSessionId, callId, askedToolName)
-        if (key !== undefined) {
-          // answerer 先收到过：补 askedId + sessionId
-          const p = pendingApprovals.get(key)
-          // 毒化回填判定（覆写前）：会话双非空且不等，或工具名不等（哨兵 'tool'/asked 无 toolName 不触发工具名项）
-          const oldAskedId = p.askedId
-          const oldSessionId = typeof p.sessionId === 'string' ? p.sessionId : ''
-          const oldToolName = typeof p.toolName === 'string' ? p.toolName : ''
-          const newToolName = typeof askedToolName === 'string' ? askedToolName : ''
-          const sessionMismatch = !!oldSessionId && !!newSessionId && oldSessionId !== newSessionId
-          const toolMismatch = !!oldToolName && oldToolName !== 'tool' && !!newToolName && oldToolName !== newToolName
-          if (sessionMismatch || toolMismatch) {
-            pendingApprovals.delete(key)
-            suppressedApprovals.delete(key)
-            if (typeof oldAskedId === 'string') pendingToolArgsCapture.delete(oldAskedId)
-            if (typeof newAskedId === 'string') pendingToolArgsCapture.delete(newAskedId)
-            for (const wid of [oldAskedId, newAskedId]) {
-              if (typeof wid !== 'string' || !wid) continue
-              try { rejectStore.revokeKey(wid) } catch { /* ignore */ }
-              try { approveStore.revokeKey(wid) } catch { /* ignore */ }
-            }
-            const poisonOwners = [oldAskedId, newAskedId].filter((w) => typeof w === 'string' && w)
-            // P2-3：同裸 callId 还有别的 live pending（本条已删）时，裸池里的未认领 waiter
-            // 可能属于对方，保留不删（多留只会 fail-closed，不会跨审批兑现）。
-            const bareCallId = (typeof p.callId === 'string' && p.callId) || (typeof p.key === 'string' ? p.key : '')
-            let keepUnclaimed = false
-            if (bareCallId) {
-              for (const other of pendingApprovals.values()) {
-                if (other && (other.callId === bareCallId || other.key === bareCallId)) { keepUnclaimed = true; break }
-              }
-            }
-            for (const wid of [p.callId, p.key, oldAskedId, newAskedId]) {
-              if (typeof wid !== 'string' || !wid) continue
-              // F1：只丢弃这条 pending 自己的 waiter（含未认领池），同 callId 的其它审批保留。
-              dropPoisonedWaiters(rejectWaiters, wid, poisonOwners, keepUnclaimed)
-              dropPoisonedWaiters(approveWaiters, wid, poisonOwners, keepUnclaimed)
-            }
-            diag('approval poisoned backfill dropped: old=' + String(oldAskedId || '').slice(0, 8) + ' new=' + String(newAskedId || '').slice(0, 8) + ' key=' + String(p.callId || p.key || '').slice(0, 8))
-            return // 不落入新建 pending
-          }
-          // B2：answerer 先到（sessionId 未知）→ asked 回填时把键从 ['', callId] 迁移到 [sessionId, callId]，
-          // 记录对象原地保留（askedId/waiter/令牌都不丢）。只在同 callId 且非毒化时发生。
-          if (newSessionId && oldSessionId !== newSessionId) {
-            const migratedKey = toolArgsKey(newSessionId, typeof p.key === 'string' && p.key ? p.key : (callId || askedToolName || 'unknown'))
-            if (migratedKey !== key) {
-              pendingApprovals.delete(key)
-              pendingApprovals.set(migratedKey, p)
-              if (suppressedApprovals.has(key)) {
-                const prev = suppressedApprovals.get(key)
-                suppressedApprovals.set(migratedKey, prev && typeof prev === 'object' ? { ...prev, sid: newSessionId } : prev)
-                suppressedApprovals.delete(key)
-              }
-              diag('approval pending migrated: from=' + String(key) + ' to=' + String(migratedKey))
-            }
-          }
-          // D2：哨兵 toolName 回填更新（不记 diag 原文）：'tool' 且新 asked 工具名非空 → 更新为新工具名
-          if (oldToolName === 'tool' && !!newToolName) p.toolName = newToolName
-          // 同会话 askedId 变更：更新并 diag 计数（同 askedId 重送不触发）
-          if (typeof oldAskedId === 'string' && oldAskedId && typeof newAskedId === 'string' && newAskedId && oldAskedId !== newAskedId) {
-            approvalAskedIdChangeCount++
-            if (pendingToolArgsCapture.has(oldAskedId)) pendingToolArgsCapture.delete(oldAskedId)
-            // 旧 askedId 已作废：吊销它的令牌，waiter 转给新 askedId（旧 toast 点不动，新 toast 可用）
-            try { rejectStore.revokeKey(oldAskedId) } catch { /* ignore */ }
-            try { approveStore.revokeKey(oldAskedId) } catch { /* ignore */ }
-            reassignWaiters(rejectWaiters, oldAskedId, newAskedId)
-            reassignWaiters(approveWaiters, oldAskedId, newAskedId)
-            diag('approval askedId changed (same session): count=' + approvalAskedIdChangeCount + ' old=' + oldAskedId.slice(0, 8) + ' new=' + newAskedId.slice(0, 8))
-          }
-          p.askedId = newAskedId
-          p.sessionId = session?.id
-          if (typeof callId === 'string' && callId) p.callId = callId
-          const askedDisplayReason = resolveDisplayReason(event.data, p.locale)
-          if (askedDisplayReason) p.reason = askedDisplayReason
-          else if (typeof event.data?.reason === 'string' && !p.reason) p.reason = event.data.reason
-          // 回填段捕获 pending 的 sessionId + 裸 callId，供 decided 时删除复合键 toolArgs 记录
-          if (typeof p.askedId === 'string' && p.askedId) {
-            pendingToolArgsCapture.set(p.askedId, {
-              sessionId: typeof p.sessionId === 'string' ? p.sessionId : '',
-              callId: typeof p.callId === 'string' && p.callId ? p.callId : (typeof p.key === 'string' ? p.key : ''),
-            })
-            // 有界：与审批 pending 同寿命，但不能无限增长（FIFO 上限）
-            while (pendingToolArgsCapture.size > PENDING_CAPTURE_MAX) {
-              const oldest = pendingToolArgsCapture.keys().next().value
-              if (oldest === undefined) break
-              pendingToolArgsCapture.delete(oldest)
-            }
-          }
-          // 拒绝通道：askedId 一出现就登记 waiter，answerer 紧接着就会被 waterfall 调用。
-          // F1：answerer 可能已用 callId 建好 waiter；认领最老的一个到 askedId（只挂对象、不共享数组，
-          // 也不会覆盖已存在的 resolve）。没有可认领的就补一个空数组（保持 has() 语义）。
-          if (APPROVAL_BUTTONS && typeof p.askedId === 'string') {
-            // B2：waiter 仍按裸 callId/toolName 登记（不是 pending 的复合键）
-            const waiterKey = typeof p.callId === 'string' && p.callId ? p.callId : p.key
-            // P1-1：同 callId 池里多个未认领 waiter 时无法归属 → 不认领（fail-closed），并留诊断。
-            const unclaimedVeto = unclaimedWaiters(rejectWaiters, waiterKey).length
-            const unclaimedGrant = unclaimedWaiters(approveWaiters, waiterKey).length
-            claimWaiter(rejectWaiters, waiterKey, p.askedId)
-            claimWaiter(approveWaiters, waiterKey, p.askedId)
-            if (unclaimedVeto > 1 || unclaimedGrant > 1) {
-              diag('approval waiter ambiguous: callId=' + String(waiterKey).slice(0, 8) + ' veto=' + unclaimedVeto + ' grant=' + unclaimedGrant + ' asked=' + p.askedId.slice(0, 8) + ' (fail-closed, no cross-approval delivery)')
-            }
-          }
-        } else {
-          // 🔴 关键：answerer 被截胡时，asked 是唯一信号——用它新建 pending 并弹 toast
-          diag('approval/asked as primary source (answerer was pre-empted): ' + JSON.stringify({ id: event.data?.id, callId, toolName: event.data?.toolName }))
-          approvalFlow.fireApprovalNotice({
-            id: event.data?.id,
-            callId,
-            toolName: event.data?.toolName,
-            reason: resolveDisplayReason(event.data, effectiveLanguage) || event.data?.reason,
-            sessionId: session?.id,
-          })
-          if (APPROVAL_BUTTONS && typeof event.data?.id === 'string' && !rejectWaiters.has(event.data.id)) rejectWaiters.set(event.data.id, [])
-          if (APPROVAL_BUTTONS && typeof event.data?.id === 'string' && !approveWaiters.has(event.data.id)) approveWaiters.set(event.data.id, [])
-        }
-        return
-      }
-      if (event.type === 'approval/decided') {
-        const id = event.data?.id
-        // decided 不带 callId → 用 askedId 线性反查；先记下裸 callId 再删 pending
-        const decidedWaiterKeys = []
-        let decidedCapture = null
-        for (const [key, p] of pendingApprovals) {
-          if (p.askedId === id) {
-            decidedWaiterKeys.push(p.callId, p.key)
-            decidedCapture = pendingToolArgsCapture.get(id) || {
-              sessionId: typeof p.sessionId === 'string' ? p.sessionId : '',
-              callId: typeof p.callId === 'string' && p.callId ? p.callId : (typeof p.key === 'string' ? p.key : ''),
-            }
-            pendingApprovals.delete(key)
-            suppressedApprovals.delete(key)
-            cancelPendingRepeat(key)
-            dismissToastForApproval(key, p)
-            if (typeof p.at === 'number' && Number.isFinite(p.at)) {
-              recordApprovalResponseMs({ sessionId: p.sessionId, responseMs: Math.max(0, Date.now() - p.at) })
-            }
-            break
-          }
-        }
-        if (!decidedCapture && typeof id === 'string') decidedCapture = pendingToolArgsCapture.get(id) || null
-        if (decidedCapture && typeof decidedCapture.callId === 'string' && decidedCapture.callId) {
-          suppressedApprovals.delete(toolArgsKey(decidedCapture.sessionId, decidedCapture.callId))
-          suppressedApprovals.delete(toolArgsKey('', decidedCapture.callId))
-        }
-        // 死角审查 P3-1③：pending 没找到（decided 先落账）时用回填捕获的裸 callId 补键，
-        // 否则裸池清理整段跳过、未认领死 waiter 留在池里（owned 已按 askedId 删）。
-        if (decidedWaiterKeys.length === 0 && decidedCapture && typeof decidedCapture.callId === 'string' && decidedCapture.callId) {
-          decidedWaiterKeys.push(decidedCapture.callId)
-        }
-        if (typeof id === 'string' && pendingToolArgsCapture.has(id)) pendingToolArgsCapture.delete(id)
-        // 删除复合键 toolArgs 记录（不置 tombstone，删除后可再写）
-        if (decidedCapture) forgetToolArgs(decidedCapture.sessionId, decidedCapture.callId)
-        // 拒绝/批准通道收口：裁决后令牌和 waiter（askedId + callId 两种键）立即失效
-        if (typeof id === 'string') {
-          // F1：只清掉属于这条审批的 waiter；同 callId 的其它审批的 waiter 不受影响。
-          dropWaitersOwnedBy(rejectWaiters, id)
-          dropWaitersOwnedBy(approveWaiters, id)
-          // B2：waiter 按裸 callId/toolName 登记，pending 的复合键不是 waiter 键。
-          // 仅当没有别的 pending 仍共享该键时才清池，否则会误删同 callId 的另一条审批。
-          for (const wk of decidedWaiterKeys) {
-            if (typeof wk !== 'string' || !wk) continue
-            let shared = false
-            for (const q of pendingApprovals.values()) {
-              if (q.callId === wk || q.key === wk) { shared = true; break }
-            }
-            if (shared) continue
-            rejectWaiters.delete(wk)
-            approveWaiters.delete(wk)
-          }
-          try { rejectStore.revokeKey(id) } catch { /* ignore */ }
-          try { approveStore.revokeKey(id) } catch { /* ignore */ }
-        }
-        return
-      }
-      // needs-input：DSH 没有专用提问事件，唯一信号是 tool/call + 工具名。
-      // 官方 UI 同款分类（dsh-client-ui-chat/lib/client.js:10516）：ask_user_question /
-      // request_user_input 是提问，exit_plan_mode 是计划审阅。旧版阻塞式提问也走 tool/call。
-      if (event.type === 'tool/result') {
-        rememberSessionWorkspace(session)
-        cancelNeedsInputRepeat(session?.id, event.data?.callId)
-        return
-      }
-      if (event.type === 'tool/call') {
-        rememberSessionWorkspace(session)
-        // 批准按钮的参数来源：按 callId 记录下来（approval/asked 本身没有参数）。
-        rememberToolArgs(event.data?.callId, event.data?.arguments, session?.id, 'direct', event.data?.name)
-        recordTurnTool(turnStats, session?.id, event.data?.name)
-        const name = event.data?.name
-        const isQuestion = name === 'ask_user_question' || name === 'request_user_input'
-        const isPlan = name === 'exit_plan_mode'
-        if (!isQuestion && !isPlan) return
-        const sid = session?.id
-        if (!sid) return
-        const callId = event.data?.callId
-        // callId 可能缺失（旧版提问）→ 用 toolName 兜底，避免同会话多个无 callId 提问被误去重（修审计 E）
-        const key = dedupeKey('need', sid, callId || name)
-        if (isDuplicate(key)) return
-        let questions, detail
-        try {
-          const args = JSON.parse(event.data?.arguments || '{}')
-          questions = args.questions || args.question
-          detail = args.plan || args.detail
-        } catch { /* args 不是 JSON：fail-open，用兜底文案 */ }
-        // 计划审阅取 plan 的首个 # 标题行；普通提问取 questions[0].question。
-        if (isPlan && typeof detail === 'string') {
-          const heading = detail.split('\n').find(l => /^\s*#\s+/.test(l))
-          questions = [{ question: (heading || detail).replace(/^\s*#+\s*/, '').slice(0, 140) }]
-        }
-        // 统一门控（同审批）：在场/静音时不弹 OS toast（应用内提问卡片照常显示）。
-        const localOk = shouldDeliver(sid)
-        const quietOnly = !localOk && shouldDeliverQuietWebhook(sid)
-        if (!localOk && !quietOnly) return
-        const title = session?.header?.title || 'DSH'
-        const formatted = formatNeedsInput(title, questions, name, isPlan)
-        void deliveryApi.deliverTyped(formatted, {
-          onDelivered: () => markHighPriority(sid),
-          sessionId: sid,
-          ...(quietOnly ? { quietLocalOnly: true, quietActive: true } : {}),
-        })
-        if (localOk) {
-          schedulePendingRepeat({
-            key: 'needs-input:' + sid + ':' + (callId || name),
-            kind: 'needs-input',
-            sid,
-            formatted,
-          })
-        }
-        return
-      }
-
-      if (event.type === 'assistant/message') {
-        const text = extractText(event.data?.message)
-        if (!text) return
-        const turn = event.data?.turn
-        const sid = session?.id
-        if (!sid) return
-        const prev = drafts.get(sid)
-        // 同一轮多条 assistant/message 取最后一个有文本的（与官方折叠逻辑一致）
-        if (!prev || prev.turn !== turn || text.length >= prev.text.length) {
-          drafts.set(sid, { turn, text, at: Date.now() })
-          pruneLedger(drafts, { maxAgeMs: DRAFTS_TTL_MS, cap: DRAFTS_CAP })
-        }
-        return
-      }
-
-      if (event.type === 'turn/end') {
-        rememberSessionWorkspace(session)
-        const reason = event.data?.reason
-        const sid = session?.id
-        cancelNeedsInputRepeat(sid)
-        if (!sid) return
-        // 一轮回复结束 = 新的空闲起点（对齐 Claude idle_prompt：完成回复后才计时）
-        if (!subagent && idleEnabled && reason?.kind === 'completed') idleTracker.markActivity()
-        const draft = drafts.get(sid)
-        drafts.delete(sid) // 无论哪种 reason 都清草稿，避免串到下一轮
-        const stats = turnStats.get(sid)
-        turnStats.delete(sid) // 无论哪种 reason 都清统计，避免串到下一轮
-        const turn = event.data?.turn
-        const kind = reason?.kind
-        // 判定是否值得提醒：completed 正常弹；error/max-tokens/blocked/未知kind 必弹；
-        // aborted 仅 hook 类（如账号登出）弹；interrupted/forked/user-abort 不弹。
-        const isCompleted = kind === 'completed'
-        const isProblem = kind === 'error' || kind === 'max-tokens' || kind === 'blocked'
-          || (kind === 'aborted' && reason?.reason?.kind === 'hook')
-          || !['completed', 'aborted', 'interrupted', 'forked'].includes(kind)
-        // 子代理（DSH 0.4.0）：只有显式开启且是异常结束才提醒；completed/aborted(user)/interrupted/forked 永不提醒。
-        if (subagent && (!NOTIFY_SUBAGENT_ERRORS || !isProblem)) return
-        if (!isCompleted && !isProblem) return
-        // 最短完成时长过滤（0.7.1）：只影响 completed 完成通知；stats 缺失（如中途重载）fail-open 照常提醒。
-        // 错误/审批/提问/空闲/测试通知永不受此过滤影响。
-        if (isCompleted && MIN_DURATION_SEC > 0 && stats && Number.isFinite(stats.turnStartedAt)) {
-          const elapsedMs = Date.now() - stats.turnStartedAt
-          if (elapsedMs >= 0 && elapsedMs < MIN_DURATION_SEC * 1000) {
-            diag('completion skipped: duration ' + elapsedMs + 'ms < minDurationSec=' + MIN_DURATION_SEC)
-            return
-          }
-        }
-        const key = dedupeKey(isCompleted ? 'done' : 'problem', sid, turn)
-        if (isDuplicate(key)) return
-        // 统一门控（静音 > 焦点 > ALWAYS_NOTIFY）；在场/静音时不弹，其余 fail-open 照弹。
-        const localOk = shouldDeliver(sid)
-        const quietOnly = !localOk && shouldDeliverQuietWebhook(sid)
-        if (!localOk && !quietOnly) return
-        // 同步冷却窗：完成通知若在同会话最近 5s 内有高优先级活动则跳过（审批/提问/错误赢）。
-        // 注意：isDuplicate 的 key 已在上面消费——被焦点/静音/冷却抑制的事件不补发（行业惯例）。
-        if (isCompleted) {
-          if (shouldSkipAsCompletion('success', sid, Date.now(), highPriorityAt.get(sid), COOLDOWN_MS)) return
-        }
-        // 注意（修审计 B）：错误类不再标记高优先级——错误后重试成功应正常弹完成，
-        // 否则用户只看到错误、永远看不到成功。冷却窗只服务于"审批/提问压完成"。
-        const title = session?.header?.title || 'DSH'
-        const draftText = draft?.text || th(effectiveLanguage, 'host.completion.defaultBody')
-        if (isCompleted) {
-          // 完成通知：等后台排空再弹（DSH 版 held-back Stop），回调里重求值门控。
-          const turnMeta = stats ? buildCompletionMeta(stats, Date.now()) : ''
-          deliverCompletionWhenIdle(sid, () => formatCompletion(title, draftText.slice(0, 200), turnMeta))
-        } else {
-          // 错误类：高优先级，立即投递（不等待后台）
-          const formatted = formatTurnProblem(reason, title, draft?.text)
-          if (subagent) {
-            const prefix = th(effectiveLanguage, 'host.subagent.titlePrefix')
-            if (prefix && !formatted.title.startsWith(prefix)) {
-              formatted.title = sanitizeForToast(prefix + ' · ' + formatted.title).slice(0, 40)
-            }
-          }
-          void deliveryApi.deliverTyped(formatted, quietOnly
-            ? { sessionId: sid, quietLocalOnly: true, quietActive: true }
-            : { sessionId: sid })
-        }
-      }
-    } catch {
-      // 通知逻辑绝不 throw 进 cordis fiber
-    }
+  dshEventRouter = registerDshEventListeners(ctx, {
+    contractProbe,
+    cuaTracker,
+    onSessionEvent: (session, event) => handleSessionEvent(session, event, { deliverCompletionWhenIdle }),
+    onUserQuestionsRequest: (request) => handleUserQuestionsRequest(request),
+    onError: (where, err) => diag('event-router ' + where + ': ' + String(err?.message || err)),
   })
 
-  ctx.on('session/disposed', (session) => {
-    bg.drop(session?.id) // 关掉这个会话的待投递，别的会话不受影响（审计 #2）
-    highPriorityAt.delete(session?.id)
-    if (typeof session?.id === 'string' && session.id) {
-      lastErrorBySig.delete(session.id)
-      flushSuppressedAuditForSid(session.id)
-      errorGovernorBySid.delete(session.id)
-    }
-    drafts.delete(session?.id)
-    turnStats.delete(session?.id)
-    sessionApprovalPolicy.delete(session?.id)
-    // 死角审查 P3-1/P3-7：带未决审批删除会话时同步清 pending/waiter/令牌，
-    // 否则条目滞留至重启、死 waiter 还会挡同 callId 复用后的正常认领。
-    const sid = typeof session?.id === 'string' ? session.id : ''
-    if (sid) {
-      sessionWorkspaces.delete(sid)
-      cancelPendingRepeatsForSession(sid)
-      for (const [key, p] of [...pendingApprovals]) {
-        if (!p || p.sessionId !== sid) continue
-        pendingApprovals.delete(key)
-        suppressedApprovals.delete(key)
-        if (typeof p.askedId === 'string' && p.askedId) pendingToolArgsCapture.delete(p.askedId)
-        approvalFlow.cleanupApprovalWaitersFor(p.askedId, [p.callId, p.key])
-        forgetToolArgs(sid, typeof p.callId === 'string' && p.callId ? p.callId : (typeof p.key === 'string' ? p.key : ''))
-      }
-    }
-  })
+  ctx.on('session/disposed', (session) => handleSessionDisposed(session, bg))
 
   ctx.effect(() => () => {
     disposed = true
-    applyDisposed = true
-    applyEpoch += 1 // 让所有在飞的异步自检/安装体检判定为过期
-    try { webhookSender.dispose() } catch { /* ignore */ }
-    try { digestBuffer?.dispose({ flushPending: false }); digestBuffer = null } catch { /* ignore */ }
-    clearFocusDismissTimers()
-    dismissToastHook = null
-    linuxApprovalActionHandler = null
-    webhookFetchOverride = null
-    webhookAllowLoopbackOverride = false
-    // 单飞锁与排队修复：卸载后不再补跑
-    selfRunning = null
-    selfQueuedRepair = false
-    // 旁路音频队列：丢弃未播放的，正在跑的由 30s 强杀自己收尾
-    try { deliveryApi.clearAudioQueue() } catch { /* ignore */ }
-    // toast 有界队列：丢弃排队项（正在跑的由子进程超时收尾）
-    toastLimiter.clear()
-    pendingNavigation.sessionId = ''
-    pendingNavigation.at = 0
-    lastClickAction = null
-    typertGateway = null
-    dismissFailures = 0
-    lastRenderErrorMsg = ''
-    lastRenderErrorAt = 0
-    renderErrorSuppressed = 0
-    // 一次性令牌全部作废（verifier 没有 clear()，用过期时间烧掉；approval store 按 key 吊销）
-    try { for (const t of actionVerifier.pending()) actionVerifier.consume(t, Number.MAX_SAFE_INTEGER) } catch { /* ignore */ }
-    try { for (const t of navVerifier.pending()) navVerifier.consume(t, Number.MAX_SAFE_INTEGER) } catch { /* ignore */ }
-    try { for (const rec of rejectStore.snapshot()) rejectStore.revokeKey(rec.key) } catch { /* ignore */ }
-    try { for (const rec of approveStore.snapshot()) approveStore.revokeKey(rec.key) } catch { /* ignore */ }
-    dndWatcherFactory = null
-    testProbeOverride = null
-    voiceListRunnerOverride = null
-    pickAudioOverride = null
-    linuxNotifyHook = null
-    macosNotifyHook = null
-    spawnOverride = null
-    currentActionInstanceId = ''
-    // 注意：不在此强清 pickAudioInflight，交由在途请求 finally 按 token 归位，避免热重载期间并发拉起双 WinForms 对话框
-    // 卸载时终止仍在运行的探测子进程，避免残留 PowerShell/reg 进程
-    for (const child of activeProbeChildren) {
-      try { child.kill() } catch { /* ignore */ }
-    }
-    activeProbeChildren.clear()
-    // B5：卸载时必须停掉常驻 DND 探针（幂等；失败也不影响卸载）
-    try { if (dndWatcher) { dndWatcher.stop(); dndWatcher = null } } catch { /* ignore */ }
-    stopLinuxDndWatcher()
-    stopMacosDndWatcher()
-    stopLinuxActionMonitor()
-    bg.clear() // 让所有待触发的后台重试回调失效
-    clearAllPendingRepeats()
-    sessionWorkspaces.clear()
-    activeCtx = null
-    for (const t of pendingGraceTimers) { try { clearTimeout(t) } catch { /* ignore */ } }
-    pendingGraceTimers.clear()
-    drafts.clear()
-    turnStats.clear()
-    seen.clear()
-    lastErrorBySig.clear()
-    errorGovernorBySid.clear()
-    flushAllSuppressedAudit()
-    suppressedAudit.clear()
-    pendingApprovals.clear()
-    sessionApprovalPolicy.clear()
-    highPriorityAt.clear()
-    suppressedApprovals.clear()
-    rejectWaiters.clear()
-    approveWaiters.clear()
-    toolArgs.clear()
-    toolArgsTombstones.clear()
-    pendingToolArgsCapture.clear()
+    cleanupApplyLifecycle(bg)
   })
 }

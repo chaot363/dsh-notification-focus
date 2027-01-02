@@ -98,8 +98,12 @@ test('自绘下拉：role=listbox/option 与 aria 属性齐备（可被读屏识
   // 触发器仍是 .dshnotify-select（沿用既有样式），并且是 button 不是 div
   assert.ok(client.includes("className: 'dshnotify-select',"), '触发器必须沿用 .dshnotify-select')
   assert.ok(client.includes("h('button', {\n            type: 'button',\n            className: 'dshnotify-select',"), '触发器必须是 button')
-  // 只有一个下拉实现：aria-haspopup 只应出现一次（两处调用同一个 selectControl）
-  assert.equal((client.match(/'aria-haspopup': 'listbox'/g) || []).length, 1, '两处下拉必须共用同一个 selectControl 实现')
+  // 0.8.0: 统一自绘下拉实现（selectControl + renderInlineSelect + webhook-pro fallback + 双列时间弹层）全部零原生 <select>、走 role=listbox/option
+  const listboxTriggers = (client.match(/'aria-haspopup': 'listbox'/g) || []).length
+  assert.ok(listboxTriggers >= 3 && listboxTriggers <= 4, '应仅由 selectControl / renderInlineSelect / 双列时间弹层提供 listbox 触发器，实际：' + listboxTriggers)
+  assert.ok(client.includes('const selectControl ='), '缺少主自绘下拉 selectControl')
+  assert.ok(client.includes('const renderInlineSelect ='), '缺少统一 Webhook 目标自绘下拉 renderInlineSelect')
+  assert.ok(client.includes("'data-action': 'time-dropdown-toggle'"), '缺少双列自绘时间弹层触发器')
 })
 
 test('自绘下拉：两处原生 select 都换成 selectControl（提示音 + TTS 语音）', () => {

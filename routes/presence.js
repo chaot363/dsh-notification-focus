@@ -1,10 +1,47 @@
 // origin: gemini/w080-w1b-routes | 2026-12-30 | Presence & real-time state routes (focus, state, snooze, idle, navigate, web-events)
 import { th, LOCALES } from '../i18n.js'
-import { isQuietNow, isSnoozed, isTypeAllowed, monotonicNow } from '../gating-policy.js'
+import {
+  FOCUS_FRESH_MS,
+  aggregateMultiClientFocus,
+  isQuietNow,
+  isSnoozed,
+  isTypeAllowed,
+  monotonicNow,
+} from '../gating-policy.js'
 import { sliceUtf16Safe } from '../toast-text.js'
+
+const CLIENT_ID_RE = /^[a-zA-Z0-9_-]{1,32}$/
+const MAX_FOCUS_CLIENTS = 8
+
+function evictFocusClientsIfNeeded(clientsMap, incomingClientId, nowMs, monoMs) {
+  if (clientsMap.has(incomingClientId) || clientsMap.size < MAX_FOCUS_CLIENTS) return
+  // First prune stale or clock-skewed entries
+  for (const [cid, rec] of clientsMap) {
+    const useMono = Number.isFinite(rec?.atMono) && rec.atMono > 0 && Number.isFinite(monoMs)
+    const age = useMono ? (monoMs - rec.atMono) : (nowMs - Number(rec?.at || 0))
+    if (!Number.isFinite(age) || age < 0 || age > FOCUS_FRESH_MS) {
+      clientsMap.delete(cid)
+    }
+  }
+  // If still at capacity, evict the oldest entry by timestamp
+  while (clientsMap.size >= MAX_FOCUS_CLIENTS) {
+    let oldestKey = null
+    let oldestTs = Infinity
+    for (const [cid, rec] of clientsMap) {
+      const ts = Number.isFinite(rec?.at) ? rec.at : 0
+      if (ts < oldestTs) {
+        oldestTs = ts
+        oldestKey = cid
+      }
+    }
+    if (oldestKey === null) break
+    clientsMap.delete(oldestKey)
+  }
+}
 
 export function registerPresenceRoutes(shared) {
   const { h, guarded, safeJsonParse, configPost, sendInternalError, hasLiveBackground } = shared
+  const focusClients = h.focusClients instanceof Map ? h.focusClients : new Map()
 
   // Host ↔ Client 通信路由：client 上报焦点/在场状态。
   // 必须自带 gateRequest 围栏：注册更长的 /api 路径会绕开内核鉴权（实测）。
@@ -28,12 +65,41 @@ export function registerPresenceRoutes(shared) {
           if (!payload.ok) { res.statusCode = payload.tooLarge ? 413 : 400; res.end(); return }
           try {
             const body = safeJsonParse(payload.text)
+            const rawClientId = body && typeof body.clientId === 'string' ? body.clientId : ''
+            const clientId = rawClientId && CLIENT_ID_RE.test(rawClientId) ? rawClientId : 'default'
+            const clientAway = typeof body.away === 'boolean'
+              ? body.away
+              : (typeof body.focused === 'boolean' ? !body.focused : false)
+            const clientFocused = !clientAway
+            const rawSid = typeof body.sessionId === 'string'
+              ? body.sessionId
+              : (typeof body.viewingSessionId === 'string' ? body.viewingSessionId : '')
+            const clientSid = rawSid && h.SESSION_ID_RE.test(rawSid) ? rawSid : undefined
+            const nowMs = Date.now()
+            const monoMs = monotonicNow()
+
+            evictFocusClientsIfNeeded(focusClients, clientId, nowMs, monoMs)
+            focusClients.set(clientId, {
+              away: clientAway,
+              focused: clientFocused,
+              sessionId: clientSid,
+              viewingSessionId: clientSid,
+              at: nowMs,
+              atMono: monoMs,
+            })
+
+            const agg = aggregateMultiClientFocus(focusClients, nowMs, {
+              freshMs: FOCUS_FRESH_MS,
+              monoNow: monoMs,
+            })
             h.focusState = {
-              away: body.away === true,
-              sessionId: typeof body.sessionId === 'string' && h.SESSION_ID_RE.test(body.sessionId) ? body.sessionId : undefined,
+              away: agg.away,
+              focused: agg.focused,
+              sessionId: agg.activeSessionId !== undefined ? agg.activeSessionId : clientSid,
               // at 只作日志/展示；新鲜度只用单调 atMono（B7 ④，墙钟回拨免疫）
-              at: Date.now(),
-              atMono: monotonicNow(),
+              at: nowMs,
+              atMono: monoMs,
+              clientCount: focusClients.size,
             }
             // 用户回到该会话并聚焦时，立即取消该会话的待处理重复提醒，并触发防抖 Toast 清理。
             if (!h.focusState.away && h.focusState.sessionId) {

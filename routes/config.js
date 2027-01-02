@@ -4,7 +4,9 @@ import { setApprovalLocale } from '../approval-actions.js'
 import { clampSoundVolume } from '../toast-text.js'
 import { validateWebhookUrl, validateWebhookSecret, validateWebhookCustomHeaders, validateWebhookCustomTemplate, validateWebhookKinds, validateWebhookTargets, WEBHOOK_TEMPLATES, WEBHOOK_TRIGGERS, WEBHOOK_PAYLOAD_FORMATS, WEBHOOK_QUIET_POLICIES } from '../webhook-contract.js'
 import { sendWebhookNotification } from '../webhook.js'
-import { exportConfigSnapshot, parseImportedConfig, VOICE_RE } from '../state-store.js'
+import { exportConfigSnapshot, parseImportedConfig, VOICE_RE, CUA_QUIET_WINDOW_MAX_MS, SCHEDULE_NOTIFY_MODES } from '../state-store.js'
+
+const EXTRA_SETTING_FIELDS = ['cuaQuietWindowMs', 'scheduleNotifyMode', 'remoteWebMirror']
 
 const LEGACY_WEBHOOK_BODY_KEYS = [
   'webhookEnabled', 'webhookUrl', 'webhookSecret', 'webhookTemplate', 'webhookTrigger',
@@ -27,13 +29,36 @@ function mirrorPrimaryTargetToLegacy(h, targets) {
   h.WEBHOOK_CUSTOM_TEMPLATE = typeof first.customTemplate === 'string' ? first.customTemplate : ''
 }
 
-function mergeWebhookTargetsPatch(h, patch) {
+const RESERVED_OWN_KEYS = ['__proto__', 'constructor', 'prototype']
+const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+  && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null)
+const hasReservedOwnKey = (obj) => RESERVED_OWN_KEYS.some((k) => Object.prototype.hasOwnProperty.call(obj, k))
+
+function applyCustomHeadersPatch(existingHeaders, patch) {
+  if (!isPlainObj(patch) || hasReservedOwnKey(patch) || !Array.isArray(patch.keep)
+    || !patch.keep.every((k) => typeof k === 'string') || !isPlainObj(patch.set) || hasReservedOwnKey(patch.set)) {
+    return { ok: false, headers: {}, error: 'invalid-custom-headers-patch' }
+  }
+  const setCheck = validateWebhookCustomHeaders(patch.set)
+  if (!setCheck.ok) return { ok: false, headers: {}, error: setCheck.error }
+  const existing = isPlainObj(existingHeaders) ? existingHeaders : {}
+  const setLower = new Set(Object.keys(setCheck.headers).map((k) => k.toLowerCase()))
+  const merged = {}
+  for (const k of patch.keep) {
+    if (!Object.prototype.hasOwnProperty.call(existing, k) || setLower.has(k.toLowerCase())) continue
+    merged[k] = existing[k]
+  }
+  for (const [k, v] of Object.entries(setCheck.headers)) merged[k] = v
+  return validateWebhookCustomHeaders(merged)
+}
+
+export function mergeWebhookTargetsPatch(h, patch) {
   if (!Array.isArray(patch)) return { ok: false, error: 'not-array' }
   const current = typeof h.effectiveWebhookTargets === 'function' ? h.effectiveWebhookTargets() : (Array.isArray(h.WEBHOOK_TARGETS) ? h.WEBHOOK_TARGETS : [])
   const byId = new Map(current.map((t) => [t.id, t]))
   const merged = []
   for (const item of patch) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) return { ok: false, error: 'invalid-item' }
+    if (!isPlainObj(item) || hasReservedOwnKey(item)) return { ok: false, error: 'invalid-item' }
     const existing = typeof item.id === 'string' ? byId.get(item.id) : undefined
     const next = { ...(existing || {}), ...item }
     if (item.clearUrl === true) next.url = ''
@@ -41,10 +66,16 @@ function mergeWebhookTargetsPatch(h, patch) {
     if (item.clearSecret === true) next.secret = ''
     else if (item.secret === undefined && existing) next.secret = existing.secret
     if (item.clearCustomHeaders === true) next.customHeaders = {}
-    else if (item.customHeaders === undefined && existing) next.customHeaders = { ...(existing.customHeaders || {}) }
+    else if (Object.prototype.hasOwnProperty.call(item, 'customHeadersPatch') && item.customHeadersPatch !== undefined) {
+      const hp = applyCustomHeadersPatch(existing?.customHeaders, item.customHeadersPatch)
+      if (!hp.ok) return { ok: false, error: hp.error }
+      next.customHeaders = hp.headers
+    } else if (item.customHeaders === undefined && existing) next.customHeaders = { ...(existing.customHeaders || {}) }
     if (item.clearCustomTemplate === true) next.customTemplate = ''
     else if (item.customTemplate === undefined && existing) next.customTemplate = existing.customTemplate
-    delete next.clearUrl; delete next.clearSecret; delete next.clearCustomHeaders; delete next.clearCustomTemplate
+    if (item.clearWorkspaces === true) next.workspaces = []
+    else if (item.workspaces === undefined && existing) next.workspaces = Array.isArray(existing.workspaces) ? [...existing.workspaces] : []
+    delete next.clearUrl; delete next.clearSecret; delete next.clearCustomHeaders; delete next.customHeadersPatch; delete next.clearCustomTemplate; delete next.clearWorkspaces
     merged.push(next)
   }
   return validateWebhookTargets(merged, { allowLoopbackHttp: h.webhookAllowLoopbackOverride })
@@ -52,16 +83,8 @@ function mergeWebhookTargetsPatch(h, patch) {
 
 export function registerConfigRoutes(shared) {
   const {
-    h,
-    guarded,
-    safeJsonParse,
-    configPost,
-    sendInternalError,
-    checkRateLimit,
-    sendRateLimited,
-    snapshot,
-    syncActionWatcher,
-    applyImportedSettings,
+    h, guarded, safeJsonParse, configPost, sendInternalError,
+    checkRateLimit, sendRateLimited, snapshot, syncActionWatcher, applyImportedSettings,
   } = shared
 
   // 配置：设置页读写类型白名单 + 音效（内存态，重启失效）。带 gateRequest 围栏。
@@ -70,9 +93,7 @@ export function registerConfigRoutes(shared) {
     path: h.CONFIG_PATH,
     handler: async (req, res) => {
       try {
-        if (req.method === 'POST') {
-          h.actionDiag('config req method=POST rejection=none')
-        }
+        if (req.method === 'POST') h.actionDiag('config req method=POST rejection=none')
         if (req.method === 'GET') {
           // F4：等启动加载链读完设置再快照（旧同步 snapshot 在慢盘窗口会先回 env 默认值）。
           // settingsReady 链自带失败处理（load fail-open / load-chain 留痕）；这里再加一层兜底，异常也按当前内存态回 200。
@@ -131,6 +152,7 @@ export function registerConfigRoutes(shared) {
               h.markDirtyFieldsFromConfigBody(body)
               // F15/P2-1：是否含会落盘的设置字段（report-only 的 languageEffective / 空体不算）。
               const hasSettingFields = h.SETTING_FIELDS.some((k) => Object.prototype.hasOwnProperty.call(body, k))
+                || EXTRA_SETTING_FIELDS.some((k) => Object.prototype.hasOwnProperty.call(body, k))
               const VALID = ['success', 'approval', 'needs-input', 'error', 'idle']
               if (typeof body.enabled === 'boolean') h.enabled = body.enabled
               // 生效语言上报（i18n P1/P3-1）：统一走 resolveLocale(raw, null)，映射命中
@@ -140,15 +162,11 @@ export function registerConfigRoutes(shared) {
                 const hit = resolveLocale(body.languageEffective, null)
                 if (hit) { h.effectiveLanguage = hit; setApprovalLocale(hit) }
               }
-              if (Array.isArray(body.types)) {
-                h.ALLOWED_TYPES = body.types.length ? new Set(body.types.filter(t => VALID.includes(t))) : null
-              }
+              if (Array.isArray(body.types)) h.ALLOWED_TYPES = body.types.length ? new Set(body.types.filter(t => VALID.includes(t))) : null
               // 2026-11-30 语义变更：typesMode 只接受 'all'|'custom'；非法值回退 'all'（fail-open，
               // 绝不因为一个坏值把用户的通知全关或全开）。注意它与 types 是**两个独立字段**：
               // 'custom'+[] = 四类都不提醒；'all'+[] = 四类全开；'all'+非空 = 旧版白名单兼容。
-              if (body.typesMode !== undefined) {
-                h.TYPES_MODE = body.typesMode === 'custom' ? 'custom' : 'all'
-              }
+              if (body.typesMode !== undefined) h.TYPES_MODE = body.typesMode === 'custom' ? 'custom' : 'all'
               // 类型差量（死角审查 2026-12-11 P2）：客户端按种类发 {success:false,...}，
               // 只动这次点过的开关，另一实例刚关的种类不会被旧基线整组回滚。须排在整组字段之后。
               if (body.typesDelta && typeof body.typesDelta === 'object' && !Array.isArray(body.typesDelta)) {
@@ -276,32 +294,9 @@ export function registerConfigRoutes(shared) {
                 if (hc.ok) h.WEBHOOK_CUSTOM_HEADERS = { ...hc.headers }
                 else webhookCustomHeadersInvalid = true
               } else if (Object.prototype.hasOwnProperty.call(body, 'webhookCustomHeadersPatch')) {
-                const patch = body.webhookCustomHeadersPatch
-                const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
-                  && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null)
-                if (!isPlainObj(patch) || !Array.isArray(patch.keep) || !patch.keep.every((k) => typeof k === 'string') || !isPlainObj(patch.set)) {
-                  webhookCustomHeadersInvalid = true
-                } else {
-                  const setCheck = validateWebhookCustomHeaders(patch.set)
-                  if (!setCheck.ok) {
-                    webhookCustomHeadersInvalid = true
-                  } else {
-                    const existing = h.WEBHOOK_CUSTOM_HEADERS && typeof h.WEBHOOK_CUSTOM_HEADERS === 'object' ? h.WEBHOOK_CUSTOM_HEADERS : {}
-                    const setLower = new Set(Object.keys(setCheck.headers).map((k) => k.toLowerCase()))
-                    const merged = {}
-                    for (const k of patch.keep) {
-                      if (!Object.prototype.hasOwnProperty.call(existing, k)) continue
-                      if (setLower.has(k.toLowerCase())) continue
-                      merged[k] = existing[k]
-                    }
-                    for (const [k, v] of Object.entries(setCheck.headers)) {
-                      merged[k] = v
-                    }
-                    const finalCheck = validateWebhookCustomHeaders(merged)
-                    if (finalCheck.ok) h.WEBHOOK_CUSTOM_HEADERS = { ...finalCheck.headers }
-                    else webhookCustomHeadersInvalid = true
-                  }
-                }
+                const hp = applyCustomHeadersPatch(h.WEBHOOK_CUSTOM_HEADERS, body.webhookCustomHeadersPatch)
+                if (hp.ok) h.WEBHOOK_CUSTOM_HEADERS = { ...hp.headers }
+                else webhookCustomHeadersInvalid = true
               }
               if (Object.prototype.hasOwnProperty.call(body, 'webhookCustomTemplate')) {
                 const tc = validateWebhookCustomTemplate(body.webhookCustomTemplate)
@@ -313,25 +308,21 @@ export function registerConfigRoutes(shared) {
                 const rp = h.normalizeRepeatPendingSecValue(body.repeatPendingSec)
                 if (rp !== null) h.REPEAT_PENDING_SEC = rp
               }
-              if (typeof body.escalatePendingToWebhook === 'boolean') {
-                h.ESCALATE_PENDING_TO_WEBHOOK = body.escalatePendingToWebhook
-              }
-              if (Array.isArray(body.mutedWorkspaces) && typeof h.normalizeMutedWorkspacesList === 'function') {
-                h.MUTED_WORKSPACES = h.normalizeMutedWorkspacesList(body.mutedWorkspaces, h.runtimePlatform)
-              }
-              if (Array.isArray(body.quietDays) && typeof h.normalizeQuietDaysList === 'function') {
-                h.QUIET_DAYS = h.normalizeQuietDaysList(body.quietDays)
-              }
+              if (typeof body.escalatePendingToWebhook === 'boolean') h.ESCALATE_PENDING_TO_WEBHOOK = body.escalatePendingToWebhook
+              if (Array.isArray(body.mutedWorkspaces) && typeof h.normalizeMutedWorkspacesList === 'function') h.MUTED_WORKSPACES = h.normalizeMutedWorkspacesList(body.mutedWorkspaces, h.runtimePlatform)
+              if (Array.isArray(body.quietDays) && typeof h.normalizeQuietDaysList === 'function') h.QUIET_DAYS = h.normalizeQuietDaysList(body.quietDays)
               if (Object.prototype.hasOwnProperty.call(body, 'digestWindowSec') && typeof h.normalizeDigestWindowSec === 'function') {
                 const dw = h.normalizeDigestWindowSec(body.digestWindowSec)
                 if (dw !== null) h.DIGEST_WINDOW_SEC = dw
               }
-              if (typeof body.autoDismissToasts === 'boolean') {
-                h.AUTO_DISMISS_TOASTS = body.autoDismissToasts
+              if (typeof body.autoDismissToasts === 'boolean') h.AUTO_DISMISS_TOASTS = body.autoDismissToasts
+              if (typeof body.tabTitleBadge === 'boolean') h.TAB_TITLE_BADGE = body.tabTitleBadge
+              if (typeof body.cuaQuietWindowMs === 'number' && Number.isFinite(body.cuaQuietWindowMs)) {
+                const clamped = Math.max(0, Math.min(CUA_QUIET_WINDOW_MAX_MS, Math.round(body.cuaQuietWindowMs)))
+                h.CUA_QUIET_WINDOW_MS = clamped === 0 ? 0 : clamped
               }
-              if (typeof body.tabTitleBadge === 'boolean') {
-                h.TAB_TITLE_BADGE = body.tabTitleBadge
-              }
+              if (typeof body.scheduleNotifyMode === 'string' && SCHEDULE_NOTIFY_MODES.includes(body.scheduleNotifyMode)) h.SCHEDULE_NOTIFY_MODE = body.scheduleNotifyMode
+              if (typeof body.remoteWebMirror === 'boolean') h.REMOTE_WEB_MIRROR = body.remoteWebMirror
               if (Object.prototype.hasOwnProperty.call(body, 'workspaceRules') && typeof h.normalizeWorkspaceRulesMap === 'function') {
                 const rules = h.normalizeWorkspaceRulesMap(body.workspaceRules, h.runtimePlatform)
                 if (rules !== null) h.WORKSPACE_RULES = rules
@@ -460,6 +451,9 @@ export function registerConfigRoutes(shared) {
           digestWindowSec: Number.isFinite(h.DIGEST_WINDOW_SEC) ? h.DIGEST_WINDOW_SEC : 0,
           autoDismissToasts: Boolean(h.AUTO_DISMISS_TOASTS),
           tabTitleBadge: Boolean(h.TAB_TITLE_BADGE),
+          cuaQuietWindowMs: Number.isFinite(h.CUA_QUIET_WINDOW_MS) ? h.CUA_QUIET_WINDOW_MS : 0,
+          scheduleNotifyMode: SCHEDULE_NOTIFY_MODES.includes(h.SCHEDULE_NOTIFY_MODE) ? h.SCHEDULE_NOTIFY_MODE : 'errors-only',
+          remoteWebMirror: Boolean(h.REMOTE_WEB_MIRROR),
           webhookTargets: Array.isArray(h.WEBHOOK_TARGETS) ? h.WEBHOOK_TARGETS : [],
           workspaceRules: h.WORKSPACE_RULES && typeof h.WORKSPACE_RULES === 'object' ? { ...h.WORKSPACE_RULES } : {},
           notifySubagentErrors: h.NOTIFY_SUBAGENT_ERRORS,

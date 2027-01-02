@@ -13,8 +13,8 @@ body:
     id: plugin-version
     attributes:
       label: Plugin version / 插件版本
-      description: Exact `dsh-notification-focus@x.y.z` version installed (see the plugin page in DSH). Current release pin is `0.7.5`.
-      placeholder: "dsh-notification-focus@0.7.5"
+      description: Exact `dsh-notification-focus@x.y.z` version installed (see the plugin page in DSH). Current release pin is `0.7.6`.
+      placeholder: "dsh-notification-focus@0.7.6"
     validations:
       required: true
 

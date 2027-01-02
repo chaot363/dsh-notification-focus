@@ -505,6 +505,8 @@ test('3. repeatPendingSec 预设与数字输入，及 escalatePendingToWebhook �
 
     const escalateRow = findOne(tree, (n) => n.props && n.props['data-role'] === 'escalate-pending-row')
     assert.ok(escalateRow, 'repeatPendingSec>0 且 webhookEnabled=true 时应显示升级子行')
+    assert.equal(escalateRow.props['data-webhook-ready'], 'true', 'webhookEnabled=true 时 data-webhook-ready 必须为 true')
+    assert.ok(!String(escalateRow.props.className || '').split(/\s+/).includes('dshnotify-row-dim'), 'webhookEnabled=true 时升级子行不应置灰')
 
     // Numeric input draft-on-edit & clamp-on-blur (e.g. 10 -> clamps to 30)
     const numInput = findOne(tree, (n) => n.type === 'input' && n.props['data-role'] === 'repeat-pending-input')
@@ -518,7 +520,7 @@ test('3. repeatPendingSec 预设与数字输入，及 escalatePendingToWebhook �
 
     // Toggle escalatePendingToWebhook
     const escToggle = findOne(findOne(tree, (n) => n.props && n.props['data-role'] === 'escalate-pending-row'), (n) => n.type === 'button' && n.props.role === 'switch')
-    assert.ok(escToggle)
+    assert.ok(escToggle && !escToggle.props.disabled, 'webhookEnabled=true 时升级开关必须可用')
     escToggle.props.onClick()
     tree = await m.root.settle()
 
@@ -531,10 +533,18 @@ test('3. repeatPendingSec 预设与数字输入，及 escalatePendingToWebhook �
     m.root.unmount()
   }
 
-  // Hidden when webhookEnabled === false even if repeatPendingSec > 0
+  // Dimmed & disabled with hint when webhookEnabled === false and repeatPendingSec > 0 (discoverability)
   const m2 = await mountView('panel', { config: { enabled: true, repeatPendingSec: 120, webhookEnabled: false } })
   try {
-    assert.equal(findOne(m2.tree, (n) => n.props && n.props['data-role'] === 'escalate-pending-row'), null, 'webhookEnabled=false 时不得显示升级子行')
+    const dimRow = findOne(m2.tree, (n) => n.props && n.props['data-role'] === 'escalate-pending-row')
+    assert.ok(dimRow, 'webhookEnabled=false 且 repeatPendingSec>0 时应渲染置灰升级子行以提高可发现性')
+    assert.equal(dimRow.props['data-webhook-ready'], 'false', 'webhookEnabled=false 时 data-webhook-ready 必须为 false')
+    assert.ok(String(dimRow.props.className || '').split(/\s+/).includes('dshnotify-row-dim'), 'webhookEnabled=false 时升级子行应带 dshnotify-row-dim')
+    const dimSwitch = findOne(dimRow, (n) => n.type === 'button' && n.props.role === 'switch')
+    assert.ok(dimSwitch && dimSwitch.props.disabled === true, 'webhookEnabled=false 时升级开关必须 disabled')
+    assert.equal(dimSwitch.props['aria-checked'], 'false')
+    const dimText = collectText(dimRow).join(' ')
+    assert.ok(dimText.includes('需先在「静默与规则」启用 Webhook') || dimText.includes('Enable Webhook in Rules first'), '未启用 Webhook 时应展示 escalateNeedWebhook 提示：' + dimText)
   } finally {
     m2.root.unmount()
   }
@@ -645,20 +655,40 @@ test('6. quietDays 星期静音 chips 切换有序 0..6 数组并保存至 POST 
 
     const qdRow = findOne(tree, (n) => n.props && n.props['data-role'] === 'quiet-days')
     assert.ok(qdRow, '应渲染 quiet-days 行')
+    const everyDayBtn = findOne(qdRow, (n) => n.type === 'button' && n.props['data-action'] === 'quiet-days-everyday')
+    assert.ok(everyDayBtn, '应渲染「每天」快捷按钮')
+    assert.equal(everyDayBtn.props['aria-pressed'], 'true', 'quietDays=[] 时「每天」应高亮选中')
     const dayBtns = findAll(qdRow, (n) => n.type === 'button' && n.props['data-weekday'] !== undefined)
     assert.equal(dayBtns.length, 7, '应有 7 个星期按钮')
 
-    // Click Fri (5), then Mon (1) -> should produce sorted [1, 5]
+    // Click Fri (5), then Mon (1) -> should produce sorted [1, 5] and unpress 「每天」
     findOne(qdRow, (n) => n.props['data-weekday'] === '5').props.onClick()
     tree = await m.root.settle()
     findOne(findOne(tree, (n) => n.props && n.props['data-role'] === 'quiet-days'), (n) => n.props['data-weekday'] === '1').props.onClick()
     tree = await m.root.settle()
+    const everyDayAfter = findOne(findOne(tree, (n) => n.props && n.props['data-role'] === 'quiet-days'), (n) => n.props['data-action'] === 'quiet-days-everyday')
+    assert.equal(everyDayAfter.props['aria-pressed'], 'false', '勾选具体星期后「每天」应取消高亮')
 
     const saveReq = await waitForConfigSave()
     assert.ok(saveReq)
     assert.deepEqual(JSON.parse(saveReq.body).quietDays, [1, 5], 'quietDays 应为升序唯一整数数组 [1, 5]')
+
+    // Clicking 「每天」 resets back to []
+    everyDayAfter.props.onClick()
+    tree = await m.root.settle()
+    assert.equal(findOne(findOne(tree, (n) => n.props && n.props['data-role'] === 'quiet-days'), (n) => n.props['data-action'] === 'quiet-days-everyday').props['aria-pressed'], 'true')
   } finally {
     m.root.unmount()
+  }
+  // When quietStart / quietEnd are empty, quiet-days row stays progressively hidden
+  const mEmpty = await mountView('panel', { config: { enabled: true, quietStart: '', quietEnd: '', quietDays: [] } })
+  try {
+    let tree = mEmpty.tree
+    findOne(tree, (n) => n.type === 'button' && n.props['data-tab'] === 'rules').props.onClick()
+    tree = await mEmpty.root.settle()
+    assert.equal(findOne(tree, (n) => n.props && n.props['data-role'] === 'quiet-days'), null, '未配置静音时段时应渐进隐藏静音生效日')
+  } finally {
+    mEmpty.root.unmount()
   }
 })
 

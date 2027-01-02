@@ -56,6 +56,7 @@ test('validateWebhookTarget validates defaults, strict fields, and fails closed'
     quietPolicy: 'follow-local',
     customHeaders: {},
     customTemplate: '',
+    workspaces: [],
   })
 
   const full = validateWebhookTarget({
@@ -156,6 +157,7 @@ test('redactWebhookTargetForClient strips raw url, secret, header values, and cu
     kinds: ['approval', 'error'],
     payloadFormat: 'card',
     quietPolicy: 'allow-urgent',
+    workspaces: [],
   })
 
   assert.ok(!('url' in redacted))
@@ -209,6 +211,7 @@ test('migrateLegacyWebhookToTargets migrates 0.7.4 flat state cleanly', () => {
     quietPolicy: 'allow-urgent',
     customHeaders: { 'X-Tag': 'v1' },
     customTemplate: '{"msg":"{{title}}"}',
+    workspaces: [],
   })
 
   // Invalid legacy URL fails closed

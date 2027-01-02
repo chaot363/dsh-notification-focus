@@ -107,6 +107,13 @@ DSH Desktop을 위한 크로스 플랫폼 집중 인식 알림입니다. 언제 
 - **Linux TTS 및 네이티브 선택기:** `spd-say` / `espeak-ng` / `espeak` 음성과 `zenity` / `kdialog` 오디오 선택기를 Freedesktop D-Bus 전달, fail-open DND와 함께 제공합니다.
 - **명시적 전달 채널:** `DSH_NOTIFICATION_CHANNEL`을 `auto` | `winrt` | `linux-freedesktop` | `macos-native` | `web`으로 지정할 수 있습니다(아래 환경 변수 레퍼런스 참조).
 
+**0.7.6 하이라이트**
+
+- **DSH `0.4.1-alpha.2` 네이티브 대응:** Computer Use(CUA) 조용한 창, 예약 작업 알림 모드 설정, 원격 Web 미러 알림 토글을 추가했습니다.
+- **Webhook Pro 멀티 타겟 관리:** 설정 화면에서 최대 4개의 독립적인 자리 비움 메타데이터 전용 Webhook 대상을 직접 관리할 수 있으며(채널·워크스페이스별 라우팅, 활성화/비활성화, 테스트, 편집, 삭제, 도메인 마스킹 표시), 구성 내보내기 및 진단 보고서에 평문 자격 증명이 유출되지 않습니다.
+- **라이트/다크 UI 정교화 및 스크롤 휠 조용한 시간 선택기:** 라이트·다크 테마 전반의 테두리 노이즈를 줄이고 모노크롬 오디오 페이더와 SVG 아이콘, 통합 4열 기록 KPI 바, '매일' 칩이 포함된 2열 스크롤 휠 조용한 시간 선택기, 단위 포함 숫자 입력창, 6개 언어 자연스러운 문구로 다듬었습니다.
+- **즉시 열기 및 유휴 CPU 0.0% 성능:** Electron 렌더러/GPU 유휴 애니메이션을 제거하고(`backdrop-filter` 및 `infinite` 애니메이션 없음), 논블로킹 콜드 `/status?fast=1`, 탭·TTS 음성 목록·기록 지연 로딩, 0ms 웜 재열기 하이드레이션 캐시를 적용했습니다.
+
 **0.7.5 하이라이트**
 
 - **멀티 Webhook 라우팅(최대 4개 대상, 12개 템플릿):** 독립적인 메타데이터 전용 HTTPS 대상(`webhookTargets`)을 최대 4개까지 12개 템플릿(`Generic JSON`, `Bark`, `ntfy`, `Feishu`, `DingTalk`, `WeCom`, `Discord`, `Slack`, `Telegram`, `ServerChan`, `PushPlus`, `Gotify`)으로 구성할 수 있으며, 대상별 템플릿·트리거·이벤트 필터·조용한 시간 정책·리치 카드·쓰기 전용 HMAC-SHA256 서명 시크릿·사용자 지정 헤더를 지원합니다(백업과 진단에서 엄격히 제거되며 원본 대화·명령 텍스트는 전송하지 않습니다).
@@ -154,7 +161,7 @@ DSH Desktop을 위한 크로스 플랫폼 집중 인식 알림입니다. 언제 
 **CLI 빠른 설치:**
 
 ```powershell
-dsh.cmd plugin add dsh-notification-focus@0.7.5
+dsh.cmd plugin add dsh-notification-focus@0.7.6
 ```
 
 **또는 DSH UI에서 설치:**
@@ -162,7 +169,7 @@ dsh.cmd plugin add dsh-notification-focus@0.7.5
 1. DSH에서 **플러그인 → 플러그인 추가**를 열고 다음을 입력합니다:
 
 ```
-dsh-notification-focus@0.7.5
+dsh-notification-focus@0.7.6
 ```
 
 > 버전을 반드시 고정하세요. DSH에 포함된 pnpm은 출시 후 최소 24시간의 유예 기간을 두므로, 방금 업데이트한 뒤 패키지 이름만 적으면 이전 버전이 설치될 수 있습니다. 설치 후 플러그인 페이지에서 버전을 확인하세요.
